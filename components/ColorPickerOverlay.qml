@@ -38,12 +38,13 @@ PanelWindow {
     property string curRgb: "rgb(255, 255, 255)"
     property string curHsl: "hsl(0, 0%, 100%)"
     property bool hasSample: false
+    property bool hasPointerPos: false
     property string copiedBadge: ""
 
-    readonly property int gridCount: 11
-    readonly property int gridHalf: 5
-    readonly property int cellPx: 12
-    readonly property int loupeSize: gridCount * cellPx // 132px
+    readonly property int gridCount: 9
+    readonly property int gridHalf: 4
+    readonly property int cellPx: 11
+    readonly property int loupeSize: 92
 
     visible: windowVisible
 
@@ -179,6 +180,7 @@ PanelWindow {
         if (isOpen) {
             errorMsg = "";
             hasSample = false;
+            hasPointerPos = false;
             copiedBadge = "";
             pixelData = null;
             cursorX = pickerWin.width > 0 ? pickerWin.width / 2 : 960;
@@ -221,15 +223,19 @@ PanelWindow {
         Keys.onPressed: event => {
             const step = (event.modifiers & Qt.ShiftModifier) ? 10 : 1;
             if (event.key === Qt.Key_Left) {
+                pickerWin.hasPointerPos = true;
                 pickerWin.sampleAt(pickerWin.cursorX - step, pickerWin.cursorY);
                 event.accepted = true;
             } else if (event.key === Qt.Key_Right) {
+                pickerWin.hasPointerPos = true;
                 pickerWin.sampleAt(pickerWin.cursorX + step, pickerWin.cursorY);
                 event.accepted = true;
             } else if (event.key === Qt.Key_Up) {
+                pickerWin.hasPointerPos = true;
                 pickerWin.sampleAt(pickerWin.cursorX, pickerWin.cursorY - step);
                 event.accepted = true;
             } else if (event.key === Qt.Key_Down) {
+                pickerWin.hasPointerPos = true;
                 pickerWin.sampleAt(pickerWin.cursorX, pickerWin.cursorY + step);
                 event.accepted = true;
             } else if (event.key === Qt.Key_Space) {
@@ -311,9 +317,13 @@ PanelWindow {
 
             onEntered: {
                 rootItem.forceActiveFocus();
-                pickerWin.sampleAt(mouseX, mouseY);
+                if (mouseX > 0 || mouseY > 0) {
+                    pickerWin.hasPointerPos = true;
+                    pickerWin.sampleAt(mouseX, mouseY);
+                }
             }
             onPositionChanged: mouse => {
+                pickerWin.hasPointerPos = true;
                 pickerWin.sampleAt(mouse.x, mouse.y);
             }
             onClicked: mouse => {
@@ -327,183 +337,355 @@ PanelWindow {
             }
         }
 
-        // Magnifier Loupe + Live Color HUD (follows cursor, auto-flips near edges)
+        // Teardrop Magnifier Loupe + Floating Color Pill (follows cursor, 6-way edge/corner flip)
         Item {
             id: loupeGroup
-            visible: pickerWin.hasSample && (pickerMouse.containsMouse || Quickshell.screens.length === 1) && !dockMouse.containsMouse
+            readonly property bool shouldShow: pickerWin.hasSample && pickerWin.hasPointerPos && (pickerMouse.containsMouse || Quickshell.screens.length === 1) && !dockHover.hovered
+            opacity: shouldShow ? 1.0 : 0.0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
 
-            readonly property real pad: 22
-            readonly property real hudW: 214
-            readonly property real hudH: 88
-            readonly property bool flipLeft: (pickerWin.cursorX + pad + pickerWin.loupeSize + 12 + hudW) > pickerWin.width
-            readonly property bool flipUp: (pickerWin.cursorY + pad + pickerWin.loupeSize) > pickerWin.height
+            readonly property color bodyColor: ShellState.darkMode ? Theme.surfaceContainer : "#2A2422"
+            readonly property color bodyFg: ShellState.darkMode ? Theme.fgSurface : "#F5F2F0"
 
-            readonly property real loupeX: flipLeft
-                ? Math.max(12, pickerWin.cursorX - pad - pickerWin.loupeSize)
-                : Math.min(pickerWin.width - pickerWin.loupeSize - 12, pickerWin.cursorX + pad)
-            readonly property real loupeY: flipUp
-                ? Math.max(12, pickerWin.cursorY - pad - pickerWin.loupeSize)
-                : Math.min(pickerWin.height - pickerWin.loupeSize - 12, pickerWin.cursorY + pad)
+            readonly property real pinRadius: 70
+            readonly property real tipRadius: 10
+            readonly property real tipOffset: (pinRadius - tipRadius) * Math.SQRT2  // exact 45° tangents so diagonal flips have perfectly horizontal/vertical edges
+            readonly property real shadowPad: 16
+            readonly property real canvasSize: (tipOffset + tipRadius + shadowPad) * 2
 
-            // Outer M3 squircle loupe lens
-            Rectangle {
-                id: loupeCard
-                x: loupeGroup.loupeX
-                y: loupeGroup.loupeY
-                width: pickerWin.loupeSize
-                height: pickerWin.loupeSize
-                radius: 28
-                color: Theme.surfaceContainerLowest
-                border.width: 3
-                border.color: pickerWin.curHex
+            readonly property real pillGap: 6
+            readonly property real cursorGap: 24
+            readonly property real pillH: 36
+            readonly property real tipDist: tipOffset + tipRadius + cursorGap
 
-                Behavior on border.color { ColorAnimation { duration: 60 } }
+            // Detect screen edge proximity for 6-way orientation (down, down-left, down-right, up, up-left, up-right)
+            readonly property bool flipDown: (pickerWin.cursorY - tipDist - pinRadius - pillGap - pillH - 10) < 0
+            readonly property bool nearLeft: (pickerWin.cursorX - pinRadius - 48) < 0
+            readonly property bool nearRight: (pickerWin.cursorX + pinRadius + 48) > pickerWin.width
 
-                ClippingRectangle {
+            // Target angle (in radians) from circle center toward the pointed tip
+            readonly property real targetTipAngle: {
+                if (flipDown) {
+                    if (nearLeft) return -Math.PI * 0.75;   // tip top-left
+                    if (nearRight) return -Math.PI * 0.25;  // tip top-right
+                    return -Math.PI * 0.5;                  // tip straight up
+                } else {
+                    if (nearLeft) return Math.PI * 0.75;    // tip bottom-left
+                    if (nearRight) return Math.PI * 0.25;   // tip bottom-right
+                    return Math.PI * 0.5;                   // tip straight down
+                }
+            }
+
+            // Smoothly animated shortest-path angle so the teardrop pivots around the cursor
+            property real tipAngle: Math.PI * 0.5
+            onTargetTipAngleChanged: {
+                if (!pickerWin.hasPointerPos) {
+                    tipAngleAnim.stop();
+                    tipAngle = targetTipAngle;
+                    return;
+                }
+                let delta = targetTipAngle - tipAngle;
+                while (delta > Math.PI) delta -= 2 * Math.PI;
+                while (delta < -Math.PI) delta += 2 * Math.PI;
+                tipAngleAnim.stop();
+                tipAngleAnim.from = tipAngle;
+                tipAngleAnim.to = tipAngle + delta;
+                tipAngleAnim.start();
+            }
+
+            NumberAnimation {
+                id: tipAngleAnim
+                target: loupeGroup
+                property: "tipAngle"
+                duration: 220
+                easing.type: Easing.OutCubic
+            }
+
+            property real pillSide: flipDown ? 1.0 : -1.0
+            Behavior on pillSide {
+                enabled: pickerWin.hasPointerPos
+                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+            }
+
+            // Circle center in screen coordinates so the teardrop tip points right at (cursorX, cursorY)
+            readonly property real screenCx: Math.max(pinRadius + 8, Math.min(pickerWin.width - pinRadius - 8, pickerWin.cursorX - tipDist * Math.cos(tipAngle)))
+            readonly property real screenCy: Math.max(pinRadius + 8, Math.min(pickerWin.height - pinRadius - 8, pickerWin.cursorY - tipDist * Math.sin(tipAngle)))
+
+            // Teardrop body + chevrons + circular pixel loupe
+            Item {
+                id: teardropContainer
+                x: loupeGroup.screenCx - width / 2
+                y: loupeGroup.screenCy - height / 2
+                width: loupeGroup.canvasSize
+                height: loupeGroup.canvasSize
+
+                // Static teardrop Canvas rotated on the GPU (zero repaints during animation)
+                Canvas {
+                    id: teardropBg
                     anchors.fill: parent
-                    anchors.margins: 3
-                    radius: 25
-                    color: "transparent"
+                    rotation: (loupeGroup.tipAngle - Math.PI / 2) * 180 / Math.PI
+                    property color fillCol: loupeGroup.bodyColor
+                    onFillColChanged: requestPaint()
+                    onPaint: {
+                        const ctx = getContext("2d");
+                        ctx.clearRect(0, 0, width, height);
 
-                    Canvas {
-                        id: loupeCanvas
-                        anchors.fill: parent
-                        onPaint: {
-                            const ctx = getContext("2d");
-                            ctx.clearRect(0, 0, width, height);
-                            if (!pickerWin.pixelData || pickerWin.pixelW <= 0 || pickerWin.pixelH <= 0) return;
+                        const cx = width / 2;
+                        const cy = height / 2;
+                        const R = loupeGroup.pinRadius;
+                        const d = loupeGroup.tipOffset;
+                        const r = loupeGroup.tipRadius;
+                        const theta = Math.acos((R - r) / d);
 
-                            const cx = Math.round(pickerWin.cursorX);
-                            const cy = Math.round(pickerWin.cursorY);
-                            const half = pickerWin.gridHalf;
-                            const stepX = width / pickerWin.gridCount;
-                            const stepY = height / pickerWin.gridCount;
+                        ctx.save();
+                        ctx.translate(cx, cy);
 
-                            for (let gy = -half; gy <= half; gy++) {
-                                const sy = Math.max(0, Math.min(pickerWin.pixelH - 1, cy + gy));
-                                for (let gx = -half; gx <= half; gx++) {
-                                    const sx = Math.max(0, Math.min(pickerWin.pixelW - 1, cx + gx));
-                                    const idx = (sy * pickerWin.pixelW + sx) * 4;
-                                    const r = pickerWin.pixelData[idx];
-                                    const g = pickerWin.pixelData[idx + 1];
-                                    const b = pickerWin.pixelData[idx + 2];
-                                    ctx.fillStyle = "rgb(" + r + "," + g + "," + b + ")";
-                                    ctx.fillRect((gx + half) * stepX, (gy + half) * stepY, Math.ceil(stepX), Math.ceil(stepY));
+                        ctx.shadowColor = "rgba(0, 0, 0, 0.38)";
+                        ctx.shadowBlur = 14;
+                        ctx.shadowOffsetX = 0;
+                        ctx.shadowOffsetY = 2;
+
+                        ctx.beginPath();
+                        ctx.arc(0, 0, R, Math.PI / 2 + theta, Math.PI / 2 - theta, false);
+                        ctx.arc(0, d, r, Math.PI / 2 - theta, Math.PI / 2 + theta, false);
+                        ctx.closePath();
+
+                        ctx.fillStyle = loupeGroup.bodyColor;
+                        ctx.fill();
+
+                        ctx.shadowColor = "transparent";
+                        ctx.shadowBlur = 0;
+                        ctx.shadowOffsetY = 0;
+
+                        ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+                        ctx.lineWidth = 1;
+                        ctx.stroke();
+                        ctx.restore();
+                    }
+                }
+
+                // Static upright directional chevrons (never rotated, painted once)
+                Canvas {
+                    id: chevronOverlay
+                    anchors.fill: parent
+                    property color chevCol: loupeGroup.bodyFg
+                    onChevColChanged: requestPaint()
+                    onPaint: {
+                        const ctx = getContext("2d");
+                        ctx.clearRect(0, 0, width, height);
+
+                        const cx = width / 2;
+                        const cy = height / 2;
+                        const chevR = 60.5;
+                        const sz = 4.2;
+
+                        ctx.save();
+                        ctx.translate(cx, cy);
+                        ctx.strokeStyle = loupeGroup.bodyFg;
+                        ctx.lineWidth = 2.0;
+                        ctx.lineCap = "round";
+                        ctx.lineJoin = "round";
+
+                        const dirs = [
+                            { x: 0, y: -chevR, rot: 0 },              // Up ^
+                            { x: chevR, y: 0, rot: Math.PI / 2 },     // Right >
+                            { x: 0, y: chevR, rot: Math.PI },         // Down v
+                            { x: -chevR, y: 0, rot: -Math.PI / 2 }    // Left <
+                        ];
+                        for (let i = 0; i < dirs.length; i++) {
+                            ctx.save();
+                            ctx.translate(dirs[i].x, dirs[i].y);
+                            ctx.rotate(dirs[i].rot);
+                            ctx.beginPath();
+                            ctx.moveTo(-sz, sz * 0.55);
+                            ctx.lineTo(0, -sz * 0.55);
+                            ctx.lineTo(sz, sz * 0.55);
+                            ctx.stroke();
+                            ctx.restore();
+                        }
+                        ctx.restore();
+                    }
+                }
+
+                // Crisp white ring surrounding the circular pixel lens
+                Rectangle {
+                    id: loupeRing
+                    anchors.centerIn: parent
+                    width: pickerWin.loupeSize + 10
+                    height: pickerWin.loupeSize + 10
+                    radius: width / 2
+                    color: "#FFFFFF"
+
+                    ClippingRectangle {
+                        anchors.centerIn: parent
+                        width: pickerWin.loupeSize
+                        height: pickerWin.loupeSize
+                        radius: width / 2
+                        color: "transparent"
+
+                        Canvas {
+                            id: loupeCanvas
+                            anchors.fill: parent
+                            onPaint: {
+                                const ctx = getContext("2d");
+                                ctx.clearRect(0, 0, width, height);
+                                if (!pickerWin.pixelData || pickerWin.pixelW <= 0 || pickerWin.pixelH <= 0) return;
+
+                                const cx = Math.round(pickerWin.cursorX);
+                                const cy = Math.round(pickerWin.cursorY);
+                                const half = pickerWin.gridHalf;
+                                const stepX = width / pickerWin.gridCount;
+                                const stepY = height / pickerWin.gridCount;
+
+                                for (let gy = -half; gy <= half; gy++) {
+                                    const sy = Math.max(0, Math.min(pickerWin.pixelH - 1, cy + gy));
+                                    for (let gx = -half; gx <= half; gx++) {
+                                        const sx = Math.max(0, Math.min(pickerWin.pixelW - 1, cx + gx));
+                                        const idx = (sy * pickerWin.pixelW + sx) * 4;
+                                        const r = pickerWin.pixelData[idx];
+                                        const g = pickerWin.pixelData[idx + 1];
+                                        const b = pickerWin.pixelData[idx + 2];
+                                        ctx.fillStyle = "rgb(" + r + "," + g + "," + b + ")";
+                                        ctx.fillRect((gx + half) * stepX, (gy + half) * stepY, Math.ceil(stepX), Math.ceil(stepY));
+                                    }
                                 }
-                            }
 
-                            // Subtle pixel grid lines
-                            ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
-                            ctx.lineWidth = 1;
-                            for (let i = 1; i < pickerWin.gridCount; i++) {
-                                const px = Math.round(i * stepX) + 0.5;
-                                const py = Math.round(i * stepY) + 0.5;
+                                // Crisp subtle pixel grid lines
+                                ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+                                ctx.lineWidth = 1;
+                                for (let i = 1; i < pickerWin.gridCount; i++) {
+                                    const px = Math.round(i * stepX) + 0.5;
+                                    const py = Math.round(i * stepY) + 0.5;
+                                    ctx.beginPath();
+                                    ctx.moveTo(px, 0);
+                                    ctx.lineTo(px, height);
+                                    ctx.stroke();
+                                    ctx.beginPath();
+                                    ctx.moveTo(0, py);
+                                    ctx.lineTo(width, py);
+                                    ctx.stroke();
+                                }
+
+                                // Center pixel rounded white outline
+                                const midX = half * stepX;
+                                const midY = half * stepY;
+                                const pad = 1.0;
+                                const rw = stepX - pad * 2;
+                                const rh = stepY - pad * 2;
+                                const rr = 2.5;
+                                const rx = midX + pad;
+                                const ry = midY + pad;
+
                                 ctx.beginPath();
-                                ctx.moveTo(px, 0);
-                                ctx.lineTo(px, height);
-                                ctx.stroke();
-                                ctx.beginPath();
-                                ctx.moveTo(0, py);
-                                ctx.lineTo(width, py);
+                                ctx.moveTo(rx + rr, ry);
+                                ctx.lineTo(rx + rw - rr, ry);
+                                ctx.quadraticCurveTo(rx + rw, ry, rx + rw, ry + rr);
+                                ctx.lineTo(rx + rw, ry + rh - rr);
+                                ctx.quadraticCurveTo(rx + rw, ry + rh, rx + rw - rr, ry + rh);
+                                ctx.lineTo(rx + rr, ry + rh);
+                                ctx.quadraticCurveTo(rx, ry + rh, rx, ry + rh - rr);
+                                ctx.lineTo(rx, ry + rr);
+                                ctx.quadraticCurveTo(rx, ry, rx + rr, ry);
+                                ctx.closePath();
+
+                                ctx.strokeStyle = "#FFFFFF";
+                                ctx.lineWidth = 2.5;
                                 ctx.stroke();
                             }
-
-                            // Center pixel crosshair box
-                            const midX = half * stepX;
-                            const midY = half * stepY;
-                            ctx.strokeStyle = "#FFFFFF";
-                            ctx.lineWidth = 2;
-                            ctx.strokeRect(midX + 1, midY + 1, stepX - 2, stepY - 2);
-                            ctx.strokeStyle = "#111827";
-                            ctx.lineWidth = 1;
-                            ctx.strokeRect(midX + 2.5, midY + 2.5, stepX - 5, stepY - 5);
                         }
                     }
                 }
             }
 
-            // Adjacent live color HUD pill
-            Rectangle {
-                id: hudCard
-                x: loupeGroup.flipLeft
-                    ? Math.max(12, loupeCard.x - width - 10)
-                    : Math.min(pickerWin.width - width - 12, loupeCard.x + loupeCard.width + 10)
-                y: Math.max(12, Math.min(pickerWin.height - height - 12, loupeCard.y + (loupeCard.height - height) / 2))
-                width: loupeGroup.hudW
-                height: loupeGroup.hudH
-                radius: Theme.radiusLarge
-                color: Theme.alpha(Theme.surfaceContainer, 0.94)
-                border.width: 1.5
-                border.color: Theme.alpha(Theme.outlineVariant, 0.8)
+            // Floating hex / color value pill above (or below when flipped) the teardrop
+            Item {
+                id: hudPillWrapper
+                width: hudPill.width + 16
+                height: hudPill.height + 16
+                x: Math.max(4, Math.min(pickerWin.width - width - 4, loupeGroup.screenCx - width / 2))
+                y: loupeGroup.screenCy + loupeGroup.pillSide * (loupeGroup.pinRadius + loupeGroup.pillGap + hudPill.height / 2) - height / 2
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.margins: 12
-                    spacing: 12
+                // Soft pill drop shadow
+                Rectangle {
+                    anchors.centerIn: hudPill
+                    anchors.verticalCenterOffset: 3
+                    width: hudPill.width + 2
+                    height: hudPill.height + 2
+                    radius: height / 2
+                    color: Qt.rgba(0, 0, 0, 0.28)
+                }
 
-                    // Live swatch
-                    Rectangle {
-                        Layout.preferredWidth: 38
-                        Layout.preferredHeight: 38
-                        radius: 19
-                        color: pickerWin.curHex
-                        border.width: 2
-                        border.color: Theme.alpha(pickerWin.contrastColor(pickerWin.curHex), 0.35)
+                Rectangle {
+                    id: hudPill
+                    anchors.centerIn: parent
+                    width: Math.max(106, hudPillText.implicitWidth + 30)
+                    height: loupeGroup.pillH
+                    radius: height / 2
+                    color: loupeGroup.bodyColor
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, 0.08)
+
+                    Text {
+                        id: hudPillText
+                        anchors.centerIn: parent
+                        text: pickerWin.currentFormatted()
+                        color: loupeGroup.bodyFg
+                        font.family: Theme.fontMono
+                        font.pixelSize: 14
+                        font.weight: Font.Medium
+                        font.letterSpacing: 0.4
                     }
+                }
+            }
+        }
 
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
+        // Compact color format preview tooltip centered above the toolbar while hovering the toolbar
+        Rectangle {
+            id: dockFormatPreview
+            anchors.horizontalCenter: bottomDock.horizontalCenter
+            anchors.bottom: bottomDock.top
+            anchors.bottomMargin: 10
+            width: Math.max(106, dockPreviewRow.implicitWidth + 28)
+            height: loupeGroup.pillH
+            radius: height / 2
+            color: loupeGroup.bodyColor
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.08)
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
+            opacity: (dockHover.hovered && pickerWin.hasSample) ? 1.0 : 0.0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
-                            Text {
-                                Layout.fillWidth: true
-                                text: pickerWin.currentFormatted()
-                                color: Theme.fgSurface
-                                font.family: Theme.fontMono
-                                font.pixelSize: 13
-                                font.weight: Font.Bold
-                                elide: Text.ElideRight
-                            }
+            Row {
+                id: dockPreviewRow
+                anchors.centerIn: parent
+                spacing: 8
 
-                            Rectangle {
-                                implicitWidth: fmtBadgeTxt.implicitWidth + 10
-                                implicitHeight: 18
-                                radius: 9
-                                color: Theme.primaryContainer
-                                Text {
-                                    id: fmtBadgeTxt
-                                    anchors.centerIn: parent
-                                    text: ShellState.colorPickerFormat.toUpperCase()
-                                    color: Theme.fgPrimaryContainer
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: 10
-                                    font.weight: Font.Bold
-                                }
-                            }
-                        }
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 12
+                    height: 12
+                    radius: 6
+                    color: pickerWin.curHex
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, 0.35)
+                }
 
-                        Text {
-                            Layout.fillWidth: true
-                            text: ShellState.colorPickerFormat === "hex" ? pickerWin.curRgb : pickerWin.curHex
-                            color: Theme.fgSurfaceVariant
-                            font.family: Theme.fontMono
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: ShellState.colorPickerFormat === "hsl" ? pickerWin.curRgb : pickerWin.curHsl
-                            color: Theme.fgSurfaceVariant
-                            font.family: Theme.fontMono
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
-                        }
-                    }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: pickerWin.formatColor(
+                        pickerWin.curR,
+                        pickerWin.curG,
+                        pickerWin.curB,
+                        bottomDock.hoveredFormat.length > 0 ? bottomDock.hoveredFormat : ShellState.colorPickerFormat
+                    )
+                    color: loupeGroup.bodyFg
+                    font.family: Theme.fontMono
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                    font.letterSpacing: 0.4
                 }
             }
         }
@@ -511,7 +693,8 @@ PanelWindow {
         // Bottom floating M3 Expressive toolbar (format pills + recent swatches + hints)
         Rectangle {
             id: bottomDock
-            visible: pickerMouse.containsMouse || Quickshell.screens.length === 1
+            property string hoveredFormat: ""
+            visible: pickerMouse.containsMouse || dockHover.hovered || Quickshell.screens.length === 1
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 28
@@ -522,7 +705,25 @@ PanelWindow {
             border.width: 1.5
             border.color: Theme.alpha(Theme.outlineVariant, 0.8)
 
-            // Catch hover & clicks so dock interactions don't trigger pixel picking
+            // Reliable hover tracking across all child buttons & swatches
+            HoverHandler {
+                id: dockHover
+                onHoveredChanged: {
+                    if (!hovered) {
+                        hoveredFormatClearTimer.stop();
+                        bottomDock.hoveredFormat = "";
+                    }
+                }
+            }
+
+            // Debounce clearing hoveredFormat so crossing the 4px gap between buttons doesn't flicker
+            Timer {
+                id: hoveredFormatClearTimer
+                interval: 140
+                onTriggered: bottomDock.hoveredFormat = ""
+            }
+
+            // Catch clicks so dock interactions don't trigger pixel picking
             MouseArea {
                 id: dockMouse
                 anchors.fill: parent
@@ -591,6 +792,15 @@ PanelWindow {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
+                                    onEntered: {
+                                        hoveredFormatClearTimer.stop();
+                                        bottomDock.hoveredFormat = modelData;
+                                    }
+                                    onExited: {
+                                        if (bottomDock.hoveredFormat === modelData) {
+                                            hoveredFormatClearTimer.restart();
+                                        }
+                                    }
                                     onClicked: ShellState.colorPickerFormat = modelData
                                 }
                             }
