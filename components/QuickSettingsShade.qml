@@ -37,6 +37,7 @@ PanelWindow {
     property string displayedSettingsTab: "general"
     property int settingsTabDir: 1
     property string passwordTargetSsid: ""
+    property bool hotspotBarOpen: false
 
     // Floating tooltip overlay (lives outside `card` so tooltips can extend past panel edges without clipping)
     property Item activeTooltipTarget: null
@@ -99,6 +100,7 @@ PanelWindow {
         if (isOpen) {
             morphOutTimer.stop();
             passwordTargetSsid = "";
+            hotspotBarOpen = false;
             const initial = ShellState.qsInitialPage || "";
             ShellState.qsInitialPage = "";
             if (initial) {
@@ -139,6 +141,7 @@ PanelWindow {
         hideTooltip(null, true);
         pageSlideDir = 1;
         passwordTargetSsid = "";
+        hotspotBarOpen = false;
         activePage = page;
         if (page === "wifi") SystemStatus.refreshWifiNetworks(true);
         else if (page === "bluetooth") SystemStatus.refreshBtDevices();
@@ -1572,6 +1575,82 @@ PanelWindow {
                     }
                 }
 
+                // Wi-Fi Hotspot button (beside Refresh in Wi-Fi page)
+                Rectangle {
+                    id: hotspotHeaderBtn
+                    visible: qsWin.activePage === "wifi" && SystemStatus.hasWifi
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 32
+                    radius: 16
+                    color: SystemStatus.wifiHotspotActive
+                        ? Theme.primary
+                        : (qsWin.hotspotBarOpen
+                            ? Theme.primaryContainer
+                            : (hotspotBtnM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh))
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    onVisibleChanged: if (!visible) qsWin.hideTooltip(hotspotHeaderBtn)
+
+                    Text {
+                        anchors.centerIn: parent
+                        visible: !SystemStatus.wifiHotspotBusy
+                        text: "󰀃"
+                        color: SystemStatus.wifiHotspotActive
+                            ? Theme.fgPrimary
+                            : (qsWin.hotspotBarOpen ? Theme.fgPrimaryContainer : Theme.fgSurface)
+                        font.family: Theme.fontMono
+                        font.pixelSize: 15
+                    }
+
+                    Canvas {
+                        id: hotspotSpinner
+                        anchors.centerIn: parent
+                        width: 18
+                        height: 18
+                        visible: SystemStatus.wifiHotspotBusy
+                        property color col: SystemStatus.wifiHotspotActive ? Theme.fgPrimary : Theme.primary
+                        onColChanged: requestPaint()
+                        onVisibleChanged: if (visible) requestPaint()
+                        Component.onCompleted: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d");
+                            ctx.clearRect(0, 0, width, height);
+                            ctx.strokeStyle = col;
+                            ctx.lineWidth = 2.0;
+                            ctx.lineCap = "round";
+                            ctx.beginPath();
+                            ctx.arc(width / 2, height / 2, 6.5, 0, Math.PI * 1.45, false);
+                            ctx.stroke();
+                        }
+                        RotationAnimation on rotation {
+                            from: 0
+                            to: 360
+                            duration: 850
+                            loops: Animation.Infinite
+                            running: hotspotSpinner.visible
+                        }
+                    }
+
+                    MouseArea {
+                        id: hotspotBtnM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onContainsMouseChanged: {
+                            if (containsMouse) qsWin.showTooltip(hotspotHeaderBtn, SystemStatus.wifiHotspotActive ? "Stop hotspot" : "Create hotspot");
+                            else qsWin.hideTooltip(hotspotHeaderBtn);
+                        }
+                        onClicked: {
+                            qsWin.hideTooltip(hotspotHeaderBtn, true);
+                            if (SystemStatus.wifiHotspotActive) {
+                                SystemStatus.stopHotspot();
+                            } else {
+                                qsWin.hotspotBarOpen = !qsWin.hotspotBarOpen;
+                                if (qsWin.hotspotBarOpen) hotspotSsidInput.forceActiveFocus();
+                            }
+                        }
+                    }
+                }
+
                 // Power toggle pill (Wi-Fi / Bluetooth only)
                 Rectangle {
                     visible: qsWin.activePage === "wifi" || qsWin.activePage === "bluetooth"
@@ -1795,6 +1874,9 @@ PanelWindow {
                     target: SystemStatus
                     function onWifiNetworksChanged() { wifiSection.syncWifiModel(); }
                     function onWifiEnabledChanged() { wifiSection.syncWifiModel(); }
+                    function onWifiHotspotActiveChanged() {
+                        if (SystemStatus.wifiHotspotActive) qsWin.hotspotBarOpen = false;
+                    }
                     function onWifiPasswordRequired(ssid) {
                         qsWin.passwordTargetSsid = ssid;
                         wifiPwInput.text = "";
@@ -1802,10 +1884,299 @@ PanelWindow {
                     }
                 }
 
+                // Active Wi-Fi Hotspot status card
+                Rectangle {
+                    id: wifiHotspotActiveCard
+                    readonly property bool shown: SystemStatus.wifiHotspotActive
+                    property bool showPassword: false
+                    onShownChanged: if (!shown) showPassword = false
+                    visible: opacity > 0.01
+                    opacity: shown ? 1.0 : 0.0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: shown ? 54 : 0
+                    clip: true
+                    radius: 18
+                    color: Theme.primaryContainer
+
+                    Behavior on Layout.preferredHeight { SpringAnimation { spring: Motion.morphSpring; damping: 0.78; epsilon: 0.5 } }
+                    Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 10
+                        spacing: 8
+
+                        Text {
+                            text: "󰀃"
+                            color: Theme.fgPrimaryContainer
+                            font.family: Theme.fontMono
+                            font.pixelSize: 18
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: "Hotspot · " + (SystemStatus.wifiHotspotSsid.length > 0 ? SystemStatus.wifiHotspotSsid : "Active")
+                                color: Theme.fgPrimaryContainer
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: SystemStatus.wifiHotspotPassword.length > 0
+                                    ? ("Password: " + (wifiHotspotActiveCard.showPassword ? SystemStatus.wifiHotspotPassword : "••••••••"))
+                                    : "Open hotspot"
+                                color: Theme.alpha(Theme.fgPrimaryContainer, 0.8)
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                            }
+                        }
+
+                        Rectangle {
+                            id: hsRevealBtn
+                            visible: SystemStatus.wifiHotspotPassword.length > 0
+                            Layout.preferredWidth: 28
+                            Layout.preferredHeight: 28
+                            radius: 14
+                            color: hsRevealM.containsMouse ? Theme.alpha(Theme.fgPrimaryContainer, 0.22) : Theme.alpha(Theme.fgPrimaryContainer, 0.12)
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            onVisibleChanged: if (!visible) qsWin.hideTooltip(hsRevealBtn)
+                            Text {
+                                anchors.centerIn: parent
+                                text: wifiHotspotActiveCard.showPassword ? "󰈉" : "󰈈"
+                                color: Theme.fgPrimaryContainer
+                                font.family: Theme.fontMono
+                                font.pixelSize: 14
+                            }
+                            MouseArea {
+                                id: hsRevealM
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onContainsMouseChanged: {
+                                    if (containsMouse) qsWin.showTooltip(hsRevealBtn, wifiHotspotActiveCard.showPassword ? "Hide password" : "Show password");
+                                    else qsWin.hideTooltip(hsRevealBtn);
+                                }
+                                onClicked: {
+                                    wifiHotspotActiveCard.showPassword = !wifiHotspotActiveCard.showPassword;
+                                    qsWin.showTooltip(hsRevealBtn, wifiHotspotActiveCard.showPassword ? "Hide password" : "Show password");
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: stopHsText.implicitWidth + 20
+                            Layout.preferredHeight: 28
+                            radius: 14
+                            color: stopHsM.containsMouse ? Theme.primary : Theme.alpha(Theme.fgPrimaryContainer, 0.14)
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            Text {
+                                id: stopHsText
+                                anchors.centerIn: parent
+                                text: "Stop"
+                                color: stopHsM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+                            MouseArea {
+                                id: stopHsM
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: SystemStatus.stopHotspot()
+                            }
+                        }
+                    }
+                }
+
+                // Inline Wi-Fi Hotspot creation bar
+                Rectangle {
+                    id: wifiHotspotBar
+                    readonly property bool shown: qsWin.hotspotBarOpen && !SystemStatus.wifiHotspotActive
+                    visible: opacity > 0.01
+                    opacity: shown ? 1.0 : 0.0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: shown ? (wifiHotspotCol.implicitHeight + 20) : 0
+                    clip: true
+                    radius: 18
+                    color: Theme.surfaceContainerHigh
+                    border.width: 1.5
+                    border.color: Theme.primary
+
+                    Behavior on Layout.preferredHeight { SpringAnimation { spring: Motion.morphSpring; damping: 0.78; epsilon: 0.5 } }
+                    Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+
+                    ColumnLayout {
+                        id: wifiHotspotCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 10
+                        spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text {
+                                text: "󰀃"
+                                color: Theme.primary
+                                font.family: Theme.fontMono
+                                font.pixelSize: 14
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Create Wi-Fi hotspot"
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 22
+                                Layout.preferredHeight: 22
+                                radius: 11
+                                color: hsCloseM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                                Text { anchors.centerIn: parent; text: "󰅖"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 12 }
+                                MouseArea {
+                                    id: hsCloseM
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: qsWin.hotspotBarOpen = false
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 32
+                            radius: 16
+                            color: Theme.surfaceContainer
+                            TextInput {
+                                id: hotspotSsidInput
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                clip: true
+                                Keys.onReturnPressed: hotspotPwInput.forceActiveFocus()
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: hotspotSsidInput.text.length === 0
+                                    text: "Network name (optional)"
+                                    color: Theme.fgSurfaceVariant
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Rectangle {
+                                id: hotspotPwBox
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 32
+                                radius: 16
+                                color: Theme.surfaceContainer
+                                property bool showPw: false
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 4
+                                    spacing: 4
+                                    TextInput {
+                                        id: hotspotPwInput
+                                        Layout.fillWidth: true
+                                        verticalAlignment: TextInput.AlignVCenter
+                                        echoMode: hotspotPwBox.showPw ? TextInput.Normal : TextInput.Password
+                                        color: Theme.fgSurface
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 12
+                                        clip: true
+                                        Keys.onReturnPressed: {
+                                            SystemStatus.startHotspot(hotspotSsidInput.text, hotspotPwInput.text);
+                                            qsWin.hotspotBarOpen = false;
+                                        }
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            visible: hotspotPwInput.text.length === 0
+                                            text: "Password (8+ chars, optional)"
+                                            color: Theme.fgSurfaceVariant
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 12
+                                        }
+                                    }
+                                    Rectangle {
+                                        Layout.preferredWidth: 24
+                                        Layout.preferredHeight: 24
+                                        radius: 12
+                                        color: hsPwEyeM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: hotspotPwBox.showPw ? "󰈉" : "󰈈"
+                                            color: Theme.fgSurfaceVariant
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: 13
+                                        }
+                                        MouseArea {
+                                            id: hsPwEyeM
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: hotspotPwBox.showPw = !hotspotPwBox.showPw
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.preferredWidth: startHsLabel.implicitWidth + 24
+                                Layout.preferredHeight: 32
+                                radius: 16
+                                color: Theme.primary
+                                scale: startHsM.pressed ? 0.94 : 1.0
+                                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                                Text {
+                                    id: startHsLabel
+                                    anchors.centerIn: parent
+                                    text: "Start"
+                                    color: Theme.fgPrimary
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                }
+                                MouseArea {
+                                    id: startHsM
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        SystemStatus.startHotspot(hotspotSsidInput.text, hotspotPwInput.text);
+                                        qsWin.hotspotBarOpen = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Inline Wi-Fi password bar when connecting to a secured network
                 Rectangle {
                     id: wifiPwBar
                     readonly property bool shown: qsWin.passwordTargetSsid.length > 0
+                    property bool showPw: false
+                    onShownChanged: if (!shown) showPw = false
                     visible: opacity > 0.01
                     opacity: shown ? 1.0 : 0.0
                     Layout.fillWidth: true
@@ -1823,12 +2194,12 @@ PanelWindow {
                         anchors.fill: parent
                         anchors.leftMargin: 14
                         anchors.rightMargin: 6
-                        spacing: 8
+                        spacing: 6
 
                         TextInput {
                             id: wifiPwInput
                             Layout.fillWidth: true
-                            echoMode: TextInput.Password
+                            echoMode: wifiPwBar.showPw ? TextInput.Normal : TextInput.Password
                             color: Theme.fgSurface
                             font.family: Theme.fontSans
                             font.pixelSize: 12
@@ -1845,6 +2216,27 @@ PanelWindow {
                                 color: Theme.fgSurfaceVariant
                                 font.family: Theme.fontSans
                                 font.pixelSize: 12
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: 28
+                            Layout.preferredHeight: 28
+                            radius: 14
+                            color: wifiPwEyeM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                            Text {
+                                anchors.centerIn: parent
+                                text: wifiPwBar.showPw ? "󰈉" : "󰈈"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontMono
+                                font.pixelSize: 14
+                            }
+                            MouseArea {
+                                id: wifiPwEyeM
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: wifiPwBar.showPw = !wifiPwBar.showPw
                             }
                         }
 

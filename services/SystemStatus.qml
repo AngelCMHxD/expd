@@ -325,6 +325,11 @@ Singleton {
     property bool wifiScanning: false
     property string wifiStatusMsg: ""
     property string wifiConnectingSsid: ""
+    property bool wifiHotspotActive: false
+    property string wifiHotspotSsid: ""
+    property string wifiHotspotPassword: ""
+    property string wifiHotspotConName: ""
+    property bool wifiHotspotBusy: false
 
     property bool ethernetConnected: false
     property string ethernetDevice: ""
@@ -367,6 +372,18 @@ Singleton {
             "WINFO=$(nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi list --rescan no 2>/dev/null | awk -F: '$1==\"yes\"{print $2 \"|\" $3; exit}'); " +
             "WSSID=$(printf '%s' \"$WINFO\" | cut -d'|' -f1); " +
             "WSIG=$(printf '%s' \"$WINFO\" | cut -d'|' -f2); " +
+            "HS_ACT=0; HS_CON=''; HS_SSID=''; HS_PSK=''; " +
+            "while IFS=: read -r DEV TYPE STATE CON; do " +
+            "  if [ \"$TYPE\" = \"wifi\" ] && [ \"$STATE\" = \"connected\" ] && [ -n \"$CON\" ]; then " +
+            "    WMODE=$(nmcli -g 802-11-wireless.mode con show \"$CON\" 2>/dev/null || true); " +
+            "    if [ \"$WMODE\" = \"ap\" ]; then " +
+            "      HS_ACT=1; HS_CON=\"$CON\"; " +
+            "      HS_SSID=$(nmcli -g 802-11-wireless.ssid con show \"$CON\" 2>/dev/null | tr '|' ' ' || true); " +
+            "      HS_PSK=$(nmcli -s -g 802-11-wireless-security.psk con show \"$CON\" 2>/dev/null | tr '|' ' ' || true); " +
+            "      break; " +
+            "    fi; " +
+            "  fi; " +
+            "done <<EOF\n$(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev status 2>/dev/null)\nEOF\n" +
             "ETH=$(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev status 2>/dev/null | awk -F: '$2==\"ethernet\"{print $1 \"|\" $3 \"|\" $4; exit}'); " +
             "EDEV=$(printf '%s' \"$ETH\" | cut -d'|' -f1); " +
             "ESTATE=$(printf '%s' \"$ETH\" | cut -d'|' -f2); " +
@@ -376,7 +393,7 @@ Singleton {
             "  EIP=$(nmcli -g IP4.ADDRESS dev show \"$EDEV\" 2>/dev/null | head -n1 | cut -d'/' -f1); " +
             "  ESPD=$(cat \"/sys/class/net/$EDEV/speed\" 2>/dev/null || true); " +
             "fi; " +
-            "printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$HAS_W\" \"$RADIO\" \"$WSSID\" \"$WSIG\" \"$EDEV\" \"$ESTATE\" \"$ECON\" \"$EIP\" \"$ESPD\""
+            "printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$HAS_W\" \"$RADIO\" \"$WSSID\" \"$WSIG\" \"$EDEV\" \"$ESTATE\" \"$ECON\" \"$EIP\" \"$ESPD\" \"$HS_ACT\" \"$HS_CON\" \"$HS_SSID\" \"$HS_PSK\""
         ]
         running: true
         stdout: SplitParser {
@@ -396,6 +413,12 @@ Singleton {
                     root.ethernetIp = parts[7] || "";
                     const spd = parseInt(parts[8] || "", 10);
                     root.ethernetSpeed = (!isNaN(spd) && spd > 0) ? (spd + " Mbps") : "";
+                    if (parts.length >= 13) {
+                        root.wifiHotspotActive = root.hasWifi && root.wifiEnabled && parts[9] === "1";
+                        root.wifiHotspotConName = parts[10] || "";
+                        root.wifiHotspotSsid = parts[11] || "";
+                        root.wifiHotspotPassword = parts[12] || "";
+                    }
                 }
             }
         }
@@ -521,6 +544,87 @@ Singleton {
         Quickshell.execDetached(["nmcli", "con", "down", ssid]);
         refreshStatusSoon.restart();
         refreshWifiSoon.restart();
+    }
+
+    Process {
+        id: wifiHotspotProc
+        property string _errBuf: ""
+        stderr: SplitParser {
+            onRead: line => {
+                const t = line.trim();
+                if (t) wifiHotspotProc._errBuf += (wifiHotspotProc._errBuf ? " " : "") + t;
+            }
+        }
+        onExited: code => {
+            root.wifiHotspotBusy = false;
+            if (code === 0) {
+                root.wifiStatusMsg = "";
+            } else if (wifiHotspotProc._errBuf.length > 0) {
+                root.wifiStatusMsg = wifiHotspotProc._errBuf;
+            } else {
+                root.wifiStatusMsg = "Failed to update hotspot";
+            }
+            wifiHotspotProc._errBuf = "";
+            if (!wifiProc.running) wifiProc.running = true;
+            refreshStatusSoon.restart();
+            refreshWifiSoon.restart();
+        }
+    }
+
+    function startHotspot(ssid, password) {
+        if (!hasWifi || wifiHotspotBusy) return;
+        const cleanSsid = (ssid || "").trim();
+        const cleanPass = (password || "").trim();
+        if (cleanPass.length > 0 && cleanPass.length < 8) {
+            wifiStatusMsg = "Hotspot password must be at least 8 characters";
+            return;
+        }
+        wifiStatusMsg = "";
+        wifiHotspotBusy = true;
+        if (wifiHotspotProc.running) wifiHotspotProc.running = false;
+        wifiHotspotProc._errBuf = "";
+        // Keep STA Wi-Fi connected by creating/using virtual AP interface ap0 on the same channel
+        const script =
+            "HS_SSID=\"$1\"; HS_PASS=\"$2\"; " +
+            "WDEV=$(nmcli -t -f DEVICE,TYPE,STATE dev status 2>/dev/null | awk -F: '$2==\"wifi\" && $1!=\"ap0\"{print $1; exit}'); " +
+            "[ -n \"$WDEV\" ] || { echo 'No Wi-Fi device found' >&2; exit 1; }; " +
+            "WSTATE=$(nmcli -t -f DEVICE,STATE dev status 2>/dev/null | awk -F: -v d=\"$WDEV\" '$1==d{print $2; exit}'); " +
+            "TARGET=\"$WDEV\"; CONNAME='Hotspot'; BAND_ARGS=''; " +
+            "if [ \"$WSTATE\" = \"connected\" ] || ip link show ap0 >/dev/null 2>&1; then " +
+            "  NEED_AP=0; NEED_UFW=0; " +
+            "  ip link show ap0 >/dev/null 2>&1 || NEED_AP=1; " +
+            "  if systemctl is-active --quiet ufw && ! grep -q 'ap0' /etc/ufw/user.rules 2>/dev/null; then NEED_UFW=1; fi; " +
+            "  if [ \"$NEED_AP\" = \"1\" ] || [ \"$NEED_UFW\" = \"1\" ]; then " +
+            "    pkexec sh -c 'if [ \"$1\" = \"1\" ]; then iw dev \"$2\" interface add ap0 type __ap; fi; if [ \"$3\" = \"1\" ]; then ufw allow in on ap0 && ufw route allow in on ap0; fi' _ \"$NEED_AP\" \"$WDEV\" \"$NEED_UFW\" || exit 1; " +
+            "    [ \"$NEED_AP\" = \"1\" ] && sleep 0.6; " +
+            "  fi; " +
+            "  TARGET='ap0'; CONNAME='Hotspot-AP'; " +
+            "  INFO=$(iw dev \"$WDEV\" info 2>/dev/null || true); " +
+            "  CHAN=$(printf '%s\\n' \"$INFO\" | awk '/channel [0-9]+/{print $2; exit}'); " +
+            "  FREQ=$(printf '%s\\n' \"$INFO\" | sed -n 's/.*(\\([0-9]\\+\\) MHz).*/\\1/p' | head -n1); " +
+            "  if [ -n \"$CHAN\" ] && [ -n \"$FREQ\" ]; then " +
+            "    if [ \"$FREQ\" -ge 5000 ]; then BAND='a'; else BAND='bg'; fi; " +
+            "    BAND_ARGS=\"band $BAND channel $CHAN\"; " +
+            "  fi; " +
+            "fi; " +
+            "set -- nmcli dev wifi hotspot ifname \"$TARGET\" con-name \"$CONNAME\"; " +
+            "[ -n \"$HS_SSID\" ] && set -- \"$@\" ssid \"$HS_SSID\"; " +
+            "[ -n \"$HS_PASS\" ] && set -- \"$@\" password \"$HS_PASS\"; " +
+            "if [ -n \"$BAND_ARGS\" ]; then set -- \"$@\" $BAND_ARGS; fi; " +
+            "exec \"$@\"";
+        wifiHotspotProc.command = ["sh", "-c", script, "_", cleanSsid, cleanPass];
+        wifiHotspotProc.running = true;
+    }
+
+    function stopHotspot() {
+        if (wifiHotspotBusy) return;
+        const conName = wifiHotspotConName.length > 0 ? wifiHotspotConName : "Hotspot";
+        wifiStatusMsg = "";
+        wifiHotspotBusy = true;
+        if (wifiHotspotProc.running) wifiHotspotProc.running = false;
+        wifiHotspotProc._errBuf = "";
+        wifiHotspotProc.command = ["nmcli", "con", "down", conName];
+        wifiHotspotProc.running = true;
     }
 
     Timer {
