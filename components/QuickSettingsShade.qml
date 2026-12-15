@@ -4085,6 +4085,7 @@ PanelWindow {
                             ]
                             onPicked: v => ShellState.idleSleepSec = v
                         }
+<<<<<<< HEAD
                         // Caffeine loop durations
                         SettingChipRow {
                             Layout.fillWidth: true
@@ -4123,6 +4124,61 @@ PanelWindow {
                                 { val: 3600, label: "1h" }
                             ]
                             onPicked: v => ShellState.caffeineDuration3 = v
+=======
+                        // Caffeine loop durations (3 compact minute inputs)
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Caffeine (m)"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                            }
+
+                            Repeater {
+                                model: [
+                                    { idx: 1, val: Math.round(ShellState.caffeineDuration1 / 60) },
+                                    { idx: 2, val: Math.round(ShellState.caffeineDuration2 / 60) },
+                                    { idx: 3, val: Math.round(ShellState.caffeineDuration3 / 60) }
+                                ]
+                                delegate: Rectangle {
+                                    Layout.preferredWidth: 44
+                                    Layout.preferredHeight: 26
+                                    radius: 13
+                                    color: Theme.surfaceContainerHighest
+                                    border.width: cafInput.activeFocus ? 1 : 0
+                                    border.color: Theme.primary
+
+                                    TextInput {
+                                        id: cafInput
+                                        anchors.fill: parent
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: String(modelData.val)
+                                        color: Theme.fgSurface
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        selectByMouse: true
+                                        validator: IntValidator { bottom: 1; top: 999 }
+                                        onEditingFinished: {
+                                            const mins = parseInt(text, 10);
+                                            if (!isNaN(mins) && mins > 0) {
+                                                const secs = mins * 60;
+                                                if (modelData.idx === 1) ShellState.caffeineDuration1 = secs;
+                                                else if (modelData.idx === 2) ShellState.caffeineDuration2 = secs;
+                                                else if (modelData.idx === 3) ShellState.caffeineDuration3 = secs;
+                                            } else {
+                                                text = String(modelData.val);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+>>>>>>> a8e24da (add configurable caffeine timer loop)
                         }
                     }
                 }
