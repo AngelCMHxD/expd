@@ -908,20 +908,16 @@ Scope {
             spacing: 6
             enabled: !card.editMode
 
-            property int viewYear: new Date().getFullYear()
-            property int viewMonth: new Date().getMonth()
+            property int viewYear: SystemStatus.currentYear
+            property int viewMonth: SystemStatus.currentMonth
             property int slideDir: 1
-            readonly property bool isCurrentMonth: {
-                const now = new Date();
-                return viewYear === now.getFullYear() && viewMonth === now.getMonth();
-            }
+            readonly property bool isCurrentMonth: viewYear === SystemStatus.currentYear && viewMonth === SystemStatus.currentMonth
             readonly property var cells: {
                 const first = new Date(viewYear, viewMonth, 1);
                 const startDay = first.getDay();
                 const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
                 const prevDays = new Date(viewYear, viewMonth, 0).getDate();
-                const now = new Date();
-                const todayDate = now.getDate();
+                const todayDate = SystemStatus.currentDay;
                 const out = [];
                 for (let i = startDay - 1; i >= 0; i--) {
                     out.push({ day: prevDays - i, inMonth: false, isToday: false, col: out.length % 7 });
@@ -946,12 +942,12 @@ Scope {
             }
 
             function jumpToday() {
-                const n = new Date();
+                SystemStatus.refreshClock();
                 const curVal = viewYear * 12 + viewMonth;
-                const nowVal = n.getFullYear() * 12 + n.getMonth();
+                const nowVal = SystemStatus.currentYear * 12 + SystemStatus.currentMonth;
                 slideDir = nowVal >= curVal ? 1 : -1;
-                viewYear = n.getFullYear();
-                viewMonth = n.getMonth();
+                viewYear = SystemStatus.currentYear;
+                viewMonth = SystemStatus.currentMonth;
                 calWSlideAnim.restart();
             }
 

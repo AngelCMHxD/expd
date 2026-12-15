@@ -31,8 +31,8 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: isOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
-    property int viewYear: new Date().getFullYear()
-    property int viewMonth: new Date().getMonth() // 0..11
+    property int viewYear: SystemStatus.currentYear
+    property int viewMonth: SystemStatus.currentMonth // 0..11
     property int selectedDay: -1
     property int slideDir: 1
     property int daySlideDir: 1
@@ -42,14 +42,11 @@ PanelWindow {
     property int agendaMonth: viewMonth
     property int agendaDay: effectiveDay
 
-    readonly property bool isViewingCurrentMonth: {
-        const now = new Date();
-        return viewYear === now.getFullYear() && viewMonth === now.getMonth();
-    }
+    readonly property bool isViewingCurrentMonth: viewYear === SystemStatus.currentYear && viewMonth === SystemStatus.currentMonth
 
     readonly property int effectiveDay: {
         if (selectedDay > 0) return selectedDay;
-        if (isViewingCurrentMonth) return new Date().getDate();
+        if (isViewingCurrentMonth) return SystemStatus.currentDay;
         return -1;
     }
 
@@ -59,18 +56,32 @@ PanelWindow {
 
     readonly property string activeDayLabel: {
         if (agendaDay <= 0) return "";
-        const now = new Date();
-        if (agendaYear === now.getFullYear() && agendaMonth === now.getMonth() && agendaDay === now.getDate()) {
+        if (agendaYear === SystemStatus.currentYear && agendaMonth === SystemStatus.currentMonth && agendaDay === SystemStatus.currentDay) {
             return "Today";
         }
         return Qt.formatDate(new Date(agendaYear, agendaMonth, agendaDay), "ddd, MMM d");
     }
 
+    Connections {
+        target: SystemStatus
+        function onCurrentDayChanged() {
+            if (calWin.selectedDay <= 0) {
+                if (calWin.isViewingCurrentMonth || !calWin.isOpen) {
+                    calWin.viewYear = SystemStatus.currentYear;
+                    calWin.viewMonth = SystemStatus.currentMonth;
+                }
+                calWin.agendaYear = calWin.viewYear;
+                calWin.agendaMonth = calWin.viewMonth;
+                calWin.agendaDay = calWin.effectiveDay;
+            }
+        }
+    }
+
     onIsOpenChanged: {
         if (isOpen) {
-            const now = new Date();
-            viewYear = now.getFullYear();
-            viewMonth = now.getMonth();
+            SystemStatus.refreshClock();
+            viewYear = SystemStatus.currentYear;
+            viewMonth = SystemStatus.currentMonth;
             selectedDay = -1;
             agendaYear = viewYear;
             agendaMonth = viewMonth;
@@ -92,9 +103,8 @@ PanelWindow {
         const startDay = first.getDay(); // 0=Sun
         const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
         const prevDays = new Date(viewYear, viewMonth, 0).getDate();
-        const now = new Date();
-        const isCurrentMonth = (now.getFullYear() === viewYear && now.getMonth() === viewMonth);
-        const todayDate = now.getDate();
+        const isCurrentMonth = (SystemStatus.currentYear === viewYear && SystemStatus.currentMonth === viewMonth);
+        const todayDate = SystemStatus.currentDay;
 
         const cells = [];
         for (let i = startDay - 1; i >= 0; i--) {
@@ -126,14 +136,14 @@ PanelWindow {
     }
 
     function jumpToToday() {
-        const now = new Date();
+        SystemStatus.refreshClock();
         const curVal = viewYear * 12 + viewMonth;
-        const nowVal = now.getFullYear() * 12 + now.getMonth();
+        const nowVal = SystemStatus.currentYear * 12 + SystemStatus.currentMonth;
         slideDir = nowVal >= curVal ? 1 : -1;
         daySlideDir = slideDir;
         selectedDay = -1;
-        viewYear = now.getFullYear();
-        viewMonth = now.getMonth();
+        viewYear = SystemStatus.currentYear;
+        viewMonth = SystemStatus.currentMonth;
         monthSlideAnim.restart();
         agendaSlideAnim.restart();
     }
@@ -141,7 +151,7 @@ PanelWindow {
     function selectDay(day) {
         const prev = effectiveDay;
         const next = (selectedDay === day) ? -1 : day;
-        const target = next > 0 ? next : (isViewingCurrentMonth ? new Date().getDate() : -1);
+        const target = next > 0 ? next : (isViewingCurrentMonth ? SystemStatus.currentDay : -1);
         daySlideDir = (prev > 0 && target > 0 && target !== prev) ? (target > prev ? 1 : -1) : 1;
         selectedDay = next;
         agendaSlideAnim.restart();

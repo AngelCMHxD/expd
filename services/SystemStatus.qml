@@ -15,6 +15,9 @@ Singleton {
     property string dayNumber: ""
     property string weekdayFull: ""
     property string monthDay: ""
+    property int currentYear: new Date().getFullYear()
+    property int currentMonth: new Date().getMonth() // 0..11
+    property int currentDay: new Date().getDate()
 
     function refreshClock() {
         const now = new Date();
@@ -23,6 +26,9 @@ Singleton {
         dayNumber = Qt.formatDateTime(now, "d");
         weekdayFull = Qt.formatDateTime(now, "dddd");
         monthDay = Qt.formatDateTime(now, "MMMM d");
+        currentYear = now.getFullYear();
+        currentMonth = now.getMonth();
+        currentDay = now.getDate();
     }
 
     Connections {
