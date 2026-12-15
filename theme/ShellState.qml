@@ -235,6 +235,19 @@ Singleton {
 
     // Transient runtime state (not persisted)
     property bool locked: false
+    readonly property string lockStatePath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/umbriel-lock-state"
+
+    FileView {
+        id: lockStateFile
+        path: root.lockStatePath
+        onLoaded: {
+            if (text().trim() === "1" && !root.locked) {
+                root.locked = true;
+            }
+        }
+    }
+
+    onLockedChanged: lockStateFile.setText(root.locked ? "1" : "0")
     property bool editingDesktopWidgets: false
     property string activeOverlay: ""
     property string activeOverlayOutput: ""
