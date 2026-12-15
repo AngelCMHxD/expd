@@ -236,7 +236,7 @@ Singleton {
     // Transient runtime state (not persisted)
     property bool locked: false
     property bool lockRestored: false
-    readonly property string lockStatePath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/umbriel-lock-state"
+    readonly property string lockStatePath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/expressive-shell-lock-state"
 
     FileView {
         id: lockStateFile
