@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Widgets
@@ -22,6 +23,21 @@ Scope {
     property bool overflowWindowVisible: false
     property var overflowItems: []
     property var displacedNames: []
+
+    // Smooth Gaussian drop shadow for desktop icon labels (replaces jaggy Text.Outline)
+    Component {
+        id: labelShadowEffect
+        MultiEffect {
+            shadowEnabled: true
+            shadowColor: Qt.rgba(0, 0, 0, 0.90)
+            shadowBlur: 0.38
+            blurMax: 16
+            shadowScale: 1.03
+            shadowHorizontalOffset: 0
+            shadowVerticalOffset: 1
+            shadowOpacity: 1.0
+        }
+    }
 
     // Active drag-over-folder state for Move / Copy tooltip
     property string dropFolderName: ""
@@ -1131,8 +1147,10 @@ Scope {
                     font.family: Theme.fontSans
                     font.pixelSize: root.labelSize
                     font.weight: Font.Medium
-                    style: Text.Outline
-                    styleColor: Qt.rgba(0, 0, 0, 0.55)
+                    topPadding: 1
+                    bottomPadding: 3
+                    layer.enabled: true
+                    layer.effect: labelShadowEffect
                 }
             }
 
@@ -1374,8 +1392,10 @@ Scope {
                             font.family: Theme.fontSans
                             font.pixelSize: root.labelSize
                             font.weight: iconBox.isSel ? Font.DemiBold : Font.Medium
-                            style: Text.Outline
-                            styleColor: Qt.rgba(0, 0, 0, 0.55)
+                            topPadding: 1
+                            bottomPadding: 3
+                            layer.enabled: !iconBox.isSel
+                            layer.effect: labelShadowEffect
                         }
                     }
 
@@ -1716,8 +1736,10 @@ Scope {
                     font.family: Theme.fontSans
                     font.pixelSize: root.labelSize
                     font.weight: Font.Medium
-                    style: Text.Outline
-                    styleColor: Qt.rgba(0, 0, 0, 0.55)
+                    topPadding: 1
+                    bottomPadding: 3
+                    layer.enabled: true
+                    layer.effect: labelShadowEffect
                 }
             }
         }
@@ -1778,8 +1800,8 @@ Scope {
                 font.family: Theme.fontSans
                 font.pixelSize: root.labelSize
                 font.weight: Font.DemiBold
-                style: Text.Outline
-                styleColor: Qt.rgba(0, 0, 0, 0.55)
+                topPadding: 1
+                bottomPadding: 3
             }
 
             Rectangle {
@@ -1865,8 +1887,10 @@ Scope {
                 font.family: Theme.fontSans
                 font.pixelSize: root.labelSize
                 font.weight: desktopWin.landSelectedStyle ? Font.DemiBold : Font.Medium
-                style: Text.Outline
-                styleColor: Qt.rgba(0, 0, 0, 0.55)
+                topPadding: 1
+                bottomPadding: 3
+                layer.enabled: !desktopWin.landSelectedStyle
+                layer.effect: labelShadowEffect
             }
         }
 
