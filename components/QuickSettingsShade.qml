@@ -3909,6 +3909,50 @@ PanelWindow {
                     }
                 }
 
+                // Auto-lock toggle (Power tab)
+                Rectangle {
+                    visible: qsWin.displayedSettingsTab === "power"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 46
+                    radius: 18
+                    color: Theme.surfaceContainerHigh
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        spacing: 10
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Auto-lock"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+
+                        Rectangle {
+                            width: 44; height: 26; radius: 13
+                            color: ShellState.idleEnabled ? Theme.primary : Theme.surfaceContainerHighest
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            Rectangle {
+                                width: 20; height: 20; radius: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: ShellState.idleEnabled ? parent.width - width - 3 : 3
+                                color: ShellState.idleEnabled ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                                Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                            }
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: ShellState.idleEnabled = !ShellState.idleEnabled
+                    }
+                }
+
                 // Idle & Auto-lock settings (swayidle) — greyed out with tooltip if swayidle is not installed
                 Rectangle {
                     id: idleCard
@@ -4540,31 +4584,40 @@ PanelWindow {
                     }
                 }
 
-                // Dark / Light mode toggle button (bottom of Look tab)
+                // Light mode toggle (bottom of Look tab)
                 Rectangle {
                     visible: qsWin.displayedSettingsTab === "look"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 38
-                    radius: 19
-                    color: ShellState.darkMode ? Theme.primaryContainer : Theme.surfaceContainerHigh
-                    border.width: 1
-                    border.color: Theme.alpha(Theme.outlineVariant, 0.45)
+                    Layout.preferredHeight: 46
+                    radius: 18
+                    color: Theme.surfaceContainerHigh
 
                     RowLayout {
-                        anchors.centerIn: parent
-                        spacing: 8
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        spacing: 10
+
                         Text {
-                            text: ShellState.darkMode ? "󰖨" : "󰖔"
-                            color: ShellState.darkMode ? Theme.fgPrimaryContainer : Theme.fgSurface
-                            font.family: Theme.fontMono
-                            font.pixelSize: 15
-                        }
-                        Text {
-                            text: ShellState.darkMode ? "Switch to light mode" : "Switch to dark mode"
-                            color: ShellState.darkMode ? Theme.fgPrimaryContainer : Theme.fgSurface
+                            Layout.fillWidth: true
+                            text: "Light mode"
+                            color: Theme.fgSurface
                             font.family: Theme.fontSans
                             font.pixelSize: 12
                             font.weight: Font.Medium
+                        }
+
+                        Rectangle {
+                            width: 44; height: 26; radius: 13
+                            color: !ShellState.darkMode ? Theme.primary : Theme.surfaceContainerHighest
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            Rectangle {
+                                width: 20; height: 20; radius: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: !ShellState.darkMode ? parent.width - width - 3 : 3
+                                color: !ShellState.darkMode ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                                Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                            }
                         }
                     }
 
