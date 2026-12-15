@@ -1828,6 +1828,127 @@ PanelWindow {
                         }
                     }
                 }
+
+                // Ethernet interfaces list (connect / disconnect individual adapters, e.g. PCI + USB tethering)
+                ColumnLayout {
+                    visible: SystemStatus.ethernetDevices.length > 0
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Text {
+                        text: "INTERFACES"
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 0.6
+                        Layout.leftMargin: 4
+                        Layout.topMargin: 2
+                    }
+
+                    Repeater {
+                        model: SystemStatus.ethernetDevices
+                        delegate: Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: ethDevRow.implicitHeight + 18
+                            radius: 14
+                            color: ethDevMouse.containsMouse
+                                ? (modelData.connected ? Theme.alpha(Theme.primaryContainer, 0.85) : Theme.surfaceContainerHighest)
+                                : (modelData.connected ? Theme.primaryContainer : Theme.surfaceContainerHigh)
+                            Behavior on color { ColorAnimation { duration: 150 } }
+
+                            RowLayout {
+                                id: ethDevRow
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                spacing: 10
+
+                                Text {
+                                    text: modelData.connected ? "󰈀" : "󰌙"
+                                    color: modelData.connected ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 16
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Text {
+                                            text: modelData.connection || modelData.device
+                                            color: modelData.connected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 12
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                            Layout.maximumWidth: 165
+                                        }
+                                        Rectangle {
+                                            height: 16
+                                            width: ethBusTxt.implicitWidth + 10
+                                            radius: 8
+                                            color: modelData.connected ? Theme.alpha(Theme.fgPrimaryContainer, 0.14) : Theme.surfaceContainerHighest
+                                            Text {
+                                                id: ethBusTxt
+                                                anchors.centerIn: parent
+                                                text: modelData.bus
+                                                color: modelData.connected ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: 9
+                                                font.weight: Font.DemiBold
+                                            }
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                    }
+                                    Text {
+                                        text: modelData.device + " · " + modelData.state
+                                        color: modelData.connected ? Theme.alpha(Theme.fgPrimaryContainer, 0.8) : Theme.fgSurfaceVariant
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 10
+                                        Layout.fillWidth: true
+                                    }
+                                    Text {
+                                        visible: Boolean(modelData.ip || modelData.speed)
+                                        text: (modelData.ip ? modelData.ip : "") + (modelData.ip && modelData.speed ? " · " : "") + (modelData.speed ? modelData.speed : "")
+                                        color: modelData.connected ? Theme.alpha(Theme.fgPrimaryContainer, 0.85) : Theme.fgSurfaceVariant
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 10
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 24
+                                    width: ethBtnTxt.implicitWidth + 16
+                                    radius: 12
+                                    color: modelData.connected ? Theme.alpha(Theme.fgPrimaryContainer, 0.16) : Theme.surfaceContainerHighest
+                                    Text {
+                                        id: ethBtnTxt
+                                        anchors.centerIn: parent
+                                        text: modelData.connected ? "Disconnect" : "Connect"
+                                        color: modelData.connected ? Theme.fgPrimaryContainer : Theme.primary
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                            }
+
+                            MouseArea {
+                                id: ethDevMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: SystemStatus.toggleEthernetDevice(modelData.device, modelData.connected)
+                            }
+                        }
+                    }
+                }
             }
 
             // --- WI-FI NETWORK LIST ---
@@ -3380,6 +3501,65 @@ PanelWindow {
                         anchors.right: parent.right
                         spacing: 12
                         transform: Translate { id: settingsTabSlide; x: 0 }
+
+                // Dark / Light mode toggle
+                RowLayout {
+                    visible: qsWin.displayedSettingsTab === "look"
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        Text {
+                            text: "Theme mode"
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            text: ShellState.darkMode ? "Dark mode" : "Light mode"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.preferredHeight: 30
+                        Layout.preferredWidth: themeModeRow.implicitWidth + 20
+                        radius: 15
+                        color: ShellState.darkMode ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                        border.width: 1
+                        border.color: Theme.alpha(Theme.outlineVariant, 0.45)
+
+                        RowLayout {
+                            id: themeModeRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Text {
+                                text: ShellState.darkMode ? "󰖔" : "󰖨"
+                                color: ShellState.darkMode ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                font.family: Theme.fontMono
+                                font.pixelSize: 14
+                            }
+                            Text {
+                                text: ShellState.darkMode ? "Dark" : "Light"
+                                color: ShellState.darkMode ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: ShellState.darkMode = !ShellState.darkMode
+                        }
+                    }
+                }
 
                 // Profile picture path + smooth crossfading circular preview + file picker
                 ColumnLayout {

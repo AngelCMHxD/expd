@@ -336,6 +336,7 @@ Singleton {
     property string ethernetConnection: ""
     property string ethernetIp: ""
     property string ethernetSpeed: ""
+    property var ethernetDevices: []
 
     function wifiIconForSignal(sig) {
         if (!hasWifi) return ethernetConnected ? "󰈀" : "󰌙";
@@ -351,6 +352,13 @@ Singleton {
         if (!ethernetDevice) return;
         const action = ethernetConnected ? "disconnect" : "connect";
         Quickshell.execDetached(["nmcli", "dev", action, ethernetDevice]);
+        netRefreshTimer.restart();
+    }
+
+    function toggleEthernetDevice(device, currentlyConnected) {
+        if (!device) return;
+        const action = currentlyConnected ? "disconnect" : "connect";
+        Quickshell.execDetached(["nmcli", "dev", action, device]);
         netRefreshTimer.restart();
     }
 
@@ -384,7 +392,17 @@ Singleton {
             "    fi; " +
             "  fi; " +
             "done <<EOF\n$(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev status 2>/dev/null)\nEOF\n" +
-            "ETH=$(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev status 2>/dev/null | awk -F: '$2==\"ethernet\"{print $1 \"|\" $3 \"|\" $4; exit}'); " +
+            "ETH=$(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev status 2>/dev/null | awk -F: '$2==\"ethernet\"{if ($3==\"connected\"){print $1 \"|\" $3 \"|\" $4; found=1; exit} if (!first) first=$1 \"|\" $3 \"|\" $4} END{if (!found && first) print first}'); " +
+            "ELIST=''; " +
+            "while IFS=: read -r d t st con; do " +
+            "  if [ \"$t\" = \"ethernet\" ] && [ -n \"$d\" ]; then " +
+            "    bus='PCI'; readlink -f \"/sys/class/net/$d/device\" 2>/dev/null | grep -qi usb && bus='USB'; " +
+            "    dip=$(nmcli -g IP4.ADDRESS dev show \"$d\" 2>/dev/null | head -n1 | cut -d'/' -f1); " +
+            "    dspd=$(cat \"/sys/class/net/$d/speed\" 2>/dev/null || true); " +
+            "    [ -n \"$ELIST\" ] && ELIST=\"$ELIST;\"; " +
+            "    ELIST=\"$ELIST$d~$st~$con~$bus~$dip~$dspd\"; " +
+            "  fi; " +
+            "done <<EOF\n$(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev status 2>/dev/null)\nEOF\n" +
             "EDEV=$(printf '%s' \"$ETH\" | cut -d'|' -f1); " +
             "ESTATE=$(printf '%s' \"$ETH\" | cut -d'|' -f2); " +
             "ECON=$(printf '%s' \"$ETH\" | cut -d'|' -f3); " +
@@ -393,7 +411,7 @@ Singleton {
             "  EIP=$(nmcli -g IP4.ADDRESS dev show \"$EDEV\" 2>/dev/null | head -n1 | cut -d'/' -f1); " +
             "  ESPD=$(cat \"/sys/class/net/$EDEV/speed\" 2>/dev/null || true); " +
             "fi; " +
-            "printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$HAS_W\" \"$RADIO\" \"$WSSID\" \"$WSIG\" \"$EDEV\" \"$ESTATE\" \"$ECON\" \"$EIP\" \"$ESPD\" \"$HS_ACT\" \"$HS_CON\" \"$HS_SSID\" \"$HS_PSK\""
+            "printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$HAS_W\" \"$RADIO\" \"$WSSID\" \"$WSIG\" \"$EDEV\" \"$ESTATE\" \"$ECON\" \"$EIP\" \"$ESPD\" \"$HS_ACT\" \"$HS_CON\" \"$HS_SSID\" \"$HS_PSK\" \"$ELIST\""
         ]
         running: true
         stdout: SplitParser {
@@ -418,6 +436,28 @@ Singleton {
                         root.wifiHotspotConName = parts[10] || "";
                         root.wifiHotspotSsid = parts[11] || "";
                         root.wifiHotspotPassword = parts[12] || "";
+                    }
+                    if (parts.length >= 14) {
+                        const rawList = (parts[13] || "").trim();
+                        const devs = [];
+                        if (rawList.length > 0) {
+                            for (const item of rawList.split(";")) {
+                                const f = item.split("~");
+                                if (f[0]) {
+                                    const spd = parseInt(f[5] || "", 10);
+                                    devs.push({
+                                        device: f[0],
+                                        state: f[1] || "disconnected",
+                                        connection: f[2] || "",
+                                        connected: f[1] === "connected",
+                                        bus: f[3] || "PCI",
+                                        ip: f[4] || "",
+                                        speed: (!isNaN(spd) && spd > 0) ? (spd + " Mbps") : ""
+                                    });
+                                }
+                            }
+                        }
+                        root.ethernetDevices = devs;
                     }
                 }
             }
