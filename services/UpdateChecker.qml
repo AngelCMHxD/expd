@@ -174,7 +174,8 @@ Singleton {
 
                     if (behind > 0 && root.latestSha !== root._lastNotifiedSha) {
                         root._lastNotifiedSha = root.latestSha;
-                        if (ShellState.autoApplyUpdates) {
+                        if (ShellState.autoApplyUpdates || root._applyOnNextCheck) {
+                            root._applyOnNextCheck = false;
                             root.applyUpdate();
                         } else {
                             root._sendUpdateNotification(behind, root.latestSubject);
@@ -185,8 +186,25 @@ Singleton {
         }
         onExited: {
             root.checking = false;
+            root._applyOnNextCheck = false;
             if (root._pendingCheck && !cooldownTimer.running) {
                 root._schedulePendingCheck();
+            }
+        }
+    }
+
+    property bool _applyOnNextCheck: false
+
+    Connections {
+        target: ShellState
+        function onLockedChanged() {
+            if (!ShellState.locked && ShellState.updateOnUnlock) {
+                if (root.updateAvailable) {
+                    root.applyUpdate();
+                } else {
+                    root._applyOnNextCheck = true;
+                    root.checkNow(false);
+                }
             }
         }
     }
