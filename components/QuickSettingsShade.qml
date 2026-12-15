@@ -1380,9 +1380,9 @@ PanelWindow {
                             anchors.fill: parent
                             icon: ShellState.idleEnabled ? "󰾪" : "󰅶"
                             label: "Caffeine"
-                            sublabel: ShellState.idleEnabled ? "Auto-lock on" : "Awake"
+                            sublabel: ShellState.idleEnabled ? "Auto-lock on" : ("Awake · " + ShellState.formatCaffeineRemaining())
                             active: !ShellState.idleEnabled
-                            onClicked: ShellState.idleEnabled = !ShellState.idleEnabled
+                            onClicked: ShellState.cycleCaffeine()
                         }
 
                         SplitTile {
@@ -3949,7 +3949,11 @@ PanelWindow {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: ShellState.idleEnabled = !ShellState.idleEnabled
+                        onClicked: {
+                            ShellState.idleEnabled = !ShellState.idleEnabled;
+                            ShellState.caffeineRemainingSec = 0;
+                            ShellState.caffeineModeIndex = ShellState.idleEnabled ? 0 : 4;
+                        }
                     }
                 }
 
@@ -4080,6 +4084,45 @@ PanelWindow {
                                 { val: 0,    label: "Off" }
                             ]
                             onPicked: v => ShellState.idleSleepSec = v
+                        }
+                        // Caffeine loop durations
+                        SettingChipRow {
+                            Layout.fillWidth: true
+                            label: "Caffeine 1"
+                            currentValue: ShellState.caffeineDuration1
+                            options: [
+                                { val: 60,   label: "1m" },
+                                { val: 300,  label: "5m" },
+                                { val: 600,  label: "10m" },
+                                { val: 900,  label: "15m" }
+                            ]
+                            onPicked: v => ShellState.caffeineDuration1 = v
+                        }
+
+                        SettingChipRow {
+                            Layout.fillWidth: true
+                            label: "Caffeine 2"
+                            currentValue: ShellState.caffeineDuration2
+                            options: [
+                                { val: 300,  label: "5m" },
+                                { val: 600,  label: "10m" },
+                                { val: 900,  label: "15m" },
+                                { val: 1200, label: "20m" }
+                            ]
+                            onPicked: v => ShellState.caffeineDuration2 = v
+                        }
+
+                        SettingChipRow {
+                            Layout.fillWidth: true
+                            label: "Caffeine 3"
+                            currentValue: ShellState.caffeineDuration3
+                            options: [
+                                { val: 1200, label: "20m" },
+                                { val: 1800, label: "30m" },
+                                { val: 2700, label: "45m" },
+                                { val: 3600, label: "1h" }
+                            ]
+                            onPicked: v => ShellState.caffeineDuration3 = v
                         }
                     }
                 }

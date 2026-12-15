@@ -49,6 +49,49 @@ Singleton {
     property bool idleEnabled: true
     property int idleLockSec: 300
     property int idleSleepSec: 900
+    property int caffeineDuration1: 300
+    property int caffeineDuration2: 600
+    property int caffeineDuration3: 1800
+    property int caffeineRemainingSec: 0
+    property int caffeineModeIndex: 0 // 0: off, 1: d1, 2: d2, 3: d3, 4: infinity
+
+    function cycleCaffeine() {
+        const next = (caffeineModeIndex + 1) % 5;
+        caffeineModeIndex = next;
+        if (next === 0) {
+            caffeineRemainingSec = 0;
+            idleEnabled = true;
+        } else {
+            idleEnabled = false;
+            if (next === 1) caffeineRemainingSec = caffeineDuration1;
+            else if (next === 2) caffeineRemainingSec = caffeineDuration2;
+            else if (next === 3) caffeineRemainingSec = caffeineDuration3;
+            else caffeineRemainingSec = 0; // infinity
+        }
+    }
+
+    function formatCaffeineRemaining() {
+        if (caffeineRemainingSec <= 0) return "∞";
+        const m = Math.floor(caffeineRemainingSec / 60);
+        const s = caffeineRemainingSec % 60;
+        return (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
+    }
+
+    Timer {
+        id: caffeineCountdownTimer
+        interval: 1000
+        repeat: true
+        running: !root.idleEnabled && root.caffeineRemainingSec > 0
+        onTriggered: {
+            if (root.caffeineRemainingSec > 1) {
+                root.caffeineRemainingSec -= 1;
+            } else {
+                root.caffeineRemainingSec = 0;
+                root.caffeineModeIndex = 0;
+                root.idleEnabled = true;
+            }
+        }
+    }
     property bool hasSwayidle: false
     property bool hasGoaCalendar: false
     property bool hasGrim: false
@@ -651,6 +694,9 @@ Singleton {
                     if (typeof data.launcherSortByUsage === "boolean") root.launcherSortByUsage = data.launcherSortByUsage;
                     if (typeof data.mediaVisualizer === "boolean") root.mediaVisualizer = data.mediaVisualizer;
                     if (typeof data.idleEnabled === "boolean") root.idleEnabled = data.idleEnabled;
+                    if (typeof data.caffeineDuration1 === "number") root.caffeineDuration1 = data.caffeineDuration1;
+                    if (typeof data.caffeineDuration2 === "number") root.caffeineDuration2 = data.caffeineDuration2;
+                    if (typeof data.caffeineDuration3 === "number") root.caffeineDuration3 = data.caffeineDuration3;
                     if (typeof data.idleLockSec === "number" && data.idleLockSec >= 0) root.idleLockSec = Math.round(data.idleLockSec);
                     if (typeof data.idleSleepSec === "number" && data.idleSleepSec >= 0) root.idleSleepSec = Math.round(data.idleSleepSec);
                     if (typeof data.dnd === "boolean") root.dnd = data.dnd;
@@ -781,6 +827,9 @@ Singleton {
             launcherSortByUsage: root.launcherSortByUsage,
             mediaVisualizer: root.mediaVisualizer,
             idleEnabled: root.idleEnabled,
+            caffeineDuration1: root.caffeineDuration1,
+            caffeineDuration2: root.caffeineDuration2,
+            caffeineDuration3: root.caffeineDuration3,
             idleLockSec: root.idleLockSec,
             idleSleepSec: root.idleSleepSec,
             dnd: root.dnd,
