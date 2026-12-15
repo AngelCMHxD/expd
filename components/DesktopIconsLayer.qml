@@ -265,6 +265,539 @@ Scope {
         property real overflowX: 0
         property real overflowY: 0
 
+        // Native Wayland drag-and-drop state
+        property bool dragLeftDesktop: false
+        property bool externalDropActive: false
+        property string externalDropLabel: ""
+        property string externalDropIcon: ""
+        property real externalDropX: 0
+        property real externalDropY: 0
+        property string pendingDropFileName: ""
+        property string preparedDragImgUrl: ""
+        property string preparedDragName: ""
+
+        // Smooth 60/120fps lift-off morph (full desktop tile -> 56x56 Wayland drag badge)
+        // Runs before handing off to Wayland QDrag so drag-start is a real continuous morph
+        // with zero disappear/pop and ultra-smooth short drags.
+        property bool liftActive: false
+        property bool liftHandedOff: false
+        property real liftProgress: 0.0
+        property real liftStartX: 0
+        property real liftStartY: 0
+        property real liftCursorX: 0
+        property real liftCursorY: 0
+        property string liftLeadName: ""
+        property string liftLabel: ""
+        property string liftIcon: ""
+        property bool liftIsThumb: false
+        property int liftItemCount: 1
+        property real liftPressX: 0
+        property real liftPressY: 0
+        property var liftStartPositions: ({})
+
+        NumberAnimation {
+            id: liftMorphAnim
+            target: desktopWin
+            property: "liftProgress"
+            from: 0.0
+            to: 1.0
+            duration: 145
+            easing.type: Easing.OutCubic
+            onFinished: {
+                if (desktopWin.liftActive && !desktopWin.liftHandedOff) {
+                    // Defer out of QUnifiedTimer::updateAnimationTimers() before entering QDrag::exec(),
+                    // otherwise Qt's animation driver stays re-entrancy locked and freezes all SpringAnimations!
+                    Qt.callLater(() => desktopWin.handoffLiftToNativeDrag());
+                }
+            }
+        }
+
+        // Keep liftMorphTile visible for ~2 frames after Wayland start_drag so the
+        // compositor has painted the drag icon surface before hiding the QML morph tile.
+        Timer {
+            id: liftHideOverlapTimer
+            interval: 34
+            onTriggered: {
+                desktopWin.liftActive = false;
+                desktopWin.liftHandedOff = false;
+            }
+        }
+
+        function prepareDesktopDragBadge(name, iconSrc, isThumb, count) {
+            preparedDragName = name || "";
+            preparedDragImgUrl = "";
+            desktopDragBadge.iconSource = iconSrc || "";
+            desktopDragBadge.isThumb = Boolean(isThumb);
+            desktopDragBadge.itemCount = Math.max(1, count || 1);
+            desktopDragBadge.grabToImage(result => {
+                if (desktopWin.preparedDragName === name && result && result.url) {
+                    desktopWin.preparedDragImgUrl = result.url;
+                }
+            }, Qt.size(56, 56));
+        }
+
+        function startLiftMorph(leadName, pressX, pressY, curX, curY, startPositions) {
+            if (DragState.active || liftActive) return;
+            let leadIt = null;
+            let count = 0;
+            for (let i = 0; i < iconRepeater.count; i++) {
+                const it = iconRepeater.itemAt(i);
+                if (it && startPositions[it.name]) {
+                    count++;
+                    if (it.name === leadName) leadIt = it;
+                }
+            }
+            if (!leadIt || count === 0) return;
+
+            liftHideOverlapTimer.stop();
+            liftLeadName = leadIt.name;
+            liftLabel = leadIt.label;
+            liftIcon = leadIt.iconSource || "";
+            liftIsThumb = Boolean(leadIt.isThumb);
+            liftItemCount = count;
+            liftPressX = pressX;
+            liftPressY = pressY;
+            liftStartPositions = startPositions;
+            const s = startPositions[leadIt.name] || { x: leadIt.targetX, y: leadIt.targetY };
+            liftStartX = s.x;
+            liftStartY = s.y;
+            liftCursorX = curX;
+            liftCursorY = curY;
+            liftProgress = 0.0;
+            liftHandedOff = false;
+            liftActive = true;
+
+            // Hide real tiles on the exact same frame liftMorphTile appears at p=0 (exact visual match)
+            for (let i = 0; i < iconRepeater.count; i++) {
+                const it = iconRepeater.itemAt(i);
+                if (it && startPositions[it.name]) {
+                    it.dragging = true;
+                }
+            }
+            updateLiftCursor(curX, curY, false);
+            liftMorphAnim.restart();
+        }
+
+        function updateLiftCursor(curX, curY, copyMod) {
+            if (!liftActive || liftHandedOff) return;
+            liftCursorX = curX;
+            liftCursorY = curY;
+            const starts = liftStartPositions || {};
+            const dx = curX - liftPressX;
+            const dy = curY - liftPressY;
+            const maxX = Math.max(24, desktopWin.width - root.cellW - 8);
+            const maxY = Math.max(8, desktopWin.height - root.cellH - 8);
+            for (let i = 0; i < iconRepeater.count; i++) {
+                const it = iconRepeater.itemAt(i);
+                if (it && starts[it.name]) {
+                    it.targetX = Math.max(8, Math.min(maxX, starts[it.name].x + dx));
+                    it.targetY = Math.max(4, Math.min(maxY, starts[it.name].y + dy));
+                }
+            }
+            const folderHit = findFolderAt(curX, curY, starts);
+            if (folderHit) {
+                root.dropFolderName = folderHit.name;
+                root.dropActionLabel = copyMod ? "Copy" : "Move";
+                root.dropTipX = folderHit.targetX + root.cellW / 2;
+                root.dropTipY = folderHit.targetY - 28;
+            } else {
+                root.dropFolderName = "";
+                root.dropActionLabel = "";
+            }
+        }
+
+        function finishShortLiftDrop(curX, curY, isCopy) {
+            if (!liftActive || liftHandedOff) return;
+            liftMorphAnim.stop();
+            liftHideOverlapTimer.stop();
+            const starts = liftStartPositions || {};
+            const pNow = liftProgress;
+            liftActive = false;
+            liftHandedOff = false;
+            root.dropFolderName = "";
+            root.dropActionLabel = "";
+            completeDesktopDrop(curX, curY, isCopy, starts, pNow);
+        }
+
+        function handoffLiftToNativeDrag() {
+            if (!liftActive || liftHandedOff) return;
+            liftHandedOff = true;
+            beginDesktopItemsDrag(liftLeadName, liftPressX, liftPressY, liftStartPositions);
+        }
+
+        function completeDesktopDrop(dropX, dropY, isCopy, starts, startMorphP) {
+            const draggedItems = [];
+            const draggedNames = [];
+            for (let i = 0; i < iconRepeater.count; i++) {
+                const it = iconRepeater.itemAt(i);
+                if (it && starts[it.name]) {
+                    draggedItems.push(it);
+                    draggedNames.push(it.name);
+                }
+            }
+            if (draggedItems.length === 0) return false;
+
+            let hitTarget = null;
+            for (let i = 0; i < iconRepeater.count; i++) {
+                const it = iconRepeater.itemAt(i);
+                if (!it || starts[it.name]) continue;
+                if (dropX >= it.targetX && dropX <= it.targetX + root.cellW &&
+                    dropY >= it.targetY && dropY <= it.targetY + root.cellH) {
+                    hitTarget = it;
+                    break;
+                }
+            }
+
+            // 1a. Folder Move / Copy
+            if (hitTarget && hitTarget.isDir) {
+                const paths = draggedItems.map(it => it.path);
+                const dest = hitTarget.path;
+                if (isCopy) {
+                    for (const it of draggedItems) {
+                        it.dragging = false;
+                        it.smoothMove = true;
+                        if (starts[it.name]) {
+                            it.targetX = starts[it.name].x;
+                            it.targetY = starts[it.name].y;
+                        }
+                    }
+                    DesktopIcons.copyItemsToFolder(paths, dest);
+                } else {
+                    for (const it of draggedItems) {
+                        it.dragging = false;
+                        it.targetX = hitTarget.targetX;
+                        it.targetY = hitTarget.targetY;
+                        it.absorbed = true;
+                    }
+                    DesktopIcons.moveItemsToFolder(paths, dest);
+                }
+                return true;
+            }
+
+            // 1b. Single-icon swap
+            if (draggedItems.length === 1 && hitTarget) {
+                const src = draggedItems[0];
+                const srcStart = starts[src.name];
+                const dstX = hitTarget.targetX;
+                const dstY = hitTarget.targetY;
+                startLandMorph(src.name, src.label, src.iconSource, src.isThumb, dropX, dropY, dstX, dstY, startMorphP, true, false);
+                hitTarget.smoothMove = true;
+                hitTarget.targetX = srcStart.x;
+                hitTarget.targetY = srcStart.y;
+                const updates = {};
+                updates[src.name] = { x: dstX, y: dstY };
+                updates[hitTarget.name] = { x: srcStart.x, y: srcStart.y };
+                ShellState.setDesktopIconPositions(updates);
+                return true;
+            }
+
+            // 1c. Normal drop (grid-snapped or free) — symmetrical reverse morph onto silhouette
+            const updates = {};
+            const claimed = [];
+            for (let i = 0; i < draggedItems.length; i++) {
+                const it = draggedItems[i];
+                const snapped = root.snapIconPosFree(it.targetX, it.targetY, draggedNames, claimed);
+                if (draggedItems.length === 1) {
+                    startLandMorph(it.name, it.label, it.iconSource, it.isThumb, dropX, dropY, snapped.x, snapped.y, startMorphP, true, false);
+                } else {
+                    it.dragging = false;
+                    it.smoothMove = true;
+                    it.targetX = snapped.x;
+                    it.targetY = snapped.y;
+                }
+                updates[it.name] = snapped;
+                const cc = Math.round((snapped.x - root.gridOriginX) / root.gridStepX);
+                const cr = Math.round((snapped.y - root.gridOriginY) / root.gridStepY);
+                claimed.push(cc + "," + cr);
+            }
+            ShellState.setDesktopIconPositions(updates);
+            return true;
+        }
+
+        // Symmetrical landing morph tile: exact reverse of liftMorphTile (p: 1.0 -> 0.0)
+        // Smoothly expands 56x56 badge -> full cellW x cellH desktop tile (width, height,
+        // icon size/offset, radius, border, bg, and label fade-in) while gliding to target slot.
+        property bool landActive: false
+        property real landProgress: 0.0
+        property real landFromX: 0
+        property real landFromY: 0
+        property real landToX: 0
+        property real landToY: 0
+        property string landTargetName: ""
+        property string landLabel: ""
+        property string landIcon: ""
+        property bool landIsThumb: false
+        property bool landSelectedStyle: true
+        property bool landWaitForFile: false
+
+        NumberAnimation {
+            id: landMorphAnim
+            target: desktopWin
+            property: "landProgress"
+            to: 0.0
+            duration: 185
+            easing.type: Easing.OutCubic
+            onFinished: {
+                if (!desktopWin.landWaitForFile) {
+                    desktopWin.finishLandMorph();
+                }
+            }
+        }
+
+        function finishLandMorph() {
+            pendingDropTimeout.stop();
+            const targetName = landTargetName;
+            landActive = false;
+            landWaitForFile = false;
+            landTargetName = "";
+            pendingDropFileName = "";
+            externalDropActive = false;
+            if (targetName) {
+                for (let i = 0; i < iconRepeater.count; i++) {
+                    const it = iconRepeater.itemAt(i);
+                    if (it && it.name === targetName) {
+                        it.morphLanding = false;
+                        break;
+                    }
+                }
+            }
+        }
+
+        function startLandMorph(targetName, label, iconSrc, isThumb, fromCursorX, fromCursorY, toX, toY, startP, selectedStyle, waitForFile) {
+            // Release any previously landing icon first
+            if (landActive) finishLandMorph();
+
+            landMorphAnim.stop();
+            pendingDropTimeout.stop();
+            landTargetName = targetName || "";
+            landLabel = label || "";
+            landIcon = iconSrc || "";
+            landIsThumb = Boolean(isThumb);
+            landFromX = fromCursorX - 28;
+            landFromY = fromCursorY - 28;
+            landToX = toX;
+            landToY = toY;
+            landSelectedStyle = Boolean(selectedStyle);
+            landWaitForFile = Boolean(waitForFile);
+            pendingDropFileName = waitForFile ? (targetName || "") : "";
+
+            const p0 = (typeof startP === "number" && startP > 0.02) ? Math.min(1.0, startP) : 1.0;
+            landProgress = p0;
+            landActive = true;
+            externalDropActive = false;
+
+            // Keep the real target icon hidden at its destination until landMorphTile reaches p=0
+            if (targetName) {
+                for (let i = 0; i < iconRepeater.count; i++) {
+                    const it = iconRepeater.itemAt(i);
+                    if (it && it.name === targetName) {
+                        it.morphLanding = true;
+                        it.dragging = false;
+                        it.smoothMove = false;
+                        it.targetX = toX;
+                        it.targetY = toY;
+                        break;
+                    }
+                }
+            }
+
+            landMorphAnim.from = p0;
+            landMorphAnim.duration = Math.max(95, Math.round(185 * p0));
+            landMorphAnim.restart();
+            if (waitForFile) pendingDropTimeout.restart();
+        }
+
+        Timer {
+            id: pendingDropTimeout
+            interval: 1200
+            onTriggered: desktopWin.finishLandMorph()
+        }
+
+        Item {
+            id: desktopDragProxy
+            width: 56
+            height: 56
+            opacity: 0
+            Drag.dragType: Drag.None
+            Drag.supportedActions: Qt.CopyAction | Qt.MoveAction
+            Drag.hotSpot: Qt.point(28, 28)
+            Drag.onDragStarted: {
+                // Keep liftMorphTile visible briefly so Wayland commits the drag badge before hiding it
+                if (desktopWin.liftActive) {
+                    liftHideOverlapTimer.restart();
+                }
+                const starts = DragState.startPositions || {};
+                for (let i = 0; i < iconRepeater.count; i++) {
+                    const it = iconRepeater.itemAt(i);
+                    if (it && starts[it.name]) {
+                        it.dragging = true;
+                    }
+                }
+            }
+        }
+
+        Item {
+            width: 0
+            height: 0
+            clip: true
+
+            Rectangle {
+                id: desktopDragBadge
+                width: 56
+                height: 56
+                radius: 14
+                color: Theme.glassSurfaceHigh
+                border.width: 1.5
+                border.color: Theme.primary
+                property string iconSource: ""
+                property bool isThumb: false
+                property int itemCount: 1
+
+                ClippingRectangle {
+                    anchors.centerIn: parent
+                    width: 38
+                    height: 38
+                    radius: desktopDragBadge.isThumb ? 8 : 10
+                    color: "transparent"
+
+                    Image {
+                        anchors.fill: parent
+                        source: desktopDragBadge.iconSource
+                        fillMode: desktopDragBadge.isThumb ? Image.PreserveAspectCrop : Image.PreserveAspectFit
+                        smooth: true
+                        mipmap: true
+                    }
+                }
+
+                Rectangle {
+                    visible: desktopDragBadge.itemCount > 1
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.margins: 2
+                    height: 18
+                    width: Math.max(18, dragCountTxt.implicitWidth + 8)
+                    radius: 9
+                    color: Theme.primary
+
+                    Text {
+                        id: dragCountTxt
+                        anchors.centerIn: parent
+                        text: String(desktopDragBadge.itemCount)
+                        color: Theme.fgPrimary
+                        font.family: Theme.fontSans
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                    }
+                }
+            }
+        }
+
+        function findFolderAt(px, py, excludeMap) {
+            for (let i = 0; i < iconRepeater.count; i++) {
+                const it = iconRepeater.itemAt(i);
+                if (!it || !it.isDir) continue;
+                if (excludeMap && excludeMap[it.name]) continue;
+                if (px >= it.targetX && px <= it.targetX + root.cellW &&
+                    py >= it.targetY && py <= it.targetY + root.cellH) {
+                    return it;
+                }
+            }
+            return null;
+        }
+
+        function beginDesktopItemsDrag(leadName, pressX, pressY, startPositions) {
+            if (DragState.active) return;
+            const items = [];
+            let leadItem = null;
+            for (let i = 0; i < iconRepeater.count; i++) {
+                const it = iconRepeater.itemAt(i);
+                if (it && startPositions[it.name]) {
+                    const info = {
+                        name: it.name,
+                        label: it.label,
+                        path: it.path,
+                        isDir: it.isDir,
+                        isDesktop: it.isDesktop,
+                        iconSource: it.iconSource,
+                        isThumb: it.isThumb,
+                        execCmd: it.execCmd
+                    };
+                    items.push(info);
+                    if (it.name === leadName) leadItem = info;
+                }
+            }
+            if (items.length === 0) return;
+            if (!leadItem) leadItem = items[0];
+
+            const paths = items.map(it => it.path);
+            const uriList = DragState.buildUriList(paths);
+            const leadStart = startPositions[leadItem.name] || { x: pressX, y: pressY };
+            const offX = pressX - leadStart.x;
+            const offY = pressY - leadStart.y;
+
+            desktopDragBadge.iconSource = leadItem.iconSource || "";
+            desktopDragBadge.isThumb = Boolean(leadItem.isThumb);
+            desktopDragBadge.itemCount = items.length;
+
+            DragState.startDesktopDrag(items, startPositions, offX, offY);
+            desktopWin.dragLeftDesktop = false;
+
+            function launchNativeDrag(imgUrl) {
+                desktopDragProxy.Drag.mimeData = {
+                    "text/uri-list": uriList,
+                    "text/plain": paths.join("\n")
+                };
+                desktopDragProxy.Drag.imageSource = imgUrl || "";
+                // Always hide liftMorphTile right after Wayland paints the drag badge (even if onDragStarted doesn't fire for Drag.None)
+                if (desktopWin.liftActive) {
+                    liftHideOverlapTimer.restart();
+                }
+                desktopDragProxy.Drag.active = true;
+                desktopDragProxy.Drag.startDrag(Qt.CopyAction | Qt.MoveAction);
+                desktopDragProxy.Drag.active = false;
+
+                const wasInternal = DragState.droppedInternally;
+                const savedStarts = DragState.startPositions || {};
+                liftHideOverlapTimer.stop();
+                desktopWin.liftActive = false;
+                desktopWin.liftHandedOff = false;
+                root.dropFolderName = "";
+                root.dropActionLabel = "";
+                desktopWin.dragLeftDesktop = false;
+                desktopWin.externalDropActive = false;
+
+                if (!wasInternal) {
+                    for (let i = 0; i < iconRepeater.count; i++) {
+                        const it = iconRepeater.itemAt(i);
+                        if (it && savedStarts[it.name]) {
+                            it.dragging = false;
+                            it.smoothMove = true;
+                            it.targetX = savedStarts[it.name].x;
+                            it.targetY = savedStarts[it.name].y;
+                        }
+                    }
+                    // Refresh in case an external app moved a desktop file
+                    externalDropRefreshTimer.restart();
+                }
+                DragState.endDrag();
+            }
+
+            if (desktopWin.preparedDragName === leadItem.name && desktopWin.preparedDragImgUrl.length > 0) {
+                // Instant synchronous startDrag using the badge pre-grabbed on mouse press
+                launchNativeDrag(desktopWin.preparedDragImgUrl);
+            } else if (!desktopDragBadge.grabToImage(result => {
+                launchNativeDrag(result ? result.url : "");
+            }, Qt.size(56, 56))) {
+                launchNativeDrag("");
+            }
+        }
+
+        Timer {
+            id: externalDropRefreshTimer
+            interval: 400
+            onTriggered: DesktopIcons.refresh()
+        }
+
         function computeFreeSlots() {
             const sw = desktopWin.width > 0 ? desktopWin.width : (root.modelData ? root.modelData.width : 1920);
             const sh = desktopWin.height > 0 ? desktopWin.height : (root.modelData ? root.modelData.height : 1080);
@@ -332,6 +865,14 @@ Scope {
                     if (iconModel.get(j).name === it.name) { cur = j; break; }
                 }
                 if (cur === -1) {
+                    const isPendingDrop = (desktopWin.pendingDropFileName.length > 0 && it.name === desktopWin.pendingDropFileName);
+                    if (isPendingDrop) {
+                        desktopWin.landWaitForFile = false;
+                        desktopWin.pendingDropFileName = "";
+                        if (!landMorphAnim.running) {
+                            desktopWin.finishLandMorph();
+                        }
+                    }
                     iconModel.insert(target, {
                         name: it.name,
                         label: it.label,
@@ -348,6 +889,13 @@ Scope {
                         ovStartY: overflowY
                     });
                 } else {
+                    if (desktopWin.pendingDropFileName.length > 0 && it.name === desktopWin.pendingDropFileName) {
+                        desktopWin.landWaitForFile = false;
+                        desktopWin.pendingDropFileName = "";
+                        if (!landMorphAnim.running) {
+                            desktopWin.finishLandMorph();
+                        }
+                    }
                     if (cur !== target) iconModel.move(cur, target, 1);
                     const row = iconModel.get(target);
                     if (row.label !== it.label) iconModel.setProperty(target, "label", it.label);
@@ -628,15 +1176,16 @@ Scope {
                 property alias dragging: iconBox.dragging
                 property alias absorbed: iconBox.absorbed
                 property alias smoothMove: iconBox.smoothMove
+                property alias morphLanding: iconBox.morphLanding
 
                 readonly property var snapTarget: iconBox.dragging
                     ? root.snapIconPosFree(iconBox.targetX, iconBox.targetY, [iconDelegate.name], [])
                     : ({ x: iconBox.targetX, y: iconBox.targetY })
 
-                // Translucent snap-target ghost preview while dragging with grid lock on
+                // Translucent snap-target ghost preview while dragging (softly dissolves as icon morphs onto it)
                 Rectangle {
                     id: ghostTile
-                    visible: iconBox.dragging && ShellState.desktopIconsSnapGrid
+                    visible: opacity > 0.01
                     x: iconDelegate.snapTarget.x
                     y: iconDelegate.snapTarget.y
                     width: root.cellW
@@ -646,9 +1195,11 @@ Scope {
                     color: Theme.alpha(Theme.primaryContainer, 0.28)
                     border.width: 1
                     border.color: Theme.alpha(Theme.primary, 0.45)
-                    opacity: 0.42
-                    scale: 0.94
+                    opacity: iconBox.dragging ? 0.42 : 0.0
+                    scale: iconBox.dragging ? 0.94 : 0.88
 
+                    Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                    Behavior on scale { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.005 } }
                     Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.5 } }
                     Behavior on y { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.5 } }
 
@@ -706,6 +1257,7 @@ Scope {
                     property bool dragging: false
                     property bool absorbed: false
                     property bool smoothMove: iconDelegate.fromOverflow
+                    property bool morphLanding: desktopWin.landActive && desktopWin.landTargetName === iconDelegate.name
 
                     Component.onCompleted: {
                         if (iconDelegate.fromOverflow) {
@@ -720,8 +1272,8 @@ Scope {
 
                     Connections {
                         target: iconDelegate
-                        function onIxChanged() { if (!iconBox.dragging) iconBox.targetX = iconDelegate.ix; }
-                        function onIyChanged() { if (!iconBox.dragging) iconBox.targetY = iconDelegate.iy; }
+                        function onIxChanged() { if (!iconBox.dragging && !iconBox.morphLanding) iconBox.targetX = iconDelegate.ix; }
+                        function onIyChanged() { if (!iconBox.dragging && !iconBox.morphLanding) iconBox.targetY = iconDelegate.iy; }
                     }
 
                     // Wiggly jelly spring on icon position (matches ScreenshotOverlay)
@@ -732,10 +1284,11 @@ Scope {
                     z: dragging ? 20 : (isSel ? 10 : 1)
 
                 Behavior on x {
+                    enabled: !iconBox.dragging && !iconBox.morphLanding
                     SpringAnimation {
                         id: xSpring
                         spring: iconBox.smoothMove ? 8.5 : 10.8
-                        damping: iconBox.smoothMove ? 0.85 : 0.37
+                        damping: iconBox.smoothMove ? 0.58 : 0.37
                         epsilon: 0.45
                         onRunningChanged: {
                             if (!running && iconBox.smoothMove && !ySpring.running) {
@@ -745,10 +1298,11 @@ Scope {
                     }
                 }
                 Behavior on y {
+                    enabled: !iconBox.dragging && !iconBox.morphLanding
                     SpringAnimation {
                         id: ySpring
                         spring: iconBox.smoothMove ? 8.5 : 10.8
-                        damping: iconBox.smoothMove ? 0.85 : 0.37
+                        damping: iconBox.smoothMove ? 0.58 : 0.37
                         epsilon: 0.45
                         onRunningChanged: {
                             if (!running && iconBox.smoothMove && !xSpring.running) {
@@ -770,10 +1324,10 @@ Scope {
                             : (iconM.containsMouse ? Theme.alpha(Theme.surfaceContainerHigh, 0.52) : "transparent"))
                     border.width: (iconBox.isSel || isDropTarget) ? 1.5 : 0
                     border.color: isDropTarget ? Theme.primary : Theme.alpha(Theme.primary, 0.65)
-                    opacity: iconBox.absorbed ? 0.0 : 1.0
-                    scale: iconBox.absorbed ? 0.42 : (isDropTarget ? 1.06 : (iconBox.dragging ? 1.04 : (iconM.pressed ? 0.94 : 1.0)))
+                    opacity: (iconBox.absorbed || iconBox.dragging || iconBox.morphLanding) ? 0.0 : ((desktopWin.dragLeftDesktop && DragState.active && DragState.kind === "desktop-items" && DragState.startPositions[iconBox.name]) ? 0.45 : 1.0)
+                    scale: iconBox.absorbed ? 0.42 : (isDropTarget ? 1.06 : (iconM.pressed ? 0.94 : 1.0))
 
-                    Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutQuad } }
+                    Behavior on opacity { enabled: !iconBox.dragging && !iconBox.morphLanding; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                     Behavior on color { ColorAnimation { duration: Motion.fast } }
                     Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
 
@@ -871,13 +1425,16 @@ Scope {
 
                             // Snapshot start positions for all selected icons so multi-drag moves together
                             const snap = {};
+                            let snapCount = 0;
                             for (let i = 0; i < iconRepeater.count; i++) {
                                 const it = iconRepeater.itemAt(i);
                                 if (it && root.isSelected(it.name)) {
                                     snap[it.name] = { x: it.targetX, y: it.targetY };
+                                    snapCount++;
                                 }
                             }
                             startPositions = snap;
+                            desktopWin.prepareDesktopDragBadge(iconBox.name, iconBox.iconSource, iconBox.isThumb, snapCount);
                         }
 
                         onPositionChanged: mouse => {
@@ -885,139 +1442,21 @@ Scope {
                             const pt = mapToItem(desktopWin.contentItem, mouse.x, mouse.y);
                             const dx = pt.x - pressX;
                             const dy = pt.y - pressY;
-                            if (!moved && Math.hypot(dx, dy) < 5) return;
-                            moved = true;
-
-                            const maxX = Math.max(24, desktopWin.width - root.cellW - 8);
-                            const maxY = Math.max(8, desktopWin.height - root.cellH - 8);
-                            for (let i = 0; i < iconRepeater.count; i++) {
-                                const it = iconRepeater.itemAt(i);
-                                if (it && startPositions[it.name]) {
-                                    it.dragging = true;
-                                    it.targetX = Math.max(8, Math.min(maxX, startPositions[it.name].x + dx));
-                                    it.targetY = Math.max(4, Math.min(maxY, startPositions[it.name].y + dy));
-                                }
-                            }
-
-                            // Detect hover over a folder (unless Alt is held to swap instead)
-                            const altHeld = Boolean(mouse.modifiers & Qt.AltModifier);
-                            const shiftHeld = Boolean(mouse.modifiers & Qt.ShiftModifier);
-                            let folderHit = null;
-                            if (!altHeld) {
-                                for (let i = 0; i < iconRepeater.count; i++) {
-                                    const it = iconRepeater.itemAt(i);
-                                    if (!it || !it.isDir || startPositions[it.name]) continue;
-                                    if (pt.x >= it.targetX && pt.x <= it.targetX + root.cellW &&
-                                        pt.y >= it.targetY && pt.y <= it.targetY + root.cellH) {
-                                        folderHit = it;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (folderHit) {
-                                root.dropFolderName = folderHit.name;
-                                root.dropActionLabel = shiftHeld ? "Copy" : "Move";
-                                root.dropTipX = folderHit.targetX + root.cellW / 2;
-                                root.dropTipY = folderHit.targetY - 28;
-                            } else {
-                                root.dropFolderName = "";
-                                root.dropActionLabel = "";
+                            if (!moved && Math.hypot(dx, dy) < 6) return;
+                            if (!moved) {
+                                moved = true;
+                                desktopWin.startLiftMorph(iconBox.name, pressX, pressY, pt.x, pt.y, startPositions);
+                            } else if (desktopWin.liftActive && !desktopWin.liftHandedOff) {
+                                desktopWin.updateLiftCursor(pt.x, pt.y, Boolean(mouse.modifiers & Qt.ControlModifier));
                             }
                         }
 
                         onReleased: mouse => {
-                            root.dropFolderName = "";
-                            root.dropActionLabel = "";
-                            if (!moved) return;
-
-                            const pt = mapToItem(desktopWin.contentItem, mouse.x, mouse.y);
-                            const altHeld = Boolean(mouse.modifiers & Qt.AltModifier);
-                            const shiftHeld = Boolean(mouse.modifiers & Qt.ShiftModifier);
-
-                            const draggedItems = [];
-                            const draggedNames = [];
-                            for (let i = 0; i < iconRepeater.count; i++) {
-                                const it = iconRepeater.itemAt(i);
-                                if (it && it.dragging) {
-                                    draggedItems.push(it);
-                                    draggedNames.push(it.name);
-                                }
+                            if (moved && desktopWin.liftActive && !desktopWin.liftHandedOff) {
+                                const pt = mapToItem(desktopWin.contentItem, mouse.x, mouse.y);
+                                desktopWin.finishShortLiftDrop(pt.x, pt.y, Boolean(mouse.modifiers & Qt.ControlModifier));
                             }
-
-                            // 1. Check if dropped onto another icon / folder
-                            let hitTarget = null;
-                            for (let i = 0; i < iconRepeater.count; i++) {
-                                const it = iconRepeater.itemAt(i);
-                                if (!it || startPositions[it.name]) continue;
-                                if (pt.x >= it.targetX && pt.x <= it.targetX + root.cellW &&
-                                    pt.y >= it.targetY && pt.y <= it.targetY + root.cellH) {
-                                    hitTarget = it;
-                                    break;
-                                }
-                            }
-
-                            // Folder Move / Copy (when dropped on a folder without Alt)
-                            if (hitTarget && hitTarget.isDir && !altHeld) {
-                                const paths = draggedItems.map(it => it.path);
-                                const dest = hitTarget.path;
-                                if (shiftHeld) {
-                                    for (const it of draggedItems) {
-                                        it.dragging = false;
-                                        it.smoothMove = true;
-                                        if (startPositions[it.name]) {
-                                            it.targetX = startPositions[it.name].x;
-                                            it.targetY = startPositions[it.name].y;
-                                        }
-                                    }
-                                    DesktopIcons.copyItemsToFolder(paths, dest);
-                                } else {
-                                    for (const it of draggedItems) {
-                                        it.dragging = false;
-                                        it.targetX = hitTarget.targetX;
-                                        it.targetY = hitTarget.targetY;
-                                        it.absorbed = true;
-                                    }
-                                    DesktopIcons.moveItemsToFolder(paths, dest);
-                                }
-                                return;
-                            }
-
-                            // 2. Single-icon swap when dropped onto another icon (or folder with Alt)
-                            if (draggedItems.length === 1 && hitTarget) {
-                                const src = draggedItems[0];
-                                const srcStart = startPositions[src.name];
-                                const dstX = hitTarget.targetX;
-                                const dstY = hitTarget.targetY;
-                                src.dragging = false;
-                                src.smoothMove = true;
-                                hitTarget.smoothMove = true;
-                                src.targetX = dstX;
-                                src.targetY = dstY;
-                                hitTarget.targetX = srcStart.x;
-                                hitTarget.targetY = srcStart.y;
-                                const updates = {};
-                                updates[src.name] = { x: dstX, y: dstY };
-                                updates[hitTarget.name] = { x: srcStart.x, y: srcStart.y };
-                                ShellState.setDesktopIconPositions(updates);
-                                return;
-                            }
-
-                            // 3. Normal drop (grid-snapped or free)
-                            const updates = {};
-                            const claimed = [];
-                            for (let i = 0; i < draggedItems.length; i++) {
-                                const it = draggedItems[i];
-                                it.dragging = false;
-                                it.smoothMove = true;
-                                const snapped = root.snapIconPosFree(it.targetX, it.targetY, draggedNames, claimed);
-                                it.targetX = snapped.x;
-                                it.targetY = snapped.y;
-                                updates[it.name] = snapped;
-                                const cc = Math.round((snapped.x - root.gridOriginX) / root.gridStepX);
-                                const cr = Math.round((snapped.y - root.gridOriginY) / root.gridStepY);
-                                claimed.push(cc + "," + cr);
-                            }
-                            ShellState.setDesktopIconPositions(updates);
+                            moved = false;
                         }
 
                         onDoubleClicked: mouse => {
@@ -1032,6 +1471,402 @@ Scope {
                     }
                 }
                 }
+            }
+        }
+
+        // Fullscreen native Wayland DropArea:
+        // 1. Rearrange / swap / folder-drop desktop icons with wiggly spring
+        // 2. Drop apps from Launcher or Dock to create .desktop shortcuts at drop position
+        // 3. Drop external files from file managers / browsers onto Desktop or Desktop folders
+        DropArea {
+            id: desktopDropArea
+            anchors.fill: parent
+            z: 35
+
+            function isAppDrag(drag) {
+                if (DragState.active && (DragState.kind === "launcher-app" || DragState.kind === "dock-pinned" || DragState.kind === "dock-running")) {
+                    return true;
+                }
+                if (drag && drag.formats && drag.formats.indexOf("application/x-expressive-app") !== -1) {
+                    return true;
+                }
+                return false;
+            }
+
+            function handleDesktopItemsMove(drag) {
+                if (desktopWin.liftActive) {
+                    liftHideOverlapTimer.stop();
+                    desktopWin.liftActive = false;
+                    desktopWin.liftHandedOff = false;
+                }
+                desktopWin.dragLeftDesktop = false;
+                desktopWin.externalDropActive = false;
+                const starts = DragState.startPositions || {};
+                const items = DragState.desktopItems || [];
+                if (items.length === 0) return;
+
+                const leadName = items[0].name;
+                const leadStart = starts[leadName] || { x: 0, y: 0 };
+                const dx = (drag.x - DragState.pressOffsetX) - leadStart.x;
+                const dy = (drag.y - DragState.pressOffsetY) - leadStart.y;
+
+                const maxX = Math.max(24, desktopWin.width - root.cellW - 8);
+                const maxY = Math.max(8, desktopWin.height - root.cellH - 8);
+                for (let i = 0; i < iconRepeater.count; i++) {
+                    const it = iconRepeater.itemAt(i);
+                    if (it && starts[it.name]) {
+                        it.dragging = true;
+                        it.targetX = Math.max(8, Math.min(maxX, starts[it.name].x + dx));
+                        it.targetY = Math.max(4, Math.min(maxY, starts[it.name].y + dy));
+                    }
+                }
+
+                const folderHit = desktopWin.findFolderAt(drag.x, drag.y, starts);
+                if (folderHit) {
+                    root.dropFolderName = folderHit.name;
+                    root.dropActionLabel = (drag.proposedAction === Qt.CopyAction) ? "Copy" : "Move";
+                    root.dropTipX = folderHit.targetX + root.cellW / 2;
+                    root.dropTipY = folderHit.targetY - 28;
+                } else {
+                    root.dropFolderName = "";
+                    root.dropActionLabel = "";
+                }
+                drag.accepted = true;
+            }
+
+            function handleExternalOrAppMove(drag) {
+                if (isAppDrag(drag)) {
+                    const snapped = root.snapIconPosFree(drag.x - root.cellW / 2, drag.y - root.cellH / 2, [], []);
+                    desktopWin.externalDropActive = true;
+                    desktopWin.externalDropLabel = DragState.appName || DragState.appId || "Shortcut";
+                    desktopWin.externalDropIcon = DragState.appIcon || "";
+                    desktopWin.externalDropX = snapped.x;
+                    desktopWin.externalDropY = snapped.y;
+                    root.dropFolderName = "";
+                    root.dropActionLabel = "";
+                    drag.accepted = true;
+                    return;
+                }
+                const paths = DragState.extractDropPaths(drag);
+                if (paths.length > 0 || drag.hasUrls) {
+                    const folderHit = desktopWin.findFolderAt(drag.x, drag.y, null);
+                    if (folderHit) {
+                        desktopWin.externalDropActive = false;
+                        root.dropFolderName = folderHit.name;
+                        root.dropActionLabel = (drag.proposedAction === Qt.MoveAction) ? "Move" : "Copy";
+                        root.dropTipX = folderHit.targetX + root.cellW / 2;
+                        root.dropTipY = folderHit.targetY - 28;
+                    } else {
+                        root.dropFolderName = "";
+                        root.dropActionLabel = "";
+                        const snapped = root.snapIconPosFree(drag.x - root.cellW / 2, drag.y - root.cellH / 2, [], []);
+                        desktopWin.externalDropActive = true;
+                        desktopWin.externalDropLabel = paths.length > 1 ? (paths.length + " items") : (paths.length === 1 ? (paths[0].split("/").pop() || "File") : "Drop to Desktop");
+                        desktopWin.externalDropIcon = Quickshell.iconPath("text-x-generic", true) || "";
+                        desktopWin.externalDropX = snapped.x;
+                        desktopWin.externalDropY = snapped.y;
+                    }
+                    drag.accepted = true;
+                    return;
+                }
+                drag.accepted = false;
+            }
+
+            onEntered: drag => {
+                if (DragState.active && DragState.kind === "desktop-items") {
+                    handleDesktopItemsMove(drag);
+                } else {
+                    handleExternalOrAppMove(drag);
+                }
+            }
+
+            onPositionChanged: drag => {
+                if (DragState.active && DragState.kind === "desktop-items") {
+                    handleDesktopItemsMove(drag);
+                } else {
+                    handleExternalOrAppMove(drag);
+                }
+            }
+
+            onExited: {
+                if (desktopWin.liftActive) {
+                    liftHideOverlapTimer.stop();
+                    desktopWin.liftActive = false;
+                    desktopWin.liftHandedOff = false;
+                }
+                root.dropFolderName = "";
+                root.dropActionLabel = "";
+                desktopWin.externalDropActive = false;
+                if (DragState.active && DragState.kind === "desktop-items") {
+                    desktopWin.dragLeftDesktop = true;
+                    const starts = DragState.startPositions || {};
+                    for (let i = 0; i < iconRepeater.count; i++) {
+                        const it = iconRepeater.itemAt(i);
+                        if (it && starts[it.name]) {
+                            it.dragging = false;
+                            it.smoothMove = true;
+                            it.targetX = starts[it.name].x;
+                            it.targetY = starts[it.name].y;
+                        }
+                    }
+                }
+            }
+
+            onDropped: drop => {
+                root.dropFolderName = "";
+                root.dropActionLabel = "";
+                desktopWin.externalDropActive = false;
+
+                // 1. Internal desktop icon(s) drop
+                if (DragState.active && DragState.kind === "desktop-items") {
+                    const starts = DragState.startPositions || {};
+                    const isCopy = drop.proposedAction === Qt.CopyAction;
+                    if (desktopWin.completeDesktopDrop(drop.x, drop.y, isCopy, starts)) {
+                        DragState.droppedInternally = true;
+                        drop.accept(isCopy ? Qt.CopyAction : Qt.MoveAction);
+                    }
+                    return;
+                }
+
+                // 2. App dropped from Launcher or Dock -> create .desktop shortcut with symmetrical landing morph
+                if (isAppDrag(drop)) {
+                    const appId = DragState.appId || (typeof drop.getDataAsString === "function" ? (drop.getDataAsString("application/x-expressive-app") || "").trim() : "");
+                    if (appId) {
+                        const snapped = root.snapIconPosFree(drop.x - root.cellW / 2, drop.y - root.cellH / 2, [], []);
+                        const createdName = DesktopIcons.createAppShortcut(appId, DragState.appName, DragState.appIcon, snapped.x, snapped.y);
+                        desktopWin.startLandMorph(
+                            createdName,
+                            DragState.appName || appId,
+                            DragState.appIcon || Umbriel.iconForAppId(appId),
+                            false,
+                            drop.x,
+                            drop.y,
+                            snapped.x,
+                            snapped.y,
+                            1.0,
+                            false,
+                            true
+                        );
+                        DragState.droppedInternally = true;
+                        drop.accept(Qt.CopyAction);
+                    }
+                    return;
+                }
+
+                // 3. External file(s) dropped from file manager / browser
+                const extPaths = DragState.extractDropPaths(drop);
+                if (extPaths.length > 0) {
+                    const isMove = drop.proposedAction === Qt.MoveAction;
+                    const folderHit = desktopWin.findFolderAt(drop.x, drop.y, null);
+                    if (folderHit) {
+                        DesktopIcons.importExternalFiles(extPaths, folderHit.path, isMove);
+                    } else {
+                        const snapped = root.snapIconPosFree(drop.x - root.cellW / 2, drop.y - root.cellH / 2, [], []);
+                        DesktopIcons.importExternalFiles(extPaths, DesktopIcons.desktopDir, isMove, snapped.x, snapped.y);
+                    }
+                    drop.accept(isMove ? Qt.MoveAction : Qt.CopyAction);
+                }
+            }
+        }
+
+        // Translucent snap-target ghost preview when dragging an app or external file onto the Desktop
+        Rectangle {
+            id: externalDropGhost
+            visible: opacity > 0.01
+            z: 30
+            x: desktopWin.externalDropX
+            y: desktopWin.externalDropY
+            width: root.cellW
+            height: root.cellH
+            radius: Theme.radiusMedium
+            color: Theme.alpha(Theme.primaryContainer, 0.42)
+            border.width: 1.5
+            border.color: Theme.primary
+            opacity: desktopWin.externalDropActive ? 0.55 : 0.0
+            scale: desktopWin.externalDropActive ? 0.94 : 1.0
+
+            Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            Behavior on scale { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.005 } }
+            Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.5 } }
+            Behavior on y { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.5 } }
+
+            Column {
+                anchors.fill: parent
+                anchors.margins: 6
+                spacing: 5
+
+                Image {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: root.imgSize
+                    height: root.imgSize
+                    source: desktopWin.externalDropIcon
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                }
+
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: desktopWin.externalDropLabel
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    color: "#FFFFFF"
+                    font.family: Theme.fontSans
+                    font.pixelSize: root.labelSize
+                    font.weight: Font.Medium
+                    style: Text.Outline
+                    styleColor: Qt.rgba(0, 0, 0, 0.55)
+                }
+            }
+        }
+
+        // True continuous lift-off morph tile: smoothly compresses & glides the full desktop tile
+        // (cellW x cellH at startX, startY) into the exact 56x56 Wayland drag badge under the cursor
+        // before handing off to QDrag — zero disappear, zero pop, butter-smooth short drags.
+        Rectangle {
+            id: liftMorphTile
+            visible: desktopWin.liftActive
+            z: 34
+            readonly property real p: desktopWin.liftProgress
+            width: root.cellW + (56 - root.cellW) * p
+            height: root.cellH + (56 - root.cellH) * p
+            x: desktopWin.liftStartX + ((desktopWin.liftCursorX - 28) - desktopWin.liftStartX) * p
+            y: desktopWin.liftStartY + ((desktopWin.liftCursorY - 28) - desktopWin.liftStartY) * p
+            radius: Theme.radiusMedium + (14 - Theme.radiusMedium) * p
+            color: Qt.rgba(
+                Theme.primaryContainer.r * (1 - p) + Theme.glassSurfaceHigh.r * p,
+                Theme.primaryContainer.g * (1 - p) + Theme.glassSurfaceHigh.g * p,
+                Theme.primaryContainer.b * (1 - p) + Theme.glassSurfaceHigh.b * p,
+                0.72 * (1 - p) + Theme.glassSurfaceHigh.a * p
+            )
+            border.width: 1.5
+            border.color: Theme.alpha(Theme.primary, 0.65 + 0.35 * p)
+            clip: true
+
+            ClippingRectangle {
+                id: liftImgWrap
+                readonly property real sz: root.imgSize + (38 - root.imgSize) * liftMorphTile.p
+                width: sz
+                height: sz
+                x: (liftMorphTile.width - sz) / 2
+                y: 6 + (9 - 6) * liftMorphTile.p
+                radius: (desktopWin.liftIsThumb ? 10 : 12) + ((desktopWin.liftIsThumb ? 8 : 10) - (desktopWin.liftIsThumb ? 10 : 12)) * liftMorphTile.p
+                color: desktopWin.liftIsThumb ? Theme.surfaceContainer : "transparent"
+
+                Image {
+                    anchors.fill: parent
+                    source: desktopWin.liftIcon
+                    fillMode: desktopWin.liftIsThumb ? Image.PreserveAspectCrop : Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                }
+            }
+
+            Text {
+                x: 6
+                y: liftImgWrap.y + liftImgWrap.height + 5
+                width: Math.max(0, liftMorphTile.width - 12)
+                horizontalAlignment: Text.AlignHCenter
+                text: desktopWin.liftLabel
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                opacity: Math.max(0.0, 1.0 - liftMorphTile.p * 2.2)
+                color: Theme.fgPrimaryContainer
+                font.family: Theme.fontSans
+                font.pixelSize: root.labelSize
+                font.weight: Font.DemiBold
+                style: Text.Outline
+                styleColor: Qt.rgba(0, 0, 0, 0.55)
+            }
+
+            Rectangle {
+                visible: desktopWin.liftItemCount > 1
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 2
+                height: 18
+                width: Math.max(18, liftCountTxt.implicitWidth + 8)
+                radius: 9
+                color: Theme.primary
+                opacity: Math.max(0.0, (liftMorphTile.p - 0.35) / 0.65)
+                scale: 0.6 + 0.4 * liftMorphTile.p
+
+                Text {
+                    id: liftCountTxt
+                    anchors.centerIn: parent
+                    text: String(desktopWin.liftItemCount)
+                    color: Theme.fgPrimary
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                    font.weight: Font.Bold
+                }
+            }
+        }
+
+        // Symmetrical reverse morph tile (56x56 Wayland drag badge -> full cellW x cellH desktop tile)
+        // Used for both Desktop icon drops and Launcher/Dock -> Desktop drops.
+        Rectangle {
+            id: landMorphTile
+            visible: desktopWin.landActive
+            z: 34
+            readonly property real p: desktopWin.landProgress
+            width: root.cellW + (56 - root.cellW) * p
+            height: root.cellH + (56 - root.cellH) * p
+            x: desktopWin.landToX + (desktopWin.landFromX - desktopWin.landToX) * p
+            y: desktopWin.landToY + (desktopWin.landFromY - desktopWin.landToY) * p
+            radius: Theme.radiusMedium + (14 - Theme.radiusMedium) * p
+            color: desktopWin.landSelectedStyle
+                ? Qt.rgba(
+                    Theme.primaryContainer.r * (1 - p) + Theme.glassSurfaceHigh.r * p,
+                    Theme.primaryContainer.g * (1 - p) + Theme.glassSurfaceHigh.g * p,
+                    Theme.primaryContainer.b * (1 - p) + Theme.glassSurfaceHigh.b * p,
+                    0.72 * (1 - p) + Theme.glassSurfaceHigh.a * p
+                )
+                : Qt.rgba(Theme.glassSurfaceHigh.r, Theme.glassSurfaceHigh.g, Theme.glassSurfaceHigh.b, Theme.glassSurfaceHigh.a * p)
+            border.width: (desktopWin.landSelectedStyle || p > 0.02) ? 1.5 : 0
+            border.color: desktopWin.landSelectedStyle
+                ? Theme.alpha(Theme.primary, 0.65 + 0.35 * p)
+                : Theme.alpha(Theme.primary, p)
+            clip: true
+
+            ClippingRectangle {
+                id: landImgWrap
+                readonly property real sz: root.imgSize + (38 - root.imgSize) * landMorphTile.p
+                width: sz
+                height: sz
+                x: (landMorphTile.width - sz) / 2
+                y: 6 + (9 - 6) * landMorphTile.p
+                radius: (desktopWin.landIsThumb ? 10 : 12) + ((desktopWin.landIsThumb ? 8 : 10) - (desktopWin.landIsThumb ? 10 : 12)) * landMorphTile.p
+                color: desktopWin.landIsThumb ? Theme.surfaceContainer : "transparent"
+
+                Image {
+                    anchors.fill: parent
+                    source: desktopWin.landIcon
+                    fillMode: desktopWin.landIsThumb ? Image.PreserveAspectCrop : Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                }
+            }
+
+            Text {
+                x: 6
+                y: landImgWrap.y + landImgWrap.height + 5
+                width: Math.max(0, landMorphTile.width - 12)
+                horizontalAlignment: Text.AlignHCenter
+                text: desktopWin.landLabel
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                opacity: Math.max(0.0, 1.0 - landMorphTile.p * 2.2)
+                color: desktopWin.landSelectedStyle ? Theme.fgPrimaryContainer : "#FFFFFF"
+                font.family: Theme.fontSans
+                font.pixelSize: root.labelSize
+                font.weight: desktopWin.landSelectedStyle ? Font.DemiBold : Font.Medium
+                style: Text.Outline
+                styleColor: Qt.rgba(0, 0, 0, 0.55)
             }
         }
 

@@ -9,3 +9,4 @@ singleton SystemMonitor 1.0 SystemMonitor.qml
 singleton DesktopIcons 1.0 DesktopIcons.qml
 singleton UpdateChecker 1.0 UpdateChecker.qml
 singleton Bangs 1.0 Bangs.qml
+singleton DragState 1.0 DragState.qml

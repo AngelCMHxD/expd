@@ -302,6 +302,33 @@ Singleton {
         entry.execute();
     }
 
+    function launchAppWithFiles(appId, filePaths) {
+        const raw = String(appId || "").trim();
+        if (!raw || !filePaths || filePaths.length === 0) return;
+        const entry = DesktopEntries.heuristicLookup(raw) || DesktopEntries.heuristicLookup(raw.toLowerCase());
+        const entryId = (entry && entry.id) ? entry.id : raw;
+        const fallbackCmd = (entry && entry.command && entry.command.length > 0) ? entry.command : [];
+        const cleanFallback = fallbackCmd.filter(tok => !/^%[fFuUdDnNickvm]$/.test(String(tok)));
+        const cmd = [
+            "sh", "-c",
+            "id=\"$1\"; shift; " +
+            "if gtk-launch \"$id\" \"$@\" >/dev/null 2>&1; then exit 0; fi; " +
+            "exit 1",
+            "_", entryId, ...filePaths
+        ];
+        if (cleanFallback.length > 0) {
+            execApp([
+                "sh", "-c",
+                "id=\"$1\"; n=\"$2\"; shift 2; " +
+                "gtk-launch \"$id\" \"$@\" >/dev/null 2>&1 && exit 0; " +
+                "exec " + cleanFallback.map(a => "'" + String(a).replace(/'/g, "'\\''") + "'").join(" ") + " \"$@\"",
+                "_", entryId, String(cleanFallback.length), ...filePaths
+            ]);
+        } else {
+            execApp(cmd);
+        }
+    }
+
     function reportOverlayGeometry(name, w, h, rightMargin) {
         if (activeOverlay === name && w > 40 && h > 40) {
             currentCardW = w;
@@ -444,6 +471,25 @@ Singleton {
         } else {
             pinnedApps = [...pinnedApps, raw];
         }
+    }
+
+    function pinAppAt(appId, targetIdx) {
+        const raw = String(appId || "").trim();
+        if (!raw) return;
+        const key = raw.toLowerCase();
+        const existingIdx = pinnedApps.findIndex(p => String(p).toLowerCase() === key);
+        const list = pinnedApps.slice();
+        let insertAt = typeof targetIdx === "number" ? targetIdx : list.length;
+        if (existingIdx !== -1) {
+            const [item] = list.splice(existingIdx, 1);
+            if (insertAt > existingIdx) insertAt -= 1;
+            insertAt = Math.max(0, Math.min(list.length, insertAt));
+            list.splice(insertAt, 0, item);
+        } else {
+            insertAt = Math.max(0, Math.min(list.length, insertAt));
+            list.splice(insertAt, 0, raw);
+        }
+        pinnedApps = list;
     }
 
     function isTemplateEnabled(name) {

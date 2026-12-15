@@ -17,7 +17,214 @@ PanelWindow {
     readonly property bool isOff: ShellState.dockMode === "off"
     property bool hovered: false
     readonly property bool bottomOverlayHere: (ShellState.activeOverlay === "launcher" || ShellState.activeOverlay === "wallpapers" || ShellState.activeOverlay === "session") && Umbriel.isOverlayOutput(modelData)
-    readonly property bool revealed: ShellState.ready && !isOff && (!isPopupMode || (hovered && !isFullscreen) || bottomOverlayHere || (ShellState.appMenuOpen && ShellState.appMenuFromBottom)) && (!isFullscreen || bottomOverlayHere)
+    readonly property bool dragRevealing: DragState.active && (DragState.kind === "launcher-app" || DragState.kind === "dock-pinned" || DragState.kind === "dock-running" || DragState.kind === "desktop-items")
+    readonly property bool revealed: ShellState.ready && !isOff && (!isPopupMode || (hovered && !isFullscreen) || bottomOverlayHere || dragRevealing || (ShellState.appMenuOpen && ShellState.appMenuFromBottom)) && (!isFullscreen || bottomOverlayHere)
+
+    // Drag-and-drop state for pinning, reordering, and opening files on dock apps
+    property bool dropPinActive: false
+    property int dropInsertIdx: -1
+    property real dropIndicatorX: 0
+    property string dropTargetAppId: ""
+    property real dropTargetAnchorX: 0
+
+    // Animated morphing tooltip state for "Open with <App>"
+    property bool dropTipOpen: false
+    property bool dropTipWindowVisible: false
+    property bool dropTipSlideEnabled: false
+    property string dropTipAppName: ""
+    property real dropTipAnchorX: 0
+
+    function showDropTipFor(appId, anchorX) {
+        if (!appId) {
+            scheduleDropTipClose();
+            return;
+        }
+        dropTipCloseTimer.stop();
+        dropTipHideTimer.stop();
+        dropTipAppName = appDisplayName(appId);
+        dropTipAnchorX = anchorX;
+        if (!dropTipWindowVisible) {
+            dropTipSlideEnabled = false;
+            dropTipWindowVisible = true;
+            dropTipSlideEnableTimer.restart();
+        }
+        dropTipOpen = true;
+    }
+
+    function scheduleDropTipClose() {
+        if (dropTipOpen) {
+            dropTipCloseTimer.restart();
+        }
+    }
+
+    function closeDropTipNow() {
+        dropTipCloseTimer.stop();
+        dropTipSlideEnableTimer.stop();
+        dropTipOpen = false;
+        if (dropTipWindowVisible) {
+            dropTipHideTimer.restart();
+        }
+    }
+
+    Timer {
+        id: dropTipCloseTimer
+        interval: 180
+        onTriggered: {
+            if (dock.dropTargetAppId.length === 0) {
+                dock.dropTipOpen = false;
+                dropTipHideTimer.restart();
+            }
+        }
+    }
+
+    Timer {
+        id: dropTipSlideEnableTimer
+        interval: 30
+        onTriggered: dock.dropTipSlideEnabled = true
+    }
+
+    Timer {
+        id: dropTipHideTimer
+        interval: 170
+        onTriggered: {
+            if (!dock.dropTipOpen) {
+                dock.dropTipWindowVisible = false;
+                dock.dropTipSlideEnabled = false;
+                dock.dropTipAppName = "";
+            }
+        }
+    }
+
+    Item {
+        id: dockDragProxy
+        width: 44
+        height: 44
+        opacity: 0
+        Drag.dragType: Drag.None
+        Drag.supportedActions: Qt.CopyAction | Qt.MoveAction | Qt.LinkAction
+        Drag.hotSpot: Qt.point(22, 22)
+    }
+
+    Item {
+        width: 0
+        height: 0
+        clip: true
+
+        Rectangle {
+            id: dockDragBadge
+            width: 44
+            height: 44
+            radius: 13
+            color: Theme.glassSurfaceHigh
+            border.width: 1.5
+            border.color: Theme.primary
+            property string iconSource: ""
+
+            Image {
+                anchors.centerIn: parent
+                width: 28
+                height: 28
+                sourceSize.width: 56
+                sourceSize.height: 56
+                smooth: true
+                mipmap: true
+                source: dockDragBadge.iconSource
+            }
+        }
+    }
+
+    function beginDockAppDrag(dragKind, appId) {
+        if (!appId || DragState.active) return;
+        closePreviewNow();
+        const iconSrc = Umbriel.iconForAppId(appId);
+        dockDragBadge.iconSource = iconSrc;
+
+        function launchNativeDrag(imgUrl) {
+            if (DragState.active) return;
+            dockDragProxy.Drag.mimeData = {
+                "application/x-expressive-app": String(appId),
+                "text/plain": String(appId)
+            };
+            dockDragProxy.Drag.imageSource = imgUrl || "";
+            DragState.startAppDrag(dragKind, appId, appDisplayName(appId), iconSrc);
+            dockDragProxy.Drag.active = true;
+            dockDragProxy.Drag.startDrag(Qt.CopyAction | Qt.MoveAction | Qt.LinkAction);
+            dockDragProxy.Drag.active = false;
+            DragState.endDrag();
+        }
+
+        if (!dockDragBadge.grabToImage(result => {
+            launchNativeDrag(result ? result.url : "");
+        }, Qt.size(44, 44))) {
+            launchNativeDrag("");
+        }
+    }
+
+    function computePinnedInsertSlot(surfaceX) {
+        const count = pinnedRepeater.count;
+        if (count === 0) {
+            const pt = dockDivider.mapToItem(surface, dockDivider.width + 6, 0);
+            return { idx: 0, x: pt.x };
+        }
+        for (let i = 0; i < count; i++) {
+            const it = pinnedRepeater.itemAt(i);
+            if (!it) continue;
+            const leftPt = it.mapToItem(surface, 0, 0);
+            const centerX = leftPt.x + it.width / 2;
+            if (surfaceX < centerX) {
+                return { idx: i, x: leftPt.x - 5 };
+            }
+        }
+        const last = pinnedRepeater.itemAt(count - 1);
+        const rightPt = last ? last.mapToItem(surface, last.width + 5, 0) : Qt.point(surfaceX, 0);
+        return { idx: count, x: rightPt.x };
+    }
+
+    function hitTestDockApp(surfaceX) {
+        for (let i = 0; i < pinnedRepeater.count; i++) {
+            const it = pinnedRepeater.itemAt(i);
+            if (!it) continue;
+            const pt = it.mapToItem(surface, 0, 0);
+            if (surfaceX >= pt.x - 4 && surfaceX <= pt.x + it.width + 4) {
+                const winPt = it.mapToItem(null, it.width / 2, 0);
+                return { appId: it.modelData, anchorX: winPt.x };
+            }
+        }
+        for (let i = 0; i < unpinnedRepeater.count; i++) {
+            const it = unpinnedRepeater.itemAt(i);
+            if (!it) continue;
+            const pt = it.mapToItem(surface, 0, 0);
+            if (surfaceX >= pt.x - 4 && surfaceX <= pt.x + it.width + 4) {
+                const winPt = it.mapToItem(null, it.width / 2, 0);
+                return { appId: it.modelData, anchorX: winPt.x };
+            }
+        }
+        return { appId: "", anchorX: 0 };
+    }
+
+    function resolveAppIdFromDrop(drop) {
+        if (DragState.active && (DragState.kind === "launcher-app" || DragState.kind === "dock-pinned" || DragState.kind === "dock-running")) {
+            return DragState.appId;
+        }
+        if (drop && typeof drop.getDataAsString === "function") {
+            const custom = (drop.getDataAsString("application/x-expressive-app") || "").trim();
+            if (custom) return custom;
+        }
+        const paths = DragState.extractDropPaths(drop);
+        if (paths.length === 1 && paths[0].toLowerCase().endsWith(".desktop")) {
+            const base = paths[0].split("/").pop();
+            return base ? base.replace(/\.desktop$/i, "") : "";
+        }
+        return "";
+    }
+
+    function clearDropVisuals(immediateTip) {
+        dropPinActive = false;
+        dropInsertIdx = -1;
+        dropTargetAppId = "";
+        if (immediateTip) closeDropTipNow();
+        else scheduleDropTipClose();
+    }
 
     // Keep window alive during close animation so switching to "off" animates smoothly
     property bool windowVisible: !isOff
@@ -372,8 +579,9 @@ PanelWindow {
         radius: dock.isPopupMode ? 27 : 0
 
         color: Theme.glassSurface
-        border.width: 1
-        border.color: Theme.glassBorder
+        border.width: dock.dropPinActive ? 1.5 : 1
+        border.color: dock.dropPinActive ? Theme.primary : Theme.glassBorder
+        Behavior on border.color { ColorAnimation { duration: Motion.fast } }
 
         Behavior on width {
             enabled: dock.windowVisible
@@ -383,6 +591,86 @@ PanelWindow {
         Behavior on anchors.bottomMargin { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
 
         HoverHandler { id: surfaceHover }
+
+        // Native Wayland DropArea: pin apps from Launcher/Desktop, reorder pinned apps, or open dropped files
+        DropArea {
+            id: dockDropArea
+            anchors.fill: parent
+            z: 50
+
+            function updateHover(drag) {
+                const appId = dock.resolveAppIdFromDrop(drag);
+                if (appId) {
+                    const slot = dock.computePinnedInsertSlot(drag.x);
+                    dock.dropPinActive = true;
+                    dock.dropInsertIdx = slot.idx;
+                    dock.dropIndicatorX = slot.x;
+                    dock.dropTargetAppId = "";
+                    drag.accepted = true;
+                    return;
+                }
+                const paths = DragState.extractDropPaths(drag);
+                if (paths.length > 0 || drag.hasUrls) {
+                    dock.dropPinActive = false;
+                    dock.dropInsertIdx = -1;
+                    const hit = dock.hitTestDockApp(drag.x);
+                    dock.dropTargetAppId = hit.appId;
+                    dock.dropTargetAnchorX = hit.anchorX;
+                    if (hit.appId) {
+                        dock.showDropTipFor(hit.appId, hit.anchorX);
+                    } else {
+                        dock.scheduleDropTipClose();
+                    }
+                    drag.accepted = dock.dropTargetAppId.length > 0;
+                    return;
+                }
+                dock.clearDropVisuals(false);
+                drag.accepted = false;
+            }
+
+            onEntered: drag => updateHover(drag)
+            onPositionChanged: drag => updateHover(drag)
+            onExited: dock.clearDropVisuals(false)
+            onDropped: drop => {
+                const appId = dock.resolveAppIdFromDrop(drop);
+                if (appId) {
+                    const slot = dock.computePinnedInsertSlot(drop.x);
+                    ShellState.pinAppAt(appId, slot.idx);
+                    DragState.droppedInternally = true;
+                    dock.clearDropVisuals(true);
+                    drop.accept(Qt.CopyAction);
+                    return;
+                }
+                const hit = dock.hitTestDockApp(drop.x);
+                const targetApp = hit.appId;
+                const paths = DragState.extractDropPaths(drop);
+                if (targetApp && paths.length > 0) {
+                    ShellState.launchAppWithFiles(targetApp, paths);
+                    DragState.droppedInternally = true;
+                    dock.clearDropVisuals(true);
+                    drop.accept(Qt.CopyAction);
+                    return;
+                }
+                dock.clearDropVisuals(true);
+            }
+        }
+
+        // Glowing M3 insertion pill indicator when pinning / reordering an app on the dock
+        Rectangle {
+            id: dropIndicator
+            visible: dock.dropPinActive && dock.dropInsertIdx >= 0
+            z: 40
+            x: Math.max(8, Math.min(surface.width - width - 8, dock.dropIndicatorX - width / 2))
+            anchors.verticalCenter: parent.verticalCenter
+            width: 3.5
+            height: 28
+            radius: 2
+            color: Theme.primary
+
+            Behavior on x {
+                SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 }
+            }
+        }
 
         transformOrigin: Item.Bottom
         transform: Translate { id: dockTranslate; y: 0 }
@@ -467,6 +755,7 @@ PanelWindow {
 
             // Divider
             Rectangle {
+                id: dockDivider
                 Layout.preferredWidth: 1
                 Layout.preferredHeight: 22
                 color: Theme.alpha(Theme.outlineVariant, 0.7)
@@ -474,6 +763,7 @@ PanelWindow {
 
             // Pinned apps
             Repeater {
+                id: pinnedRepeater
                 model: ShellState.pinnedApps
 
                 delegate: Item {
@@ -483,6 +773,8 @@ PanelWindow {
                     readonly property int activeDot: dock.activeWindowDotIndex(modelData)
                     readonly property bool running: winCount > 0
                     readonly property bool focused: dock.isAppFocused(modelData)
+                    readonly property bool isDropHover: dock.dropTargetAppId === modelData
+                    readonly property bool isBeingDragged: DragState.active && DragState.kind === "dock-pinned" && DragState.appId === modelData
 
                     Layout.preferredWidth: 40
                     Layout.preferredHeight: 42
@@ -494,12 +786,18 @@ PanelWindow {
                         anchors.topMargin: 2
                         width: 34
                         height: 34
-                        radius: pinnedMouse.containsMouse ? 12 : 17
-                        color: pinnedItem.focused
+                        radius: (pinnedMouse.containsMouse || pinnedItem.isDropHover) ? 12 : 17
+                        color: pinnedItem.isDropHover
                             ? Theme.primaryContainer
-                            : (pinnedMouse.containsMouse ? Theme.surfaceContainerHigh : "transparent")
+                            : (pinnedItem.focused
+                                ? Theme.primaryContainer
+                                : (pinnedMouse.containsMouse ? Theme.surfaceContainerHigh : "transparent"))
+                        border.width: pinnedItem.isDropHover ? 1.5 : 0
+                        border.color: Theme.primary
 
-                        scale: pinnedMouse.pressed ? 0.88 : (pinnedMouse.containsMouse ? 1.12 : 1.0)
+                        opacity: pinnedItem.isBeingDragged ? 0.32 : 1.0
+                        scale: pinnedItem.isBeingDragged ? 0.72 : (pinnedMouse.pressed ? 0.88 : ((pinnedMouse.containsMouse || pinnedItem.isDropHover) ? 1.14 : 1.0))
+                        Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
                         Behavior on scale {
                             SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping }
                         }
@@ -582,9 +880,29 @@ PanelWindow {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        property real pressX: 0
+                        property real pressY: 0
+                        property bool dragStarted: false
+
                         onEntered: dock.schedulePreview(pinnedItem.modelData, pinnedItem)
                         onExited: dock.leavePreviewIcon()
+                        onPressed: mouse => {
+                            if (mouse.button === Qt.LeftButton) {
+                                pressX = mouse.x;
+                                pressY = mouse.y;
+                                dragStarted = false;
+                            }
+                        }
+                        onPositionChanged: mouse => {
+                            if ((mouse.buttons & Qt.LeftButton) && !dragStarted) {
+                                if (Math.hypot(mouse.x - pressX, mouse.y - pressY) >= 8) {
+                                    dragStarted = true;
+                                    dock.beginDockAppDrag("dock-pinned", pinnedItem.modelData);
+                                }
+                            }
+                        }
                         onClicked: mouse => {
+                            if (dragStarted) { dragStarted = false; return; }
                             if (mouse.button === Qt.RightButton) {
                                 dock.closePreviewNow();
                                 const pt = pinnedItem.mapToItem(null, pinnedItem.width / 2, 0);
@@ -610,6 +928,7 @@ PanelWindow {
 
             // Unpinned running apps (stable app_id model so focus animations work)
             Repeater {
+                id: unpinnedRepeater
                 model: dock.unpinnedAppIds
 
                 delegate: Item {
@@ -618,6 +937,8 @@ PanelWindow {
                     readonly property int winCount: dock.appWindowCount(modelData)
                     readonly property int activeDot: dock.activeWindowDotIndex(modelData)
                     readonly property bool focused: dock.isAppFocused(modelData)
+                    readonly property bool isDropHover: dock.dropTargetAppId === modelData
+                    readonly property bool isBeingDragged: DragState.active && DragState.kind === "dock-running" && DragState.appId === modelData
 
                     Layout.preferredWidth: 40
                     Layout.preferredHeight: 42
@@ -628,12 +949,18 @@ PanelWindow {
                         anchors.topMargin: 2
                         width: 34
                         height: 34
-                        radius: runMouse.containsMouse ? 12 : 17
-                        color: runItem.focused
-                            ? Theme.secondaryContainer
-                            : (runMouse.containsMouse ? Theme.surfaceContainerHigh : "transparent")
+                        radius: (runMouse.containsMouse || runItem.isDropHover) ? 12 : 17
+                        color: runItem.isDropHover
+                            ? Theme.primaryContainer
+                            : (runItem.focused
+                                ? Theme.secondaryContainer
+                                : (runMouse.containsMouse ? Theme.surfaceContainerHigh : "transparent"))
+                        border.width: runItem.isDropHover ? 1.5 : 0
+                        border.color: Theme.primary
 
-                        scale: runMouse.pressed ? 0.88 : (runMouse.containsMouse ? 1.12 : 1.0)
+                        opacity: runItem.isBeingDragged ? 0.32 : 1.0
+                        scale: runItem.isBeingDragged ? 0.72 : (runMouse.pressed ? 0.88 : ((runMouse.containsMouse || runItem.isDropHover) ? 1.14 : 1.0))
+                        Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
                         Behavior on scale {
                             SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping }
                         }
@@ -716,9 +1043,29 @@ PanelWindow {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        property real pressX: 0
+                        property real pressY: 0
+                        property bool dragStarted: false
+
                         onEntered: dock.schedulePreview(runItem.modelData, runItem)
                         onExited: dock.leavePreviewIcon()
+                        onPressed: mouse => {
+                            if (mouse.button === Qt.LeftButton) {
+                                pressX = mouse.x;
+                                pressY = mouse.y;
+                                dragStarted = false;
+                            }
+                        }
+                        onPositionChanged: mouse => {
+                            if ((mouse.buttons & Qt.LeftButton) && !dragStarted) {
+                                if (Math.hypot(mouse.x - pressX, mouse.y - pressY) >= 8) {
+                                    dragStarted = true;
+                                    dock.beginDockAppDrag("dock-running", runItem.modelData);
+                                }
+                            }
+                        }
                         onClicked: mouse => {
+                            if (dragStarted) { dragStarted = false; return; }
                             if (mouse.button === Qt.RightButton) {
                                 dock.closePreviewNow();
                                 const pt = runItem.mapToItem(null, runItem.width / 2, 0);
@@ -769,6 +1116,77 @@ PanelWindow {
                 font.family: Theme.fontSans
                 font.pixelSize: 11
                 font.weight: Font.Medium
+            }
+        }
+    }
+
+    // =========================================================================
+    // DRAG-AND-DROP "OPEN WITH <APP>" MORPHING TOOLTIP POPUP
+    // Full-width transparent strip anchored at x=0 so Wayland never flashes at
+    // (0,0) and the pill smoothly glides & morphs between dock apps.
+    // =========================================================================
+    PopupWindow {
+        id: dropActionTooltipPopup
+        visible: dock.dropTipWindowVisible && dock.revealed
+        color: "transparent"
+
+        anchor.window: dock
+        anchor.rect.x: 0
+        anchor.rect.y: -implicitHeight + (dock.isPopupMode ? 6 : 0)
+        anchor.rect.width: 1
+        anchor.rect.height: 1
+
+        implicitWidth: Math.max(1, dock.width)
+        implicitHeight: 42
+
+        Item { id: dropTipEmptyMask; width: 0; height: 0 }
+        mask: Region { item: dropTipEmptyMask }
+
+        Rectangle {
+            id: dropTipPill
+            readonly property real targetW: dropActionTipTxt.implicitWidth + 24
+            width: targetW
+            height: 28
+            x: Math.max(10, Math.min(dropActionTooltipPopup.width - targetW - 10, Math.round(dock.dropTipAnchorX - targetW / 2)))
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 4
+            radius: 14
+            color: Theme.primary
+            border.width: 1
+            border.color: Theme.glassBorder
+            clip: true
+
+            transformOrigin: Item.Bottom
+            opacity: dock.dropTipOpen ? 1.0 : 0.0
+            scale: dock.dropTipOpen ? 1.0 : 0.86
+            transform: Translate {
+                y: dock.dropTipOpen ? 0 : 10
+                Behavior on y {
+                    SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping }
+                }
+            }
+
+            Behavior on x {
+                enabled: dock.dropTipSlideEnabled
+                SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 }
+            }
+            Behavior on width {
+                enabled: dock.dropTipSlideEnabled
+                SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 }
+            }
+            Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+            Behavior on scale {
+                SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping }
+            }
+
+            Text {
+                id: dropActionTipTxt
+                anchors.centerIn: parent
+                text: dock.dropTipAppName.length > 0 ? ("Open with " + dock.dropTipAppName) : ""
+                color: Theme.fgPrimary
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
             }
         }
     }

@@ -72,6 +72,118 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: isOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
+    property bool nativeDragRunning: false
+    property bool dragExitedCard: false
+    property bool cancelDropHovered: false
+    readonly property bool isDraggingOut: nativeDragRunning && DragState.active && DragState.kind === "launcher-app"
+
+    Item {
+        id: cancelPillMaskZone
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: ShellState.dockMode === "off" ? 14 : 8
+        width: 64
+        height: 64
+    }
+    Region { id: cardDragMask; item: card }
+    Region { id: cancelPillMask; item: cancelPillMaskZone }
+    mask: isDraggingOut ? (dragExitedCard ? cancelPillMask : cardDragMask) : null
+
+    Timer {
+        id: dragExitFallbackTimer
+        interval: 120
+        onTriggered: {
+            if (launcherWin.isDraggingOut && !launcherWin.dragExitedCard && !cardDropArea.containsDrag) {
+                launcherWin.dragExitedCard = true;
+            }
+        }
+    }
+
+    Item {
+        id: appDragProxy
+        width: 52
+        height: 52
+        opacity: 0
+        Drag.dragType: Drag.None
+        Drag.supportedActions: Qt.CopyAction | Qt.LinkAction
+        Drag.hotSpot: Qt.point(26, 26)
+        Drag.onDragStarted: {
+            launcherWin.dragExitedCard = false;
+            launcherWin.cancelDropHovered = false;
+            launcherWin.nativeDragRunning = true;
+            dragExitFallbackTimer.restart();
+        }
+        Drag.onDragFinished: {
+            dragExitFallbackTimer.stop();
+            launcherWin.nativeDragRunning = false;
+            launcherWin.cancelDropHovered = false;
+        }
+    }
+
+    Item {
+        width: 0
+        height: 0
+        clip: true
+
+        Rectangle {
+            id: appDragBadge
+            width: 52
+            height: 52
+            radius: 14
+            color: Theme.glassSurfaceHigh
+            border.width: 1.5
+            border.color: Theme.primary
+            property string iconSource: ""
+
+            Image {
+                anchors.centerIn: parent
+                width: 34
+                height: 34
+                sourceSize.width: 68
+                sourceSize.height: 68
+                smooth: true
+                mipmap: true
+                source: appDragBadge.iconSource
+            }
+        }
+    }
+
+    function beginAppDrag(appId, appName, appIcon) {
+        if (!appId || DragState.active) return;
+        const resolvedIcon = appIcon || Umbriel.iconForAppId(appId);
+        appDragBadge.iconSource = resolvedIcon;
+
+        function launchNativeDrag(imgUrl) {
+            if (DragState.active) return;
+            appDragProxy.Drag.mimeData = {
+                "application/x-expressive-app": String(appId),
+                "text/plain": String(appId)
+            };
+            appDragProxy.Drag.imageSource = imgUrl || "";
+            DragState.startAppDrag("launcher-app", appId, appName || appId, resolvedIcon);
+            appDragProxy.Drag.active = true;
+            appDragProxy.Drag.startDrag(Qt.CopyAction | Qt.LinkAction);
+            appDragProxy.Drag.active = false;
+            dragExitFallbackTimer.stop();
+            launcherWin.nativeDragRunning = false;
+            launcherWin.cancelDropHovered = false;
+            const dropped = DragState.droppedInternally;
+            DragState.endDrag();
+            if (dropped) {
+                // Keep dragExitedCard true while closing so the compact pill dismisses cleanly without flashing full-size
+                ShellState.closeOverlay();
+            } else {
+                launcherWin.dragExitedCard = false;
+            }
+        }
+
+        if (!appDragBadge.grabToImage(result => {
+            launchNativeDrag(result ? result.url : "");
+        }, Qt.size(52, 52))) {
+            launchNativeDrag("");
+        }
+    }
+
     // =========================================================================
     // State
     // =========================================================================
@@ -679,6 +791,9 @@ PanelWindow {
         if (isOpen) {
             closeHideTimer.stop();
             morphOutTimer.stop();
+            dragExitedCard = false;
+            cancelDropHovered = false;
+            nativeDragRunning = false;
             if (query !== "") {
                 query = "";
                 searchInput.text = "";
@@ -826,24 +941,93 @@ PanelWindow {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: ShellState.dockMode === "off" ? 18 : 12
-        width: launcherWin.morphStart ? ShellState.morphFromW : 680
-        height: launcherWin.morphStart ? ShellState.morphFromH : 540
-        radius: Theme.radiusExtraLarge
-        color: Theme.glassSurface
-        border.width: 1
-        border.color: Theme.glassBorder
+        width: launcherWin.dragExitedCard ? 56 : (launcherWin.morphStart ? ShellState.morphFromW : 680)
+        height: launcherWin.dragExitedCard ? 56 : (launcherWin.morphStart ? ShellState.morphFromH : 540)
+        radius: launcherWin.dragExitedCard ? 28 : Theme.radiusExtraLarge
+        color: launcherWin.dragExitedCard
+            ? (launcherWin.cancelDropHovered ? Theme.error : Theme.glassSurfaceHigh)
+            : Theme.glassSurface
+        border.width: launcherWin.dragExitedCard ? 1.5 : 1
+        border.color: launcherWin.dragExitedCard
+            ? (launcherWin.cancelDropHovered ? Theme.error : Theme.alpha(Theme.error, 0.55))
+            : Theme.glassBorder
         clip: true
 
         Behavior on width {
-            enabled: launcherWin.morphBehaviorsEnabled
+            enabled: launcherWin.morphBehaviorsEnabled || launcherWin.isDraggingOut
             SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 }
         }
         Behavior on height {
-            enabled: launcherWin.morphBehaviorsEnabled
+            enabled: launcherWin.morphBehaviorsEnabled || launcherWin.isDraggingOut
             SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 }
         }
+        Behavior on radius { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+        Behavior on color { ColorAnimation { duration: Motion.fast } }
+        Behavior on border.color { ColorAnimation { duration: Motion.fast } }
 
         MouseArea { anchors.fill: parent }
+
+        // Blocks drops behind the launcher while dragging inside the card;
+        // once the cursor exits the card, minimizes into the compact "X" cancel pill.
+        DropArea {
+            id: cardDropArea
+            anchors.fill: parent
+            z: 100
+            enabled: launcherWin.isDraggingOut && !launcherWin.dragExitedCard
+            onEntered: drag => {
+                dragExitFallbackTimer.stop();
+                drag.accepted = true;
+            }
+            onPositionChanged: drag => {
+                drag.accepted = true;
+            }
+            onExited: {
+                if (launcherWin.isDraggingOut) {
+                    launcherWin.dragExitedCard = true;
+                }
+            }
+            onDropped: drop => {
+                drop.accept(Qt.IgnoreAction);
+            }
+        }
+
+        // Compact "X" cancel drop target once the launcher has minimized
+        DropArea {
+            id: cancelDropArea
+            anchors.fill: parent
+            z: 101
+            enabled: launcherWin.isDraggingOut && launcherWin.dragExitedCard
+            onEntered: drag => {
+                launcherWin.cancelDropHovered = true;
+                drag.accepted = true;
+            }
+            onPositionChanged: drag => {
+                drag.accepted = true;
+            }
+            onExited: {
+                launcherWin.cancelDropHovered = false;
+            }
+            onDropped: drop => {
+                launcherWin.cancelDropHovered = false;
+                drop.accept(Qt.IgnoreAction);
+            }
+        }
+
+        // Centered "X" glyph shown while minimized to the cancel pill
+        Text {
+            anchors.centerIn: parent
+            z: 10
+            visible: opacity > 0.01
+            opacity: launcherWin.dragExitedCard ? 1.0 : 0.0
+            text: "󰅖"
+            color: launcherWin.cancelDropHovered ? Theme.fgError : Theme.error
+            font.family: Theme.fontMono
+            font.pixelSize: 22
+            scale: launcherWin.cancelDropHovered ? 1.15 : 1.0
+            Behavior on opacity { NumberAnimation { duration: 110; easing.type: Easing.OutQuad } }
+            Behavior on color { ColorAnimation { duration: Motion.fast } }
+            Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+        }
 
         transformOrigin: Item.Bottom
         state: "closed"
@@ -859,7 +1043,7 @@ PanelWindow {
             },
             State {
                 name: "open"
-                PropertyChanges { target: card; opacity: 1.0; scale: 1.0 }
+                PropertyChanges { target: card; opacity: 1.0; scale: launcherWin.dragExitedCard ? (launcherWin.cancelDropHovered ? 1.16 : 1.0) : 1.0 }
                 PropertyChanges { target: cardTranslate; y: 0 }
             },
             State {
@@ -904,6 +1088,7 @@ PanelWindow {
             anchors.fill: parent
             anchors.margins: 18
             spacing: 12
+            visible: !launcherWin.dragExitedCard
             transform: Translate { id: launcherContentSlide; x: 0 }
 
             // =================================================================
@@ -1242,6 +1427,7 @@ PanelWindow {
                         required property string appIcon
                         required property int index
                         readonly property bool isSelected: index === launcherWin.selectedIdx
+                        readonly property bool isBeingDragged: DragState.active && DragState.kind === "launcher-app" && DragState.appId === appId
 
                         width: appGrid.cellWidth
                         height: appGrid.cellHeight
@@ -1249,12 +1435,15 @@ PanelWindow {
                         Rectangle {
                             anchors.fill: parent
                             anchors.margins: 4
-                            radius: Theme.radiusMedium
+                            radius: appCell.isBeingDragged ? 20 : Theme.radiusMedium
                             color: (!appCell.isSelected && cellMouse.containsMouse)
                                 ? Theme.alpha(Theme.surfaceContainerHigh, 0.8)
                                 : "transparent"
 
-                            scale: cellMouse.pressed ? 0.92 : (cellMouse.containsMouse ? 1.05 : 1.0)
+                            opacity: appCell.isBeingDragged ? 0.32 : 1.0
+                            scale: appCell.isBeingDragged ? 0.68 : (cellMouse.pressed ? 0.92 : (cellMouse.containsMouse ? 1.05 : 1.0))
+                            Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutQuad } }
+                            Behavior on radius { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                             Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                             Behavior on color { ColorAnimation { duration: Motion.fast } }
 
@@ -1327,9 +1516,28 @@ PanelWindow {
                             id: cellMouse
                             anchors.fill: parent
                             hoverEnabled: true
+                            preventStealing: Boolean(pressedButtons & Qt.LeftButton)
                             cursorShape: Qt.PointingHandCursor
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            property real pressX: 0
+                            property real pressY: 0
+                            property bool dragStarted: false
+
+                            onPressed: mouse => {
+                                if (mouse.button === Qt.LeftButton) {
+                                    pressX = mouse.x;
+                                    pressY = mouse.y;
+                                    dragStarted = false;
+                                }
+                            }
                             onPositionChanged: mouse => {
+                                if ((mouse.buttons & Qt.LeftButton) && !dragStarted) {
+                                    if (Math.hypot(mouse.x - pressX, mouse.y - pressY) >= 8) {
+                                        dragStarted = true;
+                                        launcherWin.beginAppDrag(appCell.appId, appCell.appName, appCell.appIcon);
+                                        return;
+                                    }
+                                }
                                 const pt = mapToItem(null, mouse.x, mouse.y);
                                 if (launcherWin.lastMouseX < 0) { launcherWin.lastMouseX = pt.x; launcherWin.lastMouseY = pt.y; return; }
                                 if (Math.abs(pt.x - launcherWin.lastMouseX) > 1.5 || Math.abs(pt.y - launcherWin.lastMouseY) > 1.5) {
@@ -1339,6 +1547,7 @@ PanelWindow {
                                 }
                             }
                             onClicked: mouse => {
+                                if (dragStarted) { dragStarted = false; return; }
                                 if (mouse.button === Qt.RightButton) {
                                     const pt = appCell.mapToItem(null, mouse.x, mouse.y);
                                     ShellState.openAppMenu(appCell.appId, appCell.appName, pt.x, pt.y, false);
@@ -1461,9 +1670,28 @@ PanelWindow {
                             id: bRowM
                             anchors.fill: parent
                             hoverEnabled: true
+                            preventStealing: Boolean(pressedButtons & Qt.LeftButton)
                             cursorShape: Qt.PointingHandCursor
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            property real pressX: 0
+                            property real pressY: 0
+                            property bool dragStarted: false
+
+                            onPressed: mouse => {
+                                if (mouse.button === Qt.LeftButton) {
+                                    pressX = mouse.x;
+                                    pressY = mouse.y;
+                                    dragStarted = false;
+                                }
+                            }
                             onPositionChanged: mouse => {
+                                if ((mouse.buttons & Qt.LeftButton) && !dragStarted) {
+                                    if (Math.hypot(mouse.x - pressX, mouse.y - pressY) >= 8) {
+                                        dragStarted = true;
+                                        launcherWin.beginAppDrag(bRow.appId, bRow.appName, bRow.appIcon);
+                                        return;
+                                    }
+                                }
                                 const pt = mapToItem(null, mouse.x, mouse.y);
                                 if (launcherWin.lastMouseX < 0) { launcherWin.lastMouseX = pt.x; launcherWin.lastMouseY = pt.y; return; }
                                 if (Math.abs(pt.x - launcherWin.lastMouseX) > 1.5 || Math.abs(pt.y - launcherWin.lastMouseY) > 1.5) {
@@ -1473,6 +1701,7 @@ PanelWindow {
                                 }
                             }
                             onClicked: mouse => {
+                                if (dragStarted) { dragStarted = false; return; }
                                 if (mouse.button === Qt.RightButton) {
                                     const pt = bRow.mapToItem(null, mouse.x, mouse.y);
                                     ShellState.openAppMenu(bRow.appId, bRow.appName, pt.x, pt.y, false);
@@ -1778,9 +2007,29 @@ PanelWindow {
                             id: sRowM
                             anchors.fill: parent
                             hoverEnabled: true
+                            preventStealing: sRow.kind === "app" && Boolean(pressedButtons & Qt.LeftButton)
                             cursorShape: Qt.PointingHandCursor
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            property real pressX: 0
+                            property real pressY: 0
+                            property bool dragStarted: false
+
+                            onPressed: mouse => {
+                                if (mouse.button === Qt.LeftButton && sRow.kind === "app") {
+                                    pressX = mouse.x;
+                                    pressY = mouse.y;
+                                    dragStarted = false;
+                                }
+                            }
                             onPositionChanged: mouse => {
+                                if (sRow.kind === "app" && (mouse.buttons & Qt.LeftButton) && !dragStarted) {
+                                    if (Math.hypot(mouse.x - pressX, mouse.y - pressY) >= 8) {
+                                        dragStarted = true;
+                                        const app = launcherWin.appLookup[sRow.itemId];
+                                        launcherWin.beginAppDrag(sRow.itemId, app ? (app.name || sRow.itemId) : sRow.itemId, sRow.iconSource);
+                                        return;
+                                    }
+                                }
                                 const pt = mapToItem(null, mouse.x, mouse.y);
                                 if (launcherWin.lastMouseX < 0) { launcherWin.lastMouseX = pt.x; launcherWin.lastMouseY = pt.y; return; }
                                 if (Math.abs(pt.x - launcherWin.lastMouseX) > 1.5 || Math.abs(pt.y - launcherWin.lastMouseY) > 1.5) {
@@ -1790,6 +2039,7 @@ PanelWindow {
                                 }
                             }
                             onClicked: mouse => {
+                                if (dragStarted) { dragStarted = false; return; }
                                 if (mouse.button === Qt.RightButton && sRow.kind === "app") {
                                     const pt = sRow.mapToItem(null, mouse.x, mouse.y);
                                     const app = launcherWin.appLookup[sRow.itemId];
