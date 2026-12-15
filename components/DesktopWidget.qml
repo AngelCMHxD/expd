@@ -18,6 +18,7 @@ Scope {
         required property var widgetData
         property bool editMode: false
         property bool selected: false
+        property bool barsRevealed: true
 
         readonly property string wUid: widgetData.uid || ""
         readonly property string wType: widgetData.type || "clock"
@@ -402,8 +403,9 @@ Scope {
                 Layout.preferredHeight: 8
                 radius: 4
                 color: Theme.surfaceContainerHighest
+                clip: true
                 Rectangle {
-                    width: parent.width * Math.max(0.02, Math.min(1, SystemStatus.batteryPercent / 100))
+                    width: card.barsRevealed ? (parent.width * Math.max(0.02, Math.min(1, SystemStatus.batteryPercent / 100))) : 0
                     height: parent.height
                     radius: 4
                     color: SystemStatus.batteryPercent <= ShellState.batteryCriticalThreshold ? Theme.error : Theme.primary
@@ -512,9 +514,9 @@ Scope {
                     Text { text: SystemMonitor.diskUsedGB.toFixed(0) + " / " + SystemMonitor.diskTotalGB.toFixed(0) + " GB (" + SystemMonitor.diskPercent + "%)"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.Medium }
                 }
                 Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 6; radius: 3; color: Theme.surfaceContainerHighest
+                    Layout.fillWidth: true; Layout.preferredHeight: 6; radius: 3; color: Theme.surfaceContainerHighest; clip: true
                     Rectangle {
-                        width: parent.width * Math.min(1, SystemMonitor.diskPercent / 100); height: parent.height; radius: 3; color: Theme.primary
+                        width: card.barsRevealed ? (parent.width * Math.min(1, SystemMonitor.diskPercent / 100)) : 0; height: parent.height; radius: 3; color: Theme.primary
                         Behavior on width { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
                     }
                 }
@@ -528,9 +530,9 @@ Scope {
                     Text { text: SystemMonitor.memUsedGiB.toFixed(1) + " / " + SystemMonitor.memTotalGiB.toFixed(1) + " GiB (" + SystemMonitor.memPercent + "%)"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.Medium }
                 }
                 Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 6; radius: 3; color: Theme.surfaceContainerHighest
+                    Layout.fillWidth: true; Layout.preferredHeight: 6; radius: 3; color: Theme.surfaceContainerHighest; clip: true
                     Rectangle {
-                        width: parent.width * Math.min(1, SystemMonitor.memPercent / 100); height: parent.height; radius: 3; color: Theme.tertiary
+                        width: card.barsRevealed ? (parent.width * Math.min(1, SystemMonitor.memPercent / 100)) : 0; height: parent.height; radius: 3; color: Theme.tertiary
                         Behavior on width { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
                     }
                 }
@@ -568,8 +570,9 @@ Scope {
                 Layout.preferredHeight: 14
                 radius: 7
                 color: Theme.surfaceContainerHighest
+                clip: true
                 Rectangle {
-                    width: parent.width * Math.max(0.02, Math.min(1, SystemStatus.volume))
+                    width: card.barsRevealed ? (parent.width * Math.max(0.02, Math.min(1, SystemStatus.volume))) : 0
                     height: parent.height
                     radius: 7
                     color: SystemStatus.muted ? Theme.outlineVariant : Theme.primary
@@ -827,9 +830,10 @@ Scope {
                         Canvas {
                             id: mcWave
                             anchors.fill: parent
-                            property real progress: Media.progress
+                            property real progress: card.barsRevealed ? Media.progress : 0.0
                             property real phase: 0
                             property real amp: Media.isPlaying ? 3.2 : 0.0
+                            Behavior on progress { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.001 } }
                             Behavior on amp { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
 
                             NumberAnimation on phase {
@@ -1422,9 +1426,31 @@ Scope {
         }
     }
 
+    // Smooth mount/unmount lifecycle so desktop widgets animate in (on startup, toggle on,
+    // or exiting edit mode) and animate out (on toggle off) without flashing first.
+    property bool _widgetsShown: ShellState.ready && ShellState.desktopWidgetsVisible
+    property bool _widgetsMounted: _widgetsShown
+
+    on_WidgetsShownChanged: {
+        if (_widgetsShown) {
+            unmountTimer.stop();
+            _widgetsMounted = true;
+        } else {
+            unmountTimer.restart();
+        }
+    }
+
+    Timer {
+        id: unmountTimer
+        interval: 220
+        onTriggered: {
+            if (!root._widgetsShown) root._widgetsMounted = false;
+        }
+    }
+
     // Normal mode: tight per-widget PanelWindows (non-editable)
     Variants {
-        model: (ShellState.ready && ShellState.desktopWidgetsVisible && !ShellState.editingDesktopWidgets) ? ShellState.desktopWidgets : []
+        model: (root._widgetsMounted && !ShellState.editingDesktopWidgets) ? ShellState.desktopWidgets : []
 
         delegate: PanelWindow {
             id: staticWin
@@ -1432,16 +1458,61 @@ Scope {
             screen: root.modelData
             visible: true
 
-            anchors { top: true; left: true }
-            margins {
-                top: Math.round(Number(modelData.y || 52))
-                left: Math.round(Number(modelData.x || 24))
+            readonly property int pad: 18
+            readonly property int widgetIndex: {
+                const list = ShellState.desktopWidgets || [];
+                for (let i = 0; i < list.length; i++) {
+                    if (list[i] && list[i].uid === staticWin.modelData.uid) return i;
+                }
+                return 0;
+            }
+            property bool _entered: false
+            property bool _animReady: false
+            property bool _barsRevealed: false
+            readonly property bool _showing: root._widgetsShown && _entered
+
+            on_ShowingChanged: {
+                if (_showing) {
+                    barsRevealTimer.restart();
+                } else {
+                    barsRevealTimer.stop();
+                    _barsRevealed = false;
+                }
             }
 
-            implicitWidth: body.width
-            implicitHeight: body.height
+            Component.onCompleted: {
+                staticWin._animReady = true;
+                enterTimer.start();
+            }
+
+            // Wait one frame (+ subtle stagger) so Wayland maps the transparent surface
+            // before starting the M3 Expressive entrance animation.
+            Timer {
+                id: enterTimer
+                interval: 24 + Math.min(staticWin.widgetIndex, 6) * 38
+                running: false
+                onTriggered: staticWin._entered = true
+            }
+
+            // Fill progress bars right as the widget card settles in
+            Timer {
+                id: barsRevealTimer
+                interval: 110
+                running: false
+                onTriggered: if (staticWin._showing) staticWin._barsRevealed = true
+            }
+
+            anchors { top: true; left: true }
+            margins {
+                top: Math.round(Number(modelData.y || 52)) - pad
+                left: Math.round(Number(modelData.x || 24)) - pad
+            }
+
+            implicitWidth: body.width + pad * 2
+            implicitHeight: body.height + pad * 2
             exclusiveZone: 0
             color: "transparent"
+            mask: Region { item: body }
 
             WlrLayershell.namespace: "expressive-widget"
             WlrLayershell.layer: WlrLayer.Bottom
@@ -1450,9 +1521,35 @@ Scope {
                 id: body
                 widgetData: staticWin.modelData
                 editMode: false
-                scale: 0.985
-                Component.onCompleted: scale = 1.0
-                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                barsRevealed: staticWin._barsRevealed
+                property real slideY: staticWin._showing ? 0 : 14
+                x: staticWin.pad
+                y: staticWin.pad + slideY
+                opacity: staticWin._showing ? 1.0 : 0.0
+                scale: staticWin._showing ? 1.0 : 0.88
+                transformOrigin: Item.Center
+
+                Behavior on opacity {
+                    enabled: staticWin._animReady
+                    NumberAnimation {
+                        duration: staticWin._showing ? 220 : 150
+                        easing.type: staticWin._showing ? Easing.OutCubic : Easing.InQuad
+                    }
+                }
+                Behavior on scale {
+                    enabled: staticWin._animReady
+                    SpringAnimation {
+                        spring: Motion.spatialSpring
+                        damping: Motion.spatialDamping
+                    }
+                }
+                Behavior on slideY {
+                    enabled: staticWin._animReady
+                    SpringAnimation {
+                        spring: Motion.spatialSpring
+                        damping: Motion.spatialDamping
+                    }
+                }
             }
         }
     }
