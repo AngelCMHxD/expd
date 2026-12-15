@@ -12,7 +12,9 @@ PanelWindow {
     required property var modelData
     screen: modelData
 
-    readonly property bool shouldShow: (!Wallpaper.useAwww || !Wallpaper.awwwReady) && Wallpaper.currentWallpaper.length > 0
+    readonly property bool shouldShow: ShellState.ready
+        && (!Wallpaper.useAwww || (Wallpaper.awwwChecked && !Wallpaper.awwwReady))
+        && Wallpaper.currentWallpaper.length > 0
     visible: shouldShow || container.opacity > 0.01
 
     anchors {

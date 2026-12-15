@@ -27,6 +27,12 @@ Singleton {
     // so WallpaperLayer never vanishes early and flashes blank/old backgrounds.
     property bool awwwReady: false
 
+    // True once startup has checked whether awww-daemon is already running/displaying
+    // so WallpaperLayer does not flash over an already-active awww wallpaper on restart.
+    property bool awwwChecked: false
+    property bool _awwwQueryHasImage: false
+    property string _awwwQueryImagePath: ""
+
     // Built-in wallpaper rotation
     property bool autoRotate: ShellState.autoRotate
     readonly property int rotateIntervalSec: ShellState.rotateIntervalSec
@@ -35,6 +41,9 @@ Singleton {
     onCurrentWallpaperChanged: {
         if (currentWallpaper && ShellState.currentWallpaper !== currentWallpaper) {
             ShellState.currentWallpaper = currentWallpaper;
+        }
+        if (currentWallpaper && useAwww && awwwChecked && !awwwReady && !awwwProc.running) {
+            runAwww(currentWallpaper, true);
         }
     }
     onUseAwwwChanged: {
@@ -74,6 +83,74 @@ Singleton {
                 root.currentWallpaper = root.wallpapers[0];
             }
         }
+    }
+
+    // Check on startup whether awww-daemon is already active and displaying an image
+    // (e.g. after a shell restart) so WallpaperLayer doesn't cover it or restart animations.
+    Process {
+        id: awwwQueryProc
+        command: ["sh", "-c", "command -v awww >/dev/null 2>&1 && awww query"]
+        stdout: SplitParser {
+            onRead: line => {
+                const m = line.match(/currently displaying:\s*image:\s*(.+)$/);
+                if (m && m[1]) {
+                    root._awwwQueryHasImage = true;
+                    if (!root._awwwQueryImagePath) {
+                        root._awwwQueryImagePath = m[1].trim();
+                    }
+                }
+            }
+        }
+        onExited: code => {
+            const active = (code === 0 && root._awwwQueryHasImage);
+            const activePath = root._awwwQueryImagePath;
+            root._awwwQueryHasImage = false;
+            root._awwwQueryImagePath = "";
+
+            if (!root.useAwww) {
+                root.awwwReady = false;
+                root.awwwChecked = true;
+                return;
+            }
+
+            if (active) {
+                if (!root.currentWallpaper && activePath) {
+                    root.currentWallpaper = activePath;
+                }
+                root.awwwReady = true;
+                root.awwwChecked = true;
+            } else {
+                root.awwwReady = false;
+                root.awwwChecked = true;
+                if (root.currentWallpaper && !awwwProc.running) {
+                    root.runAwww(root.currentWallpaper, true);
+                }
+            }
+        }
+    }
+
+    function syncAwwwStartup() {
+        if (!ShellState.ready) return;
+        if (!root.useAwww) {
+            root.awwwReady = false;
+            root.awwwChecked = true;
+            return;
+        }
+        if (awwwQueryProc.running) return;
+        root._awwwQueryHasImage = false;
+        root._awwwQueryImagePath = "";
+        awwwQueryProc.running = true;
+    }
+
+    Connections {
+        target: ShellState
+        function onReadyChanged() {
+            if (ShellState.ready) root.syncAwwwStartup();
+        }
+    }
+
+    Component.onCompleted: {
+        if (ShellState.ready) root.syncAwwwStartup();
     }
 
     // Tracked awww process so we know the exact moment awww finishes drawing
@@ -163,6 +240,7 @@ Singleton {
     function applyWallpaper(path, updateColors) {
         if (!path) return;
         currentWallpaper = path;
+        awwwChecked = true;
 
         if (useAwww) {
             runAwww(path, !awwwReady);
@@ -180,6 +258,7 @@ Singleton {
 
     function toggleAwww() {
         useAwww = !useAwww;
+        awwwChecked = true;
         awwwCommitTimer.stop();
         if (useAwww) {
             // Keep static WallpaperLayer visible until awww renders the current frame seamlessly
