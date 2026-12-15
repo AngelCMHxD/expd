@@ -4092,7 +4092,7 @@ PanelWindow {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: "Caffeine (m)"
+                                text: "Caffeine (minutes)"
                                 color: Theme.fgSurfaceVariant
                                 font.family: Theme.fontSans
                                 font.pixelSize: 11
@@ -4107,10 +4107,10 @@ PanelWindow {
                                 delegate: Rectangle {
                                     Layout.preferredWidth: 44
                                     Layout.preferredHeight: 26
-                                    radius: 13
-                                    color: Theme.surfaceContainerHighest
-                                    border.width: cafInput.activeFocus ? 1 : 0
-                                    border.color: Theme.primary
+                                    radius: 8
+                                    color: Theme.surfaceContainer
+                                    border.width: 1
+                                    border.color: cafInput.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.55)
 
                                     TextInput {
                                         id: cafInput
