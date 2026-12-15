@@ -3502,65 +3502,6 @@ PanelWindow {
                         spacing: 12
                         transform: Translate { id: settingsTabSlide; x: 0 }
 
-                // Dark / Light mode toggle
-                RowLayout {
-                    visible: qsWin.displayedSettingsTab === "look"
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 1
-                        Text {
-                            text: "Theme mode"
-                            color: Theme.fgSurfaceVariant
-                            font.family: Theme.fontSans
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                        }
-                        Text {
-                            text: ShellState.darkMode ? "Dark mode" : "Light mode"
-                            color: Theme.fgSurface
-                            font.family: Theme.fontSans
-                            font.pixelSize: 12
-                        }
-                    }
-
-                    Rectangle {
-                        Layout.preferredHeight: 30
-                        Layout.preferredWidth: themeModeRow.implicitWidth + 20
-                        radius: 15
-                        color: ShellState.darkMode ? Theme.primaryContainer : Theme.surfaceContainerHigh
-                        border.width: 1
-                        border.color: Theme.alpha(Theme.outlineVariant, 0.45)
-
-                        RowLayout {
-                            id: themeModeRow
-                            anchors.centerIn: parent
-                            spacing: 6
-                            Text {
-                                text: ShellState.darkMode ? "󰖔" : "󰖨"
-                                color: ShellState.darkMode ? Theme.fgPrimaryContainer : Theme.fgSurface
-                                font.family: Theme.fontMono
-                                font.pixelSize: 14
-                            }
-                            Text {
-                                text: ShellState.darkMode ? "Dark" : "Light"
-                                color: ShellState.darkMode ? Theme.fgPrimaryContainer : Theme.fgSurface
-                                font.family: Theme.fontSans
-                                font.pixelSize: 11
-                                font.weight: Font.Medium
-                            }
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: ShellState.darkMode = !ShellState.darkMode
-                        }
-                    }
-                }
-
                 // Profile picture path + smooth crossfading circular preview + file picker
                 ColumnLayout {
                     visible: qsWin.displayedSettingsTab === "look"
@@ -4596,6 +4537,41 @@ PanelWindow {
                             ]
                             onPicked: v => ShellState.desktopIconScale = v
                         }
+                    }
+                }
+
+                // Dark / Light mode toggle button (bottom of Look tab)
+                Rectangle {
+                    visible: qsWin.displayedSettingsTab === "look"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    radius: 19
+                    color: ShellState.darkMode ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                    border.width: 1
+                    border.color: Theme.alpha(Theme.outlineVariant, 0.45)
+
+                    RowLayout {
+                        anchors.centerIn: parent
+                        spacing: 8
+                        Text {
+                            text: ShellState.darkMode ? "󰖨" : "󰖔"
+                            color: ShellState.darkMode ? Theme.fgPrimaryContainer : Theme.fgSurface
+                            font.family: Theme.fontMono
+                            font.pixelSize: 15
+                        }
+                        Text {
+                            text: ShellState.darkMode ? "Switch to light mode" : "Switch to dark mode"
+                            color: ShellState.darkMode ? Theme.fgPrimaryContainer : Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: ShellState.darkMode = !ShellState.darkMode
                     }
                 }
 
