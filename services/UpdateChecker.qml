@@ -172,12 +172,15 @@ Singleton {
                     root.latestSha = String(d.sha || "");
                     root.latestSubject = String(d.subject || "");
 
-                    if (behind > 0 && root.latestSha !== root._lastNotifiedSha) {
-                        root._lastNotifiedSha = root.latestSha;
-                        if (ShellState.autoApplyUpdates || root._applyOnNextCheck) {
-                            root._applyOnNextCheck = false;
-                            root.applyUpdate();
-                        } else {
+                    if (behind > 0) {
+                        if (ShellState.autoApplyUpdates) {
+                            if (!ShellState.locked && root.latestSha !== root._lastNotifiedSha) {
+                                root._lastNotifiedSha = root.latestSha;
+                                root.applyUpdate();
+                            }
+                            // If locked, defer applying until unlock (handled in onLockedChanged).
+                        } else if (root.latestSha !== root._lastNotifiedSha) {
+                            root._lastNotifiedSha = root.latestSha;
                             root._sendUpdateNotification(behind, root.latestSubject);
                         }
                     }
@@ -186,24 +189,21 @@ Singleton {
         }
         onExited: {
             root.checking = false;
-            root._applyOnNextCheck = false;
             if (root._pendingCheck && !cooldownTimer.running) {
                 root._schedulePendingCheck();
             }
         }
     }
 
-    property bool _applyOnNextCheck: false
-
     Connections {
         target: ShellState
         function onLockedChanged() {
-            if (!ShellState.locked && ShellState.updateOnUnlock) {
+            if (!ShellState.locked && ShellState.autoApplyUpdates) {
                 if (root.updateAvailable) {
+                    root._lastNotifiedSha = root.latestSha;
                     root.applyUpdate();
                 } else {
-                    root._applyOnNextCheck = true;
-                    root.checkNow(false);
+                    root.requestCheck(false);
                 }
             }
         }

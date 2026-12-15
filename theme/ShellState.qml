@@ -40,7 +40,6 @@ Singleton {
     property real desktopIconScale: 1.0
     property bool polkitEnabled: true
     property bool autoApplyUpdates: false
-    property bool updateOnUnlock: false
     property bool hidePausedLockMedia: false
     property bool instantScreenshot: false
     property string instantScreenshotAction: "copy" // "copy" | "save" | "both"
@@ -236,6 +235,7 @@ Singleton {
 
     // Transient runtime state (not persisted)
     property bool locked: false
+    property bool lockRestored: false
     readonly property string lockStatePath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/umbriel-lock-state"
 
     FileView {
@@ -243,12 +243,16 @@ Singleton {
         path: root.lockStatePath
         onLoaded: {
             if (text().trim() === "1" && !root.locked) {
+                root.lockRestored = true;
                 root.locked = true;
             }
         }
     }
 
-    onLockedChanged: lockStateFile.setText(root.locked ? "1" : "0")
+    onLockedChanged: {
+        if (!root.locked) root.lockRestored = false;
+        lockStateFile.setText(root.locked ? "1" : "0");
+    }
     property bool editingDesktopWidgets: false
     property string activeOverlay: ""
     property string activeOverlayOutput: ""
@@ -745,7 +749,6 @@ Singleton {
                     }
                     if (typeof data.polkitEnabled === "boolean") root.polkitEnabled = data.polkitEnabled;
                     if (typeof data.autoApplyUpdates === "boolean") root.autoApplyUpdates = data.autoApplyUpdates;
-                    if (typeof data.updateOnUnlock === "boolean") root.updateOnUnlock = data.updateOnUnlock;
                     if (typeof data.hidePausedLockMedia === "boolean") root.hidePausedLockMedia = data.hidePausedLockMedia;
                     if (typeof data.instantScreenshot === "boolean") root.instantScreenshot = data.instantScreenshot;
                     if (data.instantScreenshotAction === "copy" || data.instantScreenshotAction === "save" || data.instantScreenshotAction === "both") {
@@ -881,7 +884,6 @@ Singleton {
             desktopIconScale: root.desktopIconScale,
             polkitEnabled: root.polkitEnabled,
             autoApplyUpdates: root.autoApplyUpdates,
-            updateOnUnlock: root.updateOnUnlock,
             hidePausedLockMedia: root.hidePausedLockMedia,
             instantScreenshot: root.instantScreenshot,
             instantScreenshotAction: root.instantScreenshotAction,
@@ -1453,7 +1455,6 @@ Singleton {
     }
     onPolkitEnabledChanged: scheduleSave()
     onAutoApplyUpdatesChanged: scheduleSave()
-    onUpdateOnUnlockChanged: scheduleSave()
     onHidePausedLockMediaChanged: scheduleSave()
     onInstantScreenshotChanged: scheduleSave()
     onInstantScreenshotActionChanged: scheduleSave()

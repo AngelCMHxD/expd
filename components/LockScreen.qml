@@ -48,10 +48,25 @@ Scope {
 
     readonly property string username: Quickshell.env("USER") || "user"
 
+    Component.onCompleted: {
+        if (ShellState.locked && !lockScope.sessionLocked) {
+            lockScope.sessionLocked = true;
+        }
+    }
+
     Connections {
         target: ShellState
         function onLockedChanged() {
             if (ShellState.locked && !lockScope.sessionLocked) {
+                if (ShellState.lockRestored) {
+                    // Re-lock immediately after a shell reload/restart without exposing the desktop
+                    curtainFadeOut.stop();
+                    curtainHideAfterLock.stop();
+                    curtainFadeIn.stop();
+                    lockScope.curtainVisible = false;
+                    lockScope.sessionLocked = true;
+                    return;
+                }
                 // Phase 1: map frosted wallpaper curtain first, then fade in on next frame
                 curtainFadeOut.stop();
                 curtainHideAfterLock.stop();
