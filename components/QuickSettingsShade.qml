@@ -4085,46 +4085,6 @@ PanelWindow {
                             ]
                             onPicked: v => ShellState.idleSleepSec = v
                         }
-<<<<<<< HEAD
-                        // Caffeine loop durations
-                        SettingChipRow {
-                            Layout.fillWidth: true
-                            label: "Caffeine 1"
-                            currentValue: ShellState.caffeineDuration1
-                            options: [
-                                { val: 60,   label: "1m" },
-                                { val: 300,  label: "5m" },
-                                { val: 600,  label: "10m" },
-                                { val: 900,  label: "15m" }
-                            ]
-                            onPicked: v => ShellState.caffeineDuration1 = v
-                        }
-
-                        SettingChipRow {
-                            Layout.fillWidth: true
-                            label: "Caffeine 2"
-                            currentValue: ShellState.caffeineDuration2
-                            options: [
-                                { val: 300,  label: "5m" },
-                                { val: 600,  label: "10m" },
-                                { val: 900,  label: "15m" },
-                                { val: 1200, label: "20m" }
-                            ]
-                            onPicked: v => ShellState.caffeineDuration2 = v
-                        }
-
-                        SettingChipRow {
-                            Layout.fillWidth: true
-                            label: "Caffeine 3"
-                            currentValue: ShellState.caffeineDuration3
-                            options: [
-                                { val: 1200, label: "20m" },
-                                { val: 1800, label: "30m" },
-                                { val: 2700, label: "45m" },
-                                { val: 3600, label: "1h" }
-                            ]
-                            onPicked: v => ShellState.caffeineDuration3 = v
-=======
                         // Caffeine loop durations (3 compact minute inputs)
                         RowLayout {
                             Layout.fillWidth: true
@@ -4178,7 +4138,6 @@ PanelWindow {
                                     }
                                 }
                             }
->>>>>>> a8e24da (add configurable caffeine timer loop)
                         }
                     }
                 }
