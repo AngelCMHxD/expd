@@ -134,24 +134,38 @@ PanelWindow {
             border.width: 1.5
             border.color: Theme.primary
             property string iconSource: ""
+            property string appName: ""
 
             Image {
+                id: appDragImg
                 anchors.centerIn: parent
                 width: 34
                 height: 34
+                visible: appDragBadge.iconSource.length > 0 && status !== Image.Error && !(status === Image.Ready && (implicitWidth <= 0 || implicitHeight <= 0))
                 sourceSize.width: 68
                 sourceSize.height: 68
                 smooth: true
                 mipmap: true
                 source: appDragBadge.iconSource
             }
+
+            Text {
+                anchors.centerIn: parent
+                visible: appDragBadge.iconSource.length === 0 || appDragImg.status === Image.Error || (appDragImg.status === Image.Ready && (appDragImg.implicitWidth <= 0 || appDragImg.implicitHeight <= 0))
+                text: Umbriel.initialForName(appDragBadge.appName)
+                color: Theme.primary
+                font.family: Theme.fontSans
+                font.pixelSize: 20
+                font.weight: Font.Bold
+            }
         }
     }
 
     function beginAppDrag(appId, appName, appIcon) {
         if (!appId || DragState.active) return;
-        const resolvedIcon = appIcon || Umbriel.iconForAppId(appId);
+        const resolvedIcon = appIcon || Umbriel.iconForAppId(appId, false);
         appDragBadge.iconSource = resolvedIcon;
+        appDragBadge.appName = appName || appId;
 
         function launchNativeDrag(imgUrl) {
             if (DragState.active) return;
@@ -471,7 +485,7 @@ PanelWindow {
 
         for (let targetIdx = 0; targetIdx < next.length; targetIdx++) {
             const app = next[targetIdx];
-            const iconPath = Umbriel.iconForAppId(app.id) || Umbriel._resolveIconName(app.icon);
+            const iconPath = Umbriel.iconForDesktopEntry(app);
             const desc = app.comment || app.genericName || "";
             const cat = categoryForApp(app);
 
@@ -491,8 +505,12 @@ PanelWindow {
                     appDesc: desc,
                     appCat: cat
                 });
-            } else if (curIdx !== targetIdx) {
-                appModel.move(curIdx, targetIdx, 1);
+            } else {
+                if (curIdx !== targetIdx) appModel.move(curIdx, targetIdx, 1);
+                appModel.setProperty(targetIdx, "appName", app.name || app.id);
+                appModel.setProperty(targetIdx, "appIcon", iconPath);
+                appModel.setProperty(targetIdx, "appDesc", desc);
+                appModel.setProperty(targetIdx, "appCat", cat);
             }
         }
     }
@@ -548,6 +566,8 @@ PanelWindow {
                 searchModel.setProperty(targetIdx, "titleHtml", item.titleHtml);
                 searchModel.setProperty(targetIdx, "subtitle", item.subtitle);
                 searchModel.setProperty(targetIdx, "badge", item.badge);
+                searchModel.setProperty(targetIdx, "iconSource", item.iconSource);
+                searchModel.setProperty(targetIdx, "iconGlyph", item.iconGlyph);
             }
         }
     }
@@ -733,7 +753,7 @@ PanelWindow {
             if (best <= 0) continue;
 
             const usageBoost = ShellState.launcherSortByUsage ? Math.min(20, ShellState.appLaunchCount(app.id) * 2) : 0;
-            const iconPath = Umbriel.iconForAppId(app.id) || Umbriel._resolveIconName(app.icon);
+            const iconPath = Umbriel.iconForDesktopEntry(app);
             scored.push({
                 score: best + usageBoost,
                 kind: "app",
@@ -742,7 +762,7 @@ PanelWindow {
                 subtitle: app.comment || app.genericName || app.id,
                 badge: categoryForApp(app).toUpperCase(),
                 iconSource: iconPath,
-                iconGlyph: ""
+                iconGlyph: Umbriel.initialForName(name)
             });
         }
         appLookup = lookup;
@@ -1452,20 +1472,15 @@ PanelWindow {
                                 width: parent.width - 8
                                 spacing: 6
 
-                                Image {
+                                AppIcon {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     width: 42
                                     height: 42
-                                    sourceSize.width: 84
-                                    sourceSize.height: 84
-                                    smooth: true
-                                    mipmap: true
                                     source: appCell.appIcon
-                                    onStatusChanged: {
-                                        if (status === Image.Error && String(source) !== "image://icon/application-x-executable") {
-                                            source = "image://icon/application-x-executable";
-                                        }
-                                    }
+                                    fallbackName: appCell.appName
+                                    selected: appCell.isSelected
+                                    badgeRadius: 12
+                                    fontPixelSize: 19
                                 }
 
                                 Item {
@@ -1611,19 +1626,14 @@ PanelWindow {
                             anchors.rightMargin: 12
                             spacing: 12
 
-                            Image {
+                            AppIcon {
                                 Layout.preferredWidth: 30
                                 Layout.preferredHeight: 30
-                                sourceSize.width: 60
-                                sourceSize.height: 60
-                                smooth: true
-                                mipmap: true
                                 source: bRow.appIcon
-                                onStatusChanged: {
-                                    if (status === Image.Error && String(source) !== "image://icon/application-x-executable") {
-                                        source = "image://icon/application-x-executable";
-                                    }
-                                }
+                                fallbackName: bRow.appName
+                                selected: bRow.isSelected
+                                badgeRadius: 9
+                                fontPixelSize: 14
                             }
 
                             ColumnLayout {
@@ -1830,40 +1840,15 @@ PanelWindow {
                             spacing: 12
 
                             // App image or glyph icon badge
-                            Item {
+                            AppIcon {
                                 Layout.preferredWidth: 32
                                 Layout.preferredHeight: 32
-
-                                Image {
-                                    anchors.fill: parent
-                                    visible: sRow.iconSource.length > 0
-                                    sourceSize.width: 64
-                                    sourceSize.height: 64
-                                    smooth: true
-                                    mipmap: true
-                                    source: sRow.iconSource
-                                    onStatusChanged: {
-                                        if (status === Image.Error && String(source) !== "image://icon/application-x-executable") {
-                                            source = "image://icon/application-x-executable";
-                                        }
-                                    }
-                                }
-
-                                Rectangle {
-                                    anchors.fill: parent
-                                    visible: sRow.iconSource.length === 0
-                                    radius: 10
-                                    color: sRow.isSelected ? Theme.primary : Theme.surfaceContainerHighest
-                                    Behavior on color { ColorAnimation { duration: Motion.fast } }
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: sRow.iconGlyph
-                                        color: sRow.isSelected ? Theme.fgPrimary : Theme.primary
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: 16
-                                        Behavior on color { ColorAnimation { duration: Motion.fast } }
-                                    }
-                                }
+                                source: sRow.iconSource
+                                glyph: sRow.iconGlyph
+                                useMonoGlyph: sRow.kind !== "app"
+                                selected: sRow.isSelected
+                                badgeRadius: 10
+                                fontPixelSize: sRow.kind === "app" ? 15 : 16
                             }
 
                             ColumnLayout {

@@ -303,39 +303,82 @@ Singleton {
         );
     }
 
+    readonly property var _iconOverrides: ({
+        "com.discord.libdiscord": "discord",
+        "com.mitchellh.ghostty": "com.mitchellh.ghostty",
+        "helium": "helium-browser",
+        "dev.zed.Zed": "zed",
+        "md.obsidian.Obsidian": "obsidian",
+        "spotify": "spotify-launcher",
+        "slick": "slack",
+        "reaper": "cockos-reaper",
+        "sunbird": "thunderbird"
+    })
+
+    function initialForName(name) {
+        const s = String(name || "").trim();
+        if (!s) return "?";
+        const clean = s.replace(/^[\s"'(\[._-]+/, "");
+        const chars = Array.from(clean || s);
+        return (chars.length > 0 ? chars[0] : "?").toUpperCase();
+    }
+
+    function displayNameForAppId(appId) {
+        const raw = String(appId || "").trim();
+        if (!raw) return "";
+        const entry = DesktopEntries.heuristicLookup(raw) || DesktopEntries.heuristicLookup(raw.toLowerCase());
+        if (entry && entry.name) return entry.name;
+        const base = raw.indexOf(".") !== -1 ? raw.split(".").pop() : raw;
+        return base || raw;
+    }
+
     function _resolveIconName(name) {
         if (!name) return "";
         const s = String(name).trim();
         if (!s) return "";
         if (s.startsWith("/")) return "file://" + s;
         if (s.startsWith("file://") || s.startsWith("image://")) return s;
-        return Quickshell.iconPath(s, false) || "";
+        const direct = Quickshell.iconPath(s, true);
+        if (direct) return direct;
+        const stripped = s.replace(/\.(png|svg|xpm|ico|webp)$/i, "");
+        if (stripped && stripped !== s) {
+            const byStem = Quickshell.iconPath(stripped, true);
+            if (byStem) return byStem;
+        }
+        return "";
     }
 
-    function iconForAppId(appId) {
-        const fallback = _resolveIconName("application-x-executable")
-            || _resolveIconName("system-run")
-            || _resolveIconName("application-default-icon")
-            || _resolveIconName("exec")
-            || "";
-        if (!appId) return fallback;
+    function iconForDesktopEntry(app) {
+        if (!app) return "";
+        const raw = String(app.id || "").trim();
+        const low = raw.toLowerCase();
+        const ov = _iconOverrides[raw] || _iconOverrides[low];
+        if (ov) {
+            const p = _resolveIconName(ov);
+            if (p) return p;
+        }
+        if (app.icon) {
+            const p = _resolveIconName(app.icon);
+            if (p) return p;
+        }
+        return iconForAppId(raw, false);
+    }
 
-        const overrides = {
-            "com.discord.libdiscord": "discord",
-            "com.mitchellh.ghostty": "com.mitchellh.ghostty",
-            "helium": "helium-browser",
-            "dev.zed.Zed": "zed",
-            "md.obsidian.Obsidian": "obsidian",
-            "spotify": "spotify-launcher",
-            "slick": "slack",
-            "reaper": "cockos-reaper",
-            "sunbird": "thunderbird"
-        };
+    function iconForAppId(appId, allowFallback) {
+        const useFallback = allowFallback !== false;
+        const fallback = useFallback
+            ? (_resolveIconName("application-x-executable")
+                || _resolveIconName("system-run")
+                || _resolveIconName("application-default-icon")
+                || _resolveIconName("exec")
+                || "")
+            : "";
+        if (!appId) return fallback;
 
         const raw = String(appId).trim();
         const low = raw.toLowerCase();
 
-        const ov = overrides[raw] || overrides[low];
+        const ov = _iconOverrides[raw] || _iconOverrides[low];
         if (ov) {
             const p = _resolveIconName(ov);
             if (p) return p;

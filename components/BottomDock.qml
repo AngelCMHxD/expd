@@ -119,16 +119,16 @@ PanelWindow {
             border.width: 1.5
             border.color: Theme.primary
             property string iconSource: ""
+            property string appName: ""
 
-            Image {
+            AppIcon {
                 anchors.centerIn: parent
                 width: 28
                 height: 28
-                sourceSize.width: 56
-                sourceSize.height: 56
-                smooth: true
-                mipmap: true
                 source: dockDragBadge.iconSource
+                fallbackName: dockDragBadge.appName
+                badgeRadius: 8
+                fontPixelSize: 13
             }
         }
     }
@@ -136,8 +136,9 @@ PanelWindow {
     function beginDockAppDrag(dragKind, appId) {
         if (!appId || DragState.active) return;
         closePreviewNow();
-        const iconSrc = Umbriel.iconForAppId(appId);
+        const iconSrc = Umbriel.iconForAppId(appId, false);
         dockDragBadge.iconSource = iconSrc;
+        dockDragBadge.appName = appDisplayName(appId);
 
         function launchNativeDrag(imgUrl) {
             if (DragState.active) return;
@@ -804,20 +805,15 @@ PanelWindow {
                         Behavior on radius { NumberAnimation { duration: Motion.fast } }
                         Behavior on color { ColorAnimation { duration: Motion.fast } }
 
-                        Image {
+                        AppIcon {
                             anchors.centerIn: parent
                             width: 24
                             height: 24
-                            sourceSize.width: 48
-                            sourceSize.height: 48
-                            smooth: true
-                            mipmap: true
-                            source: Umbriel.iconForAppId(pinnedItem.modelData)
-                            onStatusChanged: {
-                                if (status === Image.Error && String(source) !== "image://icon/application-x-executable") {
-                                    source = "image://icon/application-x-executable";
-                                }
-                            }
+                            source: Umbriel.iconForAppId(pinnedItem.modelData, false)
+                            fallbackName: dock.appDisplayName(pinnedItem.modelData)
+                            selected: pinnedItem.focused
+                            badgeRadius: 7
+                            fontPixelSize: 11
                         }
                         // Multi-window count badge (top-right) when > 1 window is open
                         Rectangle {
@@ -967,20 +963,15 @@ PanelWindow {
                         Behavior on radius { NumberAnimation { duration: Motion.fast } }
                         Behavior on color { ColorAnimation { duration: Motion.fast } }
 
-                        Image {
+                        AppIcon {
                             anchors.centerIn: parent
                             width: 24
                             height: 24
-                            sourceSize.width: 48
-                            sourceSize.height: 48
-                            smooth: true
-                            mipmap: true
-                            source: Umbriel.iconForAppId(runItem.modelData)
-                            onStatusChanged: {
-                                if (status === Image.Error && String(source) !== "image://icon/application-x-executable") {
-                                    source = "image://icon/application-x-executable";
-                                }
-                            }
+                            source: Umbriel.iconForAppId(runItem.modelData, false)
+                            fallbackName: dock.appDisplayName(runItem.modelData)
+                            selected: runItem.focused
+                            badgeRadius: 7
+                            fontPixelSize: 11
                         }
                         // Multi-window count badge (top-right) when > 1 window is open
                         Rectangle {
@@ -1312,13 +1303,14 @@ PanelWindow {
                                 Layout.fillWidth: true
                                 spacing: 6
 
-                                Image {
+                                AppIcon {
                                     Layout.preferredWidth: 14
                                     Layout.preferredHeight: 14
-                                    sourceSize.width: 28
-                                    sourceSize.height: 28
-                                    smooth: true
-                                    source: Umbriel.iconForAppId(previewCard.modelData ? previewCard.modelData.app_id : "")
+                                    source: Umbriel.iconForAppId(previewCard.modelData ? previewCard.modelData.app_id : "", false)
+                                    fallbackName: previewCard.modelData ? (previewCard.modelData.title || dock.appDisplayName(previewCard.modelData.app_id)) : ""
+                                    selected: previewCard.isActive
+                                    badgeRadius: 4
+                                    fontPixelSize: 9
                                 }
 
                                 Text {
@@ -1373,15 +1365,15 @@ PanelWindow {
                                 border.width: 1
                                 border.color: Theme.alpha(Theme.glassBorder, 0.6)
 
-                                Image {
+                                AppIcon {
                                     anchors.centerIn: parent
                                     width: 34
                                     height: 34
-                                    sourceSize.width: 68
-                                    sourceSize.height: 68
                                     opacity: 0.8
-                                    smooth: true
-                                    source: Umbriel.iconForAppId(previewCard.modelData ? previewCard.modelData.app_id : "")
+                                    source: Umbriel.iconForAppId(previewCard.modelData ? previewCard.modelData.app_id : "", false)
+                                    fallbackName: previewCard.modelData ? (previewCard.modelData.title || dock.appDisplayName(previewCard.modelData.app_id)) : ""
+                                    badgeRadius: 10
+                                    fontPixelSize: 16
                                 }
                             }
                         }

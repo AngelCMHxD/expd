@@ -399,15 +399,14 @@ PanelWindow {
                                         width: 18
                                         height: 18
 
-                                        Image {
+                                        AppIcon {
                                             anchors.centerIn: parent
                                             width: 14
                                             height: 14
-                                            sourceSize.width: 28
-                                            sourceSize.height: 28
-                                            smooth: true
-                                            mipmap: true
-                                            source: Umbriel.iconForAppId(appId)
+                                            source: Umbriel.iconForAppId(appId, false)
+                                            fallbackName: Umbriel.displayNameForAppId(appId)
+                                            badgeRadius: 4
+                                            fontPixelSize: 9
                                         }
 
                                         MouseArea {
@@ -519,17 +518,17 @@ PanelWindow {
                             anchors.centerIn: parent
                             spacing: 5
 
-                            Image {
+                            AppIcon {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 14
                                 height: 14
-                                sourceSize.width: 28
-                                sourceSize.height: 28
-                                smooth: true
-                                mipmap: true
                                 opacity: spChip.spVisible ? 1.0 : 0.6
                                 Behavior on opacity { NumberAnimation { duration: Motion.fast } }
-                                source: Umbriel.iconForAppId(spChip.appId)
+                                source: Umbriel.iconForAppId(spChip.appId, false)
+                                fallbackName: spChip.displayName || Umbriel.displayNameForAppId(spChip.appId)
+                                selected: spChip.spVisible
+                                badgeRadius: 4
+                                fontPixelSize: 9
                             }
 
                             Text {
