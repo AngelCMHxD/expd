@@ -33,7 +33,7 @@ sudo pacman -S quickshell matugen python python-pillow python-numpy pipewire wir
 ### Optional (features might not be available, but overall the shell still works)
 | Feature | Packages |
 | --- | --- |
-| Screenshots and annotations | `grim` `wl-clipboard` |
+| Screenshots, video recording, and annotations | `grim` `wf-recorder` `wl-clipboard` |
 | Clipboard history | `cliphist` `wl-clipboard` |
 | Idle auto-lock and sleep | `swayidle` |
 | Google Calendar support | `gnome-online-accounts` `gnome-online-accounts-gtk` |
@@ -44,7 +44,7 @@ sudo pacman -S quickshell matugen python python-pillow python-numpy pipewire wir
 
 ```bash
 # Install all optional packages at once (Arch / CachyOS)
-sudo pacman -S grim wl-clipboard cliphist swayidle gnome-online-accounts gnome-online-accounts-gtk power-profiles-daemon fprintd gammastep
+sudo pacman -S grim wf-recorder wl-clipboard cliphist swayidle gnome-online-accounts gnome-online-accounts-gtk power-profiles-daemon fprintd gammastep
 ```
 
 ---
