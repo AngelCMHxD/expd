@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import "../theme"
 import "../services"
@@ -428,6 +429,56 @@ PanelWindow {
     }
 
     // =========================================================================
+    // Fresh Desktop Entry Metadata (bypasses stale DesktopEntries cache)
+    // =========================================================================
+    property var desktopMetaOverrides: ({})
+
+    Process {
+        id: desktopMetaProc
+        command: ["python3", Quickshell.shellPath("scripts/read-desktop-meta.py")]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const raw = (this.text || "").trim();
+                if (!raw) return;
+                try {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && typeof parsed === "object") {
+                        launcherWin.desktopMetaOverrides = parsed;
+                        launcherWin.syncAll();
+                    }
+                } catch (e) {}
+            }
+        }
+    }
+
+    function refreshDesktopMeta() {
+        if (!desktopMetaProc.running) {
+            desktopMetaProc.running = true;
+        }
+    }
+
+    function appNameFor(app) {
+        const meta = app && desktopMetaOverrides ? desktopMetaOverrides[app.id] : null;
+        return (meta && meta.name) ? meta.name : (app.name || app.id);
+    }
+
+    function appCommentFor(app) {
+        const meta = app && desktopMetaOverrides ? desktopMetaOverrides[app.id] : null;
+        if (meta && meta.comment !== undefined) return meta.comment;
+        return app.comment || "";
+    }
+
+    function appGenericNameFor(app) {
+        const meta = app && desktopMetaOverrides ? desktopMetaOverrides[app.id] : null;
+        if (meta && meta.genericName !== undefined) return meta.genericName;
+        return app.genericName || "";
+    }
+
+    function appDescFor(app) {
+        return appCommentFor(app) || appGenericNameFor(app) || "";
+    }
+
+    // =========================================================================
     // Browse Mode Model Sync
     // =========================================================================
     function computeBrowseApps() {
@@ -466,7 +517,7 @@ PanelWindow {
                 const cb = ShellState.appLaunchCount(b.id);
                 if (ca !== cb) return cb - ca;
             }
-            return (a.name || "").localeCompare(b.name || "");
+            return appNameFor(a).localeCompare(appNameFor(b));
         });
 
         appLookup = lookup;
@@ -486,7 +537,8 @@ PanelWindow {
         for (let targetIdx = 0; targetIdx < next.length; targetIdx++) {
             const app = next[targetIdx];
             const iconPath = Umbriel.iconForDesktopEntry(app);
-            const desc = app.comment || app.genericName || "";
+            const name = appNameFor(app);
+            const desc = appDescFor(app);
             const cat = categoryForApp(app);
 
             let curIdx = -1;
@@ -500,14 +552,14 @@ PanelWindow {
             if (curIdx === -1) {
                 appModel.insert(targetIdx, {
                     appId: app.id,
-                    appName: app.name || app.id,
+                    appName: name,
                     appIcon: iconPath,
                     appDesc: desc,
                     appCat: cat
                 });
             } else {
                 if (curIdx !== targetIdx) appModel.move(curIdx, targetIdx, 1);
-                appModel.setProperty(targetIdx, "appName", app.name || app.id);
+                appModel.setProperty(targetIdx, "appName", name);
                 appModel.setProperty(targetIdx, "appIcon", iconPath);
                 appModel.setProperty(targetIdx, "appDesc", desc);
                 appModel.setProperty(targetIdx, "appCat", cat);
@@ -744,10 +796,10 @@ PanelWindow {
             if (!app || app.noDisplay) continue;
             lookup[app.id] = app;
 
-            const name = app.name || app.id;
+            const name = appNameFor(app);
             const mName = fuzzyScore(name, q);
-            const mGen = fuzzyScore(app.genericName || "", q);
-            const mCom = fuzzyScore(app.comment || "", q);
+            const mGen = fuzzyScore(appGenericNameFor(app), q);
+            const mCom = fuzzyScore(appCommentFor(app), q);
             const mId = fuzzyScore(app.id || "", q);
             const best = Math.max(mName.score, mGen.score * 0.8, mCom.score * 0.65, mId.score * 0.75);
             if (best <= 0) continue;
@@ -759,7 +811,7 @@ PanelWindow {
                 kind: "app",
                 itemId: app.id,
                 titleHtml: mName.score > 0 ? highlightMatches(name, mName.indices) : escapeHtml(name),
-                subtitle: app.comment || app.genericName || app.id,
+                subtitle: appDescFor(app) || app.id,
                 badge: categoryForApp(app).toUpperCase(),
                 iconSource: iconPath,
                 iconGlyph: Umbriel.initialForName(name)
@@ -792,7 +844,18 @@ PanelWindow {
         else syncBrowseApps();
     }
 
-    Component.onCompleted: syncBrowseApps()
+    Component.onCompleted: {
+        syncBrowseApps();
+        refreshDesktopMeta();
+    }
+
+    Connections {
+        target: DesktopEntries.applications
+        function onValuesChanged() {
+            launcherWin.syncAll();
+            launcherWin.refreshDesktopMeta();
+        }
+    }
 
     Connections {
         target: ShellState
@@ -820,6 +883,7 @@ PanelWindow {
             }
             activeCategory = "All";
             syncBrowseApps();
+            refreshDesktopMeta();
             selectedIdx = 0;
             lastMouseX = -1;
             lastMouseY = -1;
