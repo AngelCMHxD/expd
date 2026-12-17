@@ -367,14 +367,30 @@ PanelWindow {
         ShellState.isRecording = true;
         ShellState.recordPickerOpen = false;
 
-        const audioFlag = (!isGif && ShellState.videoAudio) ? " --audio=\"$(pactl get-default-sink).monitor\"" : "";
+        const sysAudio = !isGif && ShellState.videoAudio;
+        const micAudio = !isGif && ShellState.videoMicAudio;
         const codecArgs = isGif
             ? "-c gif -r \"$4\""
-            : "-c libx264 -p crf=\"$3\" -r \"$4\"" + audioFlag;
+            : "-c libx264 -p crf=\"$3\" -r \"$4\"";
+
+        let cmd = "mkdir -p \"$1\" && exec wf-recorder -g \"$2\" " + codecArgs + " -f \"$5\"";
+        if (sysAudio && micAudio) {
+            cmd = "mkdir -p \"$1\"; " +
+                "M1=$(pactl load-module module-null-sink sink_name=qs_rec_mix 2>/dev/null); " +
+                "M2=$(pactl load-module module-loopback source=\"$(pactl get-default-sink).monitor\" sink=qs_rec_mix 2>/dev/null); " +
+                "M3=$(pactl load-module module-loopback source=\"$(pactl get-default-source)\" sink=qs_rec_mix 2>/dev/null); " +
+                "cleanup() { [ -n \"$M3\" ] && pactl unload-module \"$M3\" 2>/dev/null; [ -n \"$M2\" ] && pactl unload-module \"$M2\" 2>/dev/null; [ -n \"$M1\" ] && pactl unload-module \"$M1\" 2>/dev/null; }; " +
+                "trap cleanup EXIT INT TERM; " +
+                "wf-recorder -g \"$2\" " + codecArgs + " --audio=qs_rec_mix.monitor -f \"$5\"";
+        } else if (sysAudio) {
+            cmd = "mkdir -p \"$1\" && exec wf-recorder -g \"$2\" " + codecArgs + " --audio=\"$(pactl get-default-sink).monitor\" -f \"$5\"";
+        } else if (micAudio) {
+            cmd = "mkdir -p \"$1\" && exec wf-recorder -g \"$2\" " + codecArgs + " --audio=\"$(pactl get-default-source)\" -f \"$5\"";
+        }
 
         recordProc.command = [
             "sh", "-c",
-            "mkdir -p \"$1\" && exec wf-recorder -g \"$2\" " + codecArgs + " -f \"$5\"",
+            cmd,
             "--", dir, gx + "," + gy + " " + gw + "x" + gh,
             String(ShellState.videoCrf), String(ShellState.videoFps), outPath
         ];

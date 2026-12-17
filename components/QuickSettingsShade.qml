@@ -6550,6 +6550,74 @@ PanelWindow {
                     }
                 }
 
+                // Screenshots folder
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 5
+
+                    Text {
+                        text: "Screenshots folder"
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 38
+                            radius: 19
+                            color: Theme.surfaceContainerHigh
+                            border.width: shotDirInput.activeFocus ? 1.5 : 1
+                            border.color: shotDirInput.activeFocus ? Theme.primary : Theme.glassBorder
+
+                            TextInput {
+                                id: shotDirInput
+                                anchors.fill: parent
+                                anchors.leftMargin: 14
+                                anchors.rightMargin: 14
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                clip: true
+                                text: ShellState.screenshotsDir
+                                onEditingFinished: {
+                                    const v = text.trim();
+                                    ShellState.screenshotsDir = v.length > 0 ? v : "~/Pictures/Screenshots";
+                                }
+                                Keys.onReturnPressed: {
+                                    focus = false;
+                                    editingFinished();
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: 36
+                            Layout.preferredHeight: 36
+                            radius: 18
+                            color: pickShotM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                            scale: pickShotM.pressed ? 0.9 : 1.0
+                            Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            Text { anchors.centerIn: parent; text: "󰉋"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 15 }
+                            MouseArea {
+                                id: pickShotM
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: ShellState.pickScreenshotsFolder()
+                            }
+                        }
+                    }
+                }
+
+                // Quick capture button
                 // Videos folder
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -6758,7 +6826,7 @@ PanelWindow {
                     }
                 }
 
-                // Record audio toggle (disabled for GIF)
+                // Record system audio toggle (disabled for GIF)
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 46
@@ -6770,10 +6838,10 @@ PanelWindow {
                         anchors.leftMargin: 12
                         anchors.rightMargin: 12
                         spacing: 8
-                        Text { text: "󰍬"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 15 }
+                        Text { text: "󰕾"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 15 }
                         Text {
                             Layout.fillWidth: true
-                            text: "Record audio"
+                            text: "Record system audio"
                             color: Theme.fgSurface
                             font.family: Theme.fontSans
                             font.pixelSize: 12
@@ -6802,74 +6870,50 @@ PanelWindow {
                     }
                 }
 
-                // Screenshots folder
-                ColumnLayout {
+                // Record microphone audio toggle (disabled for GIF)
+                Rectangle {
                     Layout.fillWidth: true
-                    spacing: 5
-
-                    Text {
-                        text: "Screenshots folder"
-                        color: Theme.fgSurfaceVariant
-                        font.family: Theme.fontSans
-                        font.pixelSize: 11
-                        font.weight: Font.DemiBold
-                    }
-
+                    Layout.preferredHeight: 46
+                    radius: 16
+                    color: Theme.surfaceContainerHigh
+                    opacity: ShellState.videoFormat === "gif" ? 0.5 : 1.0
                     RowLayout {
-                        Layout.fillWidth: true
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
                         spacing: 8
-
-                        Rectangle {
+                        Text { text: "󰍬"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 15 }
+                        Text {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 38
-                            radius: 19
-                            color: Theme.surfaceContainerHigh
-                            border.width: shotDirInput.activeFocus ? 1.5 : 1
-                            border.color: shotDirInput.activeFocus ? Theme.primary : Theme.glassBorder
-
-                            TextInput {
-                                id: shotDirInput
-                                anchors.fill: parent
-                                anchors.leftMargin: 14
-                                anchors.rightMargin: 14
-                                verticalAlignment: TextInput.AlignVCenter
-                                color: Theme.fgSurface
-                                font.family: Theme.fontSans
-                                font.pixelSize: 12
-                                clip: true
-                                text: ShellState.screenshotsDir
-                                onEditingFinished: {
-                                    const v = text.trim();
-                                    ShellState.screenshotsDir = v.length > 0 ? v : "~/Pictures/Screenshots";
-                                }
-                                Keys.onReturnPressed: {
-                                    focus = false;
-                                    editingFinished();
-                                }
-                            }
+                            text: "Record microphone audio"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
                         }
-
                         Rectangle {
-                            Layout.preferredWidth: 36
-                            Layout.preferredHeight: 36
-                            radius: 18
-                            color: pickShotM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
-                            scale: pickShotM.pressed ? 0.9 : 1.0
-                            Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                            Layout.preferredWidth: 44
+                            Layout.preferredHeight: 24
+                            radius: 12
+                            color: (ShellState.videoMicAudio && ShellState.videoFormat !== "gif") ? Theme.primary : Theme.surfaceContainerHighest
                             Behavior on color { ColorAnimation { duration: Motion.fast } }
-                            Text { anchors.centerIn: parent; text: "󰉋"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 15 }
-                            MouseArea {
-                                id: pickShotM
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: ShellState.pickScreenshotsFolder()
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: (ShellState.videoMicAudio && ShellState.videoFormat !== "gif") ? (parent.width - width - 3) : 3
+                                width: 18; height: 18; radius: 9
+                                color: (ShellState.videoMicAudio && ShellState.videoFormat !== "gif") ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                                Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
                             }
                         }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: ShellState.videoFormat !== "gif"
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: ShellState.videoMicAudio = !ShellState.videoMicAudio
                     }
                 }
 
-                // Quick capture button
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8

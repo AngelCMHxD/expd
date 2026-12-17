@@ -114,6 +114,7 @@ Singleton {
     property int videoFps: 60
     property int videoCrf: 18
     property bool videoAudio: true
+    property bool videoMicAudio: false
     property string videoFormat: "mp4"
     property string wallpapersDir: "~/Pictures/Wallpapers"
     property string userAvatarPath: "~/.face"
@@ -802,6 +803,7 @@ Singleton {
                     if (typeof data.videoFps === "number" && data.videoFps >= 1) root.videoFps = Math.round(data.videoFps);
                     if (typeof data.videoCrf === "number" && data.videoCrf >= 0 && data.videoCrf <= 51) root.videoCrf = Math.round(data.videoCrf);
                     if (typeof data.videoAudio === "boolean") root.videoAudio = data.videoAudio;
+                    if (typeof data.videoMicAudio === "boolean") root.videoMicAudio = data.videoMicAudio;
                     if (data.videoFormat === "mp4" || data.videoFormat === "gif") root.videoFormat = data.videoFormat;
                     if (typeof data.wallpapersDir === "string" && data.wallpapersDir.trim().length > 0) {
                         root.wallpapersDir = data.wallpapersDir.trim();
@@ -932,6 +934,7 @@ Singleton {
             videoFps: root.videoFps,
             videoCrf: root.videoCrf,
             videoAudio: root.videoAudio,
+            videoMicAudio: root.videoMicAudio,
             videoFormat: root.videoFormat,
             wallpapersDir: root.wallpapersDir,
             userAvatarPath: root.userAvatarPath,
