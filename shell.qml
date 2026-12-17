@@ -301,6 +301,7 @@ ShellRoot {
                 ShellState.toggleOverlay(key);
                 return ShellState.activeOverlay;
             }
+            Quickshell.execDetached(["notify-send", "-u", "critical", "Quickshell IPC Error", "Unknown toggle target: " + key]);
             return "unknown:" + key;
         }
 
