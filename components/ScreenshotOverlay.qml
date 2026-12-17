@@ -13,7 +13,8 @@ PanelWindow {
     required property var modelData
     screen: modelData
 
-    readonly property bool isOpen: ShellState.screenshotOpen
+    readonly property bool isRecordMode: ShellState.recordPickerOpen
+    readonly property bool isOpen: ShellState.screenshotOpen || ShellState.recordPickerOpen
     property bool windowVisible: false
     property string freezePath: ""
     property string errorMsg: ""
@@ -248,7 +249,10 @@ PanelWindow {
         }
     }
 
-    visible: windowVisible
+    Region { id: emptyRegion }
+
+    visible: windowVisible || (ShellState.isRecording && screen && screen.name === ShellState.recordingOutput)
+    mask: (ShellState.isRecording && !isOpen && !windowVisible) ? emptyRegion : null
 
     anchors {
         top: true
@@ -308,6 +312,88 @@ PanelWindow {
         retakeTimer.restart();
     }
 
+    property string recordingFilePath: ""
+
+    Process {
+        id: recordProc
+        onExited: (exitCode, exitStatus) => {
+            ShellState.isRecording = false;
+            if (shotWin.recordingFilePath.length > 0) {
+                Quickshell.execDetached([
+                    "sh", "-c",
+                    "printf 'file://%s\\n' \"$1\" | wl-copy -t text/uri-list && notify-send 'Recording saved' \"$1\"",
+                    "--", shotWin.recordingFilePath
+                ]);
+            }
+        }
+    }
+
+    Connections {
+        target: ShellState
+        function onIsRecordingChanged() {
+            if (!ShellState.isRecording && recordProc.running) {
+                Quickshell.execDetached(["pkill", "-INT", "-x", "wf-recorder"]);
+            }
+        }
+    }
+
+    Timer {
+        id: recordStartTimer
+        interval: 35
+        repeat: false
+        onTriggered: recordProc.running = true
+    }
+
+    function startRecording() {
+        if (!hasSelection || selW < 4 || selH < 4) return;
+        const sx = screen ? screen.x : 0;
+        const sy = screen ? screen.y : 0;
+        const gx = Math.round(sx + selX);
+        const gy = Math.round(sy + selY);
+        const gw = Math.max(2, Math.round(selW) & ~1);
+        const gh = Math.max(2, Math.round(selH) & ~1);
+        const dir = ShellState.resolvedVideosDir;
+        const ts = Qt.formatDateTime(new Date(), "yyyy-MM-dd_HH-mm-ss");
+        const isGif = ShellState.videoFormat === "gif";
+        const ext = isGif ? ".gif" : ".mp4";
+        const outPath = dir + "/recording-" + ts + ext;
+
+        shotWin.recordingFilePath = outPath;
+        ShellState.recordingOutput = screen ? screen.name : "";
+        ShellState.recordingX = selX;
+        ShellState.recordingY = selY;
+        ShellState.recordingW = gw;
+        ShellState.recordingH = gh;
+        ShellState.isRecording = true;
+        ShellState.recordPickerOpen = false;
+
+        const audioFlag = (!isGif && ShellState.videoAudio) ? " --audio=\"$(pactl get-default-sink).monitor\"" : "";
+        const codecArgs = isGif
+            ? "-c gif -r \"$4\""
+            : "-c libx264 -p crf=\"$3\" -r \"$4\"" + audioFlag;
+
+        recordProc.command = [
+            "sh", "-c",
+            "mkdir -p \"$1\" && exec wf-recorder -g \"$2\" " + codecArgs + " -f \"$5\"",
+            "--", dir, gx + "," + gy + " " + gw + "x" + gh,
+            String(ShellState.videoCrf), String(ShellState.videoFps), outPath
+        ];
+        recordStartTimer.restart();
+    }
+
+    // Click-through recording border (same PanelWindow coordinate space as selection)
+    Rectangle {
+        visible: ShellState.isRecording && !shotWin.isOpen && !shotWin.windowVisible && shotWin.screen && shotWin.screen.name === ShellState.recordingOutput
+        x: ShellState.recordingX - 3
+        y: ShellState.recordingY - 3
+        width: ShellState.recordingW + 6
+        height: ShellState.recordingH + 6
+        color: "transparent"
+        border.width: 2
+        border.color: "#EF4444"
+        z: 999
+    }
+
     onIsOpenChanged: {
         if (isOpen) {
             delayTimer.stop();
@@ -328,7 +414,11 @@ PanelWindow {
             dragLayer.shiftHeld = false;
             dragLayer.ctrlHeld = false;
             rootItem.opacity = 0.0;
-            if (d > 0) {
+            if (ShellState.recordPickerOpen) {
+                shotWin.freezePath = "";
+                shotWin.windowVisible = true;
+                fadeIn.restart();
+            } else if (d > 0) {
                 delayTimer.interval = Math.round(d * 1000);
                 delayTimer.restart();
             } else {
@@ -339,7 +429,13 @@ PanelWindow {
             delayTimer.stop();
             delayPopupOpen = false;
             if (freezeProc.running) freezeProc.running = false;
-            if (windowVisible) fadeOut.restart();
+            if (ShellState.isRecording) {
+                fadeOut.stop();
+                rootItem.opacity = 0.0;
+                windowVisible = false;
+            } else if (windowVisible) {
+                fadeOut.restart();
+            }
         }
     }
 
@@ -848,8 +944,12 @@ PanelWindow {
                     shotWin.redoStack = [];
                     shotWin.currentStroke = null;
                     annoCanvas.requestPaint();
-                } else if (shotWin.activeTool === "select" && !moving && ShellState.instantScreenshot && shotWin.selW >= 4 && shotWin.selH >= 4) {
-                    shotWin.capture(ShellState.instantScreenshotAction);
+                } else if (shotWin.activeTool === "select" && !moving && shotWin.selW >= 4 && shotWin.selH >= 4) {
+                    if (shotWin.isRecordMode) {
+                        shotWin.startRecording();
+                    } else if (ShellState.instantScreenshot) {
+                        shotWin.capture(ShellState.instantScreenshotAction);
+                    }
                 }
             }
         }

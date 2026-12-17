@@ -110,10 +110,16 @@ Singleton {
     property bool screenshotShiftMove: true
     property bool screenshotWindowSnap: true
     property real screenshotDelay: 0
+    property string videosDir: "~/Videos/Recordings"
+    property int videoFps: 60
+    property int videoCrf: 18
+    property bool videoAudio: true
+    property string videoFormat: "mp4"
     property string wallpapersDir: "~/Pictures/Wallpapers"
     property string userAvatarPath: "~/.face"
 
     readonly property string resolvedScreenshotsDir: expandPath(screenshotsDir || "~/Pictures/Screenshots")
+    readonly property string resolvedVideosDir: expandPath(videosDir || "~/Videos/Recordings")
     readonly property string resolvedWallpapersDir: expandPath(wallpapersDir || "~/Pictures/Wallpapers")
     readonly property string resolvedUserAvatarPath: expandPath(userAvatarPath || "~/.face")
 
@@ -257,6 +263,13 @@ Singleton {
     property string activeOverlay: ""
     property string activeOverlayOutput: ""
     property bool screenshotOpen: false
+    property bool recordPickerOpen: false
+    property bool isRecording: false
+    property string recordingOutput: ""
+    property real recordingX: 0
+    property real recordingY: 0
+    property real recordingW: 0
+    property real recordingH: 0
     property string previousOverlay: ""
     property real currentCardW: 0
     property real currentCardH: 0
@@ -783,6 +796,13 @@ Singleton {
                     if (typeof data.screenshotShiftMove === "boolean") root.screenshotShiftMove = data.screenshotShiftMove;
                     if (typeof data.screenshotWindowSnap === "boolean") root.screenshotWindowSnap = data.screenshotWindowSnap;
                     if (typeof data.screenshotDelay === "number" && data.screenshotDelay >= 0) root.screenshotDelay = Math.round(data.screenshotDelay * 100) / 100;
+                    if (typeof data.videosDir === "string" && data.videosDir.trim().length > 0) {
+                        root.videosDir = data.videosDir.trim();
+                    }
+                    if (typeof data.videoFps === "number" && data.videoFps >= 1) root.videoFps = Math.round(data.videoFps);
+                    if (typeof data.videoCrf === "number" && data.videoCrf >= 0 && data.videoCrf <= 51) root.videoCrf = Math.round(data.videoCrf);
+                    if (typeof data.videoAudio === "boolean") root.videoAudio = data.videoAudio;
+                    if (data.videoFormat === "mp4" || data.videoFormat === "gif") root.videoFormat = data.videoFormat;
                     if (typeof data.wallpapersDir === "string" && data.wallpapersDir.trim().length > 0) {
                         root.wallpapersDir = data.wallpapersDir.trim();
                     }
@@ -908,6 +928,11 @@ Singleton {
             screenshotShiftMove: root.screenshotShiftMove,
             screenshotWindowSnap: root.screenshotWindowSnap,
             screenshotDelay: root.screenshotDelay,
+            videosDir: root.videosDir,
+            videoFps: root.videoFps,
+            videoCrf: root.videoCrf,
+            videoAudio: root.videoAudio,
+            videoFormat: root.videoFormat,
             wallpapersDir: root.wallpapersDir,
             userAvatarPath: root.userAvatarPath,
             pinnedApps: root.pinnedApps,
@@ -1504,6 +1529,14 @@ Singleton {
             screenshotOpen = !screenshotOpen;
             return;
         }
+        if (name === "record") {
+            if (isRecording) {
+                isRecording = false;
+            } else {
+                recordPickerOpen = !recordPickerOpen;
+            }
+            return;
+        }
         qsInitialPage = "";
         morphFromW = currentCardW;
         morphFromH = currentCardH;
@@ -1533,8 +1566,9 @@ Singleton {
     }
 
     function closeOverlay() {
-        if (screenshotOpen) {
+        if (screenshotOpen || recordPickerOpen) {
             screenshotOpen = false;
+            recordPickerOpen = false;
             return;
         }
         previousOverlay = activeOverlay;

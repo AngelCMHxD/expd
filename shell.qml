@@ -290,6 +290,10 @@ ShellRoot {
                 ShellState.toggleOverlay("quicksettings");
                 return ShellState.activeOverlay;
             }
+            if (key === "record") {
+                ShellState.toggleOverlay("record");
+                return ShellState.isRecording ? "recording" : (ShellState.recordPickerOpen ? "picker" : "off");
+            }
             if (key === "launcher" || key === "clipboard" || key === "emoji" || key === "wallpapers"
                 || key === "quicksettings" || key === "notifications"
                 || key === "calendar" || key === "keyboard"

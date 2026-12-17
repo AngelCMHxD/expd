@@ -6550,6 +6550,258 @@ PanelWindow {
                     }
                 }
 
+                // Videos folder
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 5
+
+                    Text {
+                        text: "Videos folder"
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 38
+                        radius: 19
+                        color: Theme.surfaceContainerHigh
+                        border.width: vidDirInput.activeFocus ? 1.5 : 1
+                        border.color: vidDirInput.activeFocus ? Theme.primary : Theme.glassBorder
+
+                        TextInput {
+                            id: vidDirInput
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Theme.fgSurface
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                            text: ShellState.videosDir
+                            onEditingFinished: {
+                                const v = text.trim();
+                                ShellState.videosDir = v.length > 0 ? v : "~/Videos/Recordings";
+                            }
+                            Keys.onReturnPressed: focus = false
+                        }
+                    }
+                }
+
+                // Video FPS selector
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 46
+                    radius: 16
+                    color: Theme.surfaceContainerHigh
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 8
+                        Text { text: "󰕧"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 15 }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Video FPS"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Row {
+                            spacing: 3
+                            Repeater {
+                                model: [5, 10, 24, 30, 60, 120]
+                                delegate: Rectangle {
+                                    required property int modelData
+                                    width: 28
+                                    height: 24
+                                    radius: 12
+                                    color: ShellState.videoFps === modelData ? Theme.primary : Theme.surfaceContainerHighest
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: String(modelData)
+                                        color: ShellState.videoFps === modelData ? Theme.fgPrimary : Theme.fgSurface
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: ShellState.videoFps = modelData
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Video quality (CRF 0-51)
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 88
+                    radius: 16
+                    color: Theme.surfaceContainerHigh
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        anchors.topMargin: 8
+                        anchors.bottomMargin: 8
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text { text: "󰨜"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 15 }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Video quality (CRF)"
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 36
+                                Layout.preferredHeight: 22
+                                radius: 11
+                                color: Theme.surfaceContainerHighest
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: String(ShellState.videoCrf)
+                                    color: Theme.fgSurface
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                        }
+
+                        A17Slider {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 24
+                            value: Math.max(0, Math.min(1, ShellState.videoCrf / 51.0))
+                            onValueEdited: v => {
+                                ShellState.videoCrf = Math.round(v * 51);
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: "0 · Highest"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                            }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                text: "51 · Lowest"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                            }
+                        }
+                    }
+                }
+
+                // Video format selector (MP4 / GIF)
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 46
+                    radius: 16
+                    color: Theme.surfaceContainerHigh
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 8
+                        Text { text: "󰈫"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 15 }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Video format"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Row {
+                            spacing: 4
+                            Repeater {
+                                model: ["mp4", "gif"]
+                                delegate: Rectangle {
+                                    required property string modelData
+                                    width: 44
+                                    height: 24
+                                    radius: 12
+                                    color: ShellState.videoFormat === modelData ? Theme.primary : Theme.surfaceContainerHighest
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData.toUpperCase()
+                                        color: ShellState.videoFormat === modelData ? Theme.fgPrimary : Theme.fgSurface
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: ShellState.videoFormat = modelData
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Record audio toggle (disabled for GIF)
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 46
+                    radius: 16
+                    color: Theme.surfaceContainerHigh
+                    opacity: ShellState.videoFormat === "gif" ? 0.5 : 1.0
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 8
+                        Text { text: "󰍬"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 15 }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Record audio"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Rectangle {
+                            Layout.preferredWidth: 44
+                            Layout.preferredHeight: 24
+                            radius: 12
+                            color: (ShellState.videoAudio && ShellState.videoFormat !== "gif") ? Theme.primary : Theme.surfaceContainerHighest
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: (ShellState.videoAudio && ShellState.videoFormat !== "gif") ? (parent.width - width - 3) : 3
+                                width: 18; height: 18; radius: 9
+                                color: (ShellState.videoAudio && ShellState.videoFormat !== "gif") ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                                Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                            }
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: ShellState.videoFormat !== "gif"
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: ShellState.videoAudio = !ShellState.videoAudio
+                    }
+                }
+
                 // Screenshots folder
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -6618,38 +6870,83 @@ PanelWindow {
                 }
 
                 // Quick capture button
-                Rectangle {
-                    visible: ShellState.hasGrim
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 40
-                    radius: 20
-                    color: takeShotM.containsMouse ? Theme.primary : Theme.primaryContainer
-                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    spacing: 8
 
-                    RowLayout {
-                        anchors.centerIn: parent
-                        spacing: 8
-                        Text {
-                            text: "󰹑"
-                            color: takeShotM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
-                            font.family: Theme.fontMono
-                            font.pixelSize: 15
+                    Rectangle {
+                        visible: ShellState.hasGrim
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
+                        radius: 20
+                        color: takeShotM.containsMouse ? Theme.primary : Theme.primaryContainer
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        RowLayout {
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Text {
+                                text: "󰹑"
+                                color: takeShotM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                                font.family: Theme.fontMono
+                                font.pixelSize: 15
+                            }
+                            Text {
+                                text: "Screenshot"
+                                color: takeShotM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
                         }
-                        Text {
-                            text: "Take screenshot now"
-                            color: takeShotM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
-                            font.family: Theme.fontSans
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
+
+                        MouseArea {
+                            id: takeShotM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: ShellState.toggleOverlay("screenshot")
                         }
                     }
 
-                    MouseArea {
-                        id: takeShotM
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: ShellState.toggleOverlay("screenshot")
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
+                        radius: 20
+                        color: ShellState.isRecording
+                            ? "#EF4444"
+                            : (recordBtnM.containsMouse ? Theme.primary : Theme.surfaceContainerHighest)
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        RowLayout {
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Text {
+                                text: ShellState.isRecording ? "󰓛" : "󰑊"
+                                color: ShellState.isRecording
+                                    ? "#FFFFFF"
+                                    : (recordBtnM.containsMouse ? Theme.fgPrimary : Theme.fgSurface)
+                                font.family: Theme.fontMono
+                                font.pixelSize: 15
+                            }
+                            Text {
+                                text: ShellState.isRecording ? "Stop" : "Record"
+                                color: ShellState.isRecording
+                                    ? "#FFFFFF"
+                                    : (recordBtnM.containsMouse ? Theme.fgPrimary : Theme.fgSurface)
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        MouseArea {
+                            id: recordBtnM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: ShellState.toggleOverlay("record")
+                        }
                     }
                 }
             }
