@@ -393,6 +393,19 @@ impl WorkspacePill {
             });
         }
 
+        // Re-sync icon transforms immediately whenever the canvas allocation width changes
+        {
+            let st_rc = Rc::clone(&state);
+            let il = icon_layer.clone();
+            canvas.connect_resize(move |_, width, _| {
+                if width > 1 {
+                    let mut st = st_rc.borrow_mut();
+                    st.layout_current(width as f64);
+                    sync_icon_positions(&st, &il);
+                }
+            });
+        }
+
         // Frame-clock synchronized spring physics + exact icon placement (0% CPU when settled!)
         {
             let st_rc = Rc::clone(&state);
@@ -428,19 +441,22 @@ impl WorkspacePill {
                     moving |= sp.vis_mix.step(dt, k * 1.3, 0.92);
                 }
 
-                // Keep canvas wide enough with headroom so spring overshoot NEVER clips or jitters CenterBox!
-                let desired_canvas_w = (st.total_w.target.max(st.total_w.val) + 20.0).ceil() as i32;
-                if (area.content_width() - desired_canvas_w).abs() >= 12
-                    || area.content_width() < (st.total_w.val.ceil() as i32 + 4)
-                {
-                    area.set_content_width(desired_canvas_w.max(60));
+                // NEVER resize canvas mid-animation (avoids CenterBox re-allocation & 1-frame origin_x jumps).
+                // Only trim excess headroom once all springs have fully settled!
+                if !moving {
+                    let settled_w = (st.total_w.target + 48.0).ceil().max(80.0) as i32;
+                    if (area.content_width() - settled_w).abs() > 40 {
+                        area.set_content_width(settled_w);
+                    }
                 }
 
                 if moving {
-                    let cw = area.width().max(area.content_width()) as f64;
-                    st.layout_current(cw);
-                    sync_icon_positions(&st, &il);
-                    area.queue_draw();
+                    let cw = area.width() as f64;
+                    if cw > 1.0 {
+                        st.layout_current(cw);
+                        sync_icon_positions(&st, &il);
+                        area.queue_draw();
+                    }
                 }
 
                 glib::ControlFlow::Continue
@@ -646,7 +662,7 @@ impl WorkspacePill {
                     let icon = build_app_icon(&self.catalog, app_id, "", 14, false);
                     icon.set_can_target(false);
                     icon.set_visible(false);
-                    self.icon_layer.put(&icon, 0.0, 6.0);
+                    self.icon_layer.put(&icon, 0.0, 0.0);
                     slot.icon_widgets.push(icon);
                 }
                 slot.win_ids = win_sig;
@@ -685,7 +701,7 @@ impl WorkspacePill {
             for sp in &sps {
                 let icon = build_app_icon(&self.catalog, &sp.app_id, &sp.name, 14, sp.visible);
                 icon.set_can_target(false);
-                self.icon_layer.put(&icon, 0.0, 6.0);
+                self.icon_layer.put(&icon, 0.0, 0.0);
 
                 let cap = capitalize(&sp.name);
                 let label = gtk4::Label::builder()
@@ -694,7 +710,7 @@ impl WorkspacePill {
                     .can_target(false)
                     .visible(sp.visible)
                     .build();
-                self.icon_layer.put(&label, 0.0, 5.0);
+                self.icon_layer.put(&label, 0.0, 0.0);
 
                 let target_w = scratchpad_target_w(&cap, sp.visible);
                 st.sp.push(SpAnimSlot {
@@ -720,7 +736,7 @@ impl WorkspacePill {
                 self.icon_layer.remove(&slot.icon_widget);
                 let icon = build_app_icon(&self.catalog, &sp.app_id, &sp.name, 14, sp.visible);
                 icon.set_can_target(false);
-                self.icon_layer.put(&icon, 0.0, 6.0);
+                self.icon_layer.put(&icon, 0.0, 0.0);
                 slot.icon_widget = icon;
             }
         }
@@ -734,13 +750,17 @@ impl WorkspacePill {
             st.total_w.snap(target_total);
         }
 
-        let desired_w = (target_total.max(st.total_w.val) + 20.0).ceil() as i32;
-        if self.canvas.content_width() < desired_w || (self.canvas.content_width() - desired_w).abs() > 24 {
-            self.canvas.set_content_width(desired_w.max(60));
+        // Only grow canvas width proactively (with +48px overshoot headroom) before spring starts;
+        // never shrink mid-animation.
+        let needed_w = (target_total.max(st.total_w.val) + 48.0).ceil().max(80.0) as i32;
+        if self.canvas.content_width() < needed_w {
+            self.canvas.set_content_width(needed_w);
         }
-        let cw = self.canvas.width().max(self.canvas.content_width()) as f64;
-        st.layout_current(cw);
-        sync_icon_positions(&st, &self.icon_layer);
+        let cw = self.canvas.width() as f64;
+        if cw > 1.0 {
+            st.layout_current(cw);
+            sync_icon_positions(&st, &self.icon_layer);
+        }
         drop(st);
         self.canvas.queue_draw();
         let _ = &self.rt;
@@ -771,9 +791,15 @@ fn scratchpad_target_w(cap_name: &str, visible: bool) -> f64 {
     }
 }
 
-/// Synchronize every 14x14 app icon & scratchpad label to the EXACT pixel coordinates
-/// used by the Cairo focus halo (`row_start + idx * 22.0 + 2.0` -> centered in 18x18 slot!).
+/// Synchronize every 14x14 app icon & scratchpad label via GPU subpixel `gsk::Transform`
+/// (zero integer pixel snapping and zero GTK layout re-allocation during springs!).
 fn sync_icon_positions(st: &PillState, fixed: &gtk4::Fixed) {
+    let place_subpixel = |widget: &gtk4::Widget, x: f64, y: f64| {
+        let tf = gtk4::gsk::Transform::new()
+            .translate(&gtk4::graphene::Point::new(x as f32, y as f32));
+        fixed.set_child_transform(widget, Some(&tf));
+    };
+
     for ws in &st.ws {
         let mix = ws.active_mix.val.clamp(0.0, 1.0);
         let n = ws.icon_widgets.len();
@@ -788,12 +814,11 @@ fn sync_icon_positions(st: &PillState, fixed: &gtk4::Fixed) {
         for (idx, w) in ws.icon_widgets.iter().enumerate() {
             // 14x14 icon centered inside its 18x18 slot (+2px offset), vertically centered in 26px bar (y=6)
             let ix = row_start + (idx as f64) * 22.0 + 2.0;
-            // Only show icons that fit cleanly inside the expanding pill bounds
             let fits = ix >= ws.left_x + 2.0 && (ix + 14.0) <= (ws.left_x + ws.w.val - 2.0);
             w.set_visible(fits);
             if fits {
                 w.set_opacity(mix);
-                fixed.move_(w, ix, 6.0);
+                place_subpixel(w, ix, 6.0);
             }
         }
     }
@@ -807,13 +832,13 @@ fn sync_icon_positions(st: &PillState, fixed: &gtk4::Fixed) {
         } else {
             sp.left_x + (sp.w.val - 14.0) * 0.5
         };
-        fixed.move_(&sp.icon_widget, icon_x, 6.0);
+        place_subpixel(&sp.icon_widget, icon_x, 6.0);
 
         let show_lbl = vm > 0.35 && sp.w.val > 36.0;
         sp.label_widget.set_visible(show_lbl);
         if show_lbl {
             sp.label_widget.set_opacity(((vm - 0.35) / 0.65).clamp(0.0, 1.0));
-            fixed.move_(&sp.label_widget, icon_x + 19.0, 5.0);
+            place_subpixel(sp.label_widget.upcast_ref(), icon_x + 19.0, 5.0);
         }
     }
 }
