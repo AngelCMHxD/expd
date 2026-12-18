@@ -139,15 +139,15 @@ pub fn layout_short_code(name: &str, all_layouts: &[String]) -> String {
     if low.contains("uk") || low.contains("united kingdom") || low.contains("british") {
         return "GB".into();
     }
-    if low.contains("english (us") || low == "us" || low.contains("american") {
-        return "US".into();
-    }
     if low.contains("latin american") {
         let has_other_es = all_layouts.iter().any(|l| {
             let ll = l.to_lowercase();
             ll.contains("spanish") && !ll.contains("latin")
         });
         return if has_other_es { "LA" } else { "ES" }.into();
+    }
+    if low.contains("english (us") || low == "us" || low.contains("american") {
+        return "US".into();
     }
     if low.contains("spanish") {
         return "ES".into();

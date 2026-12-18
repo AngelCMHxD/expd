@@ -556,11 +556,35 @@ window.background {{
 .toast-card {{
     background-color: @glass_surface_high;
     border: 1px solid @glass_border;
-    border-radius: 22px;
-    padding: 11px 14px;
+    border-radius: 24px;
+    padding: 12px 14px;
 }}
 
-/* OSD Pill */
+/* Keyboard Shade (1:1 port of KeyboardShade.qml) */
+.kb-title {{
+    color: @on_surface;
+    font-size: 15px;
+    font-weight: 600;
+}}
+
+.kb-gear-btn {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 15px;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    color: @on_surface;
+    font-size: 18px;
+    transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+.kb-gear-btn:hover {{
+    background-color: @surface_container_highest;
+}}
+
+/* OSD Pill (1:1 port of OsdPopup.qml) */
 .osd-pill {{
     background-color: @glass_surface_high;
     border: 1px solid @glass_border;
@@ -571,6 +595,16 @@ window.background {{
 .osd-icon {{
     font-size: 16px;
     color: @primary;
+}}
+
+.osd-icon.muted {{
+    color: @error;
+}}
+
+.osd-label {{
+    font-size: 11px;
+    font-weight: 600;
+    color: @on_surface;
 }}
 
 /* System Tray Context Menu */

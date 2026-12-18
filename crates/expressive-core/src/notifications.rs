@@ -354,8 +354,26 @@ pub fn spawn_notifications(rt: &tokio::runtime::Handle) -> Arc<NotificationHandl
             }
             Err(err) => {
                 tracing::info!(
-                    "org.freedesktop.Notifications already owned (side-by-side mode?): {err}"
+                    "org.freedesktop.Notifications already owned (side-by-side mode?): {err}; watching for release"
                 );
+                // Auto-claim org.freedesktop.Notifications if the previous daemon (e.g. qs) exits
+                if let Ok(dbus_proxy) = zbus::fdo::DBusProxy::new(&conn).await
+                    && let Ok(mut stream) = dbus_proxy.receive_name_owner_changed().await
+                {
+                    use zbus::export::ordered_stream::OrderedStreamExt;
+                    while let Some(sig) = stream.next().await {
+                        if let Ok(args) = sig.args()
+                            && args.name.as_str() == "org.freedesktop.Notifications"
+                            && args.new_owner.as_ref().is_none_or(|o| o.is_empty())
+                            && conn.request_name("org.freedesktop.Notifications").await.is_ok()
+                        {
+                            h_clone.owns_bus.store(true, Ordering::Relaxed);
+                            *h_clone.conn.lock().await = Some(conn);
+                            tracing::info!("Claimed org.freedesktop.Notifications after previous owner exited");
+                            break;
+                        }
+                    }
+                }
             }
         }
     });

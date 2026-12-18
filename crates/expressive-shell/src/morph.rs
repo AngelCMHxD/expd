@@ -184,11 +184,27 @@ impl MorphShadeWindow {
         }
         this.window.add_controller(keys);
 
-        // Smoothly spring the card height whenever Calendar switches rows (5 vs 6) or event count
+        // Smoothly spring the card height whenever Calendar, Keyboard, or Notifications resizes
         {
             let t = Rc::clone(&this);
             this.calendar_view.set_on_height_change(move |_| {
                 if t.active.get() == ActiveShade::Calendar && t.window.is_visible() {
+                    t.spring_to_current_target();
+                }
+            });
+        }
+        {
+            let t = Rc::clone(&this);
+            this.keyboard_view.set_on_height_change(move |_| {
+                if t.active.get() == ActiveShade::Keyboard && t.window.is_visible() {
+                    t.spring_to_current_target();
+                }
+            });
+        }
+        {
+            let t = Rc::clone(&this);
+            this.notifications_view.set_on_height_change(move |_| {
+                if t.active.get() == ActiveShade::Notifications && t.window.is_visible() {
                     t.spring_to_current_target();
                 }
             });
@@ -250,18 +266,26 @@ impl MorphShadeWindow {
                 }
             }
             ActiveShade::Keyboard => {
-                let (w, h) = (280.0, 210.0);
+                let w = 312.0;
+                let h = self
+                    .keyboard_view
+                    .preferred_height()
+                    .clamp(120.0, avail_h - 24.0);
                 RectF {
-                    x: (mon_w - w - 120.0).max(16.0),
+                    x: (mon_w - w - 12.0).max(16.0),
                     y: y_for(h),
                     w,
                     h,
                 }
             }
             ActiveShade::Notifications => {
-                let (w, h) = (388.0, 440.0);
+                let w = 388.0;
+                let h = self
+                    .notifications_view
+                    .preferred_height()
+                    .clamp(168.0, (avail_h - 24.0).min(520.0));
                 RectF {
-                    x: (mon_w - w - 64.0).max(16.0),
+                    x: (mon_w - w - 12.0).max(16.0),
                     y: y_for(h),
                     w,
                     h,
@@ -329,9 +353,29 @@ impl MorphShadeWindow {
             ActiveShade::QuickSettings => "qs",
             ActiveShade::None => return,
         };
-        self.stack.set_visible_child_name(page_name);
-
         let is_morph = prev != ActiveShade::None && self.window.is_visible();
+        if is_morph {
+            let order = |s: ActiveShade| match s {
+                ActiveShade::Calendar => 0,
+                ActiveShade::Media => 1,
+                ActiveShade::Keyboard => 2,
+                ActiveShade::Notifications => 3,
+                ActiveShade::QuickSettings => 4,
+                ActiveShade::None => 0,
+            };
+            let trans = if order(target) >= order(prev) {
+                gtk4::StackTransitionType::SlideLeft
+            } else {
+                gtk4::StackTransitionType::SlideRight
+            };
+            self.stack.set_transition_type(trans);
+            self.stack.set_transition_duration(200);
+        } else {
+            self.stack
+                .set_transition_type(gtk4::StackTransitionType::Crossfade);
+            self.stack.set_transition_duration(140);
+        }
+        self.stack.set_visible_child_name(page_name);
         let src = if is_morph {
             self.cur_rect.get()
         } else {
@@ -494,6 +538,7 @@ impl MorphShadeWindow {
 
     pub fn update_palette(&self, palette: &Palette) {
         self.calendar_view.update_palette(palette);
+        self.keyboard_view.update_palette(palette);
         self.media_view.set_primary(palette.primary_rgb);
         self.qs_view.update_palette(palette);
     }

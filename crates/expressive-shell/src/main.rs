@@ -158,8 +158,24 @@ fn main() -> anyhow::Result<()> {
             },
         );
 
-        // 3. KeyboardShade
-        let keyboard_view = keyboard_shade::KeyboardShadeView::new(rt_handle.clone());
+        let motion_init = cfg_rc.borrow().motion.clone();
+
+        // 3. KeyboardShade (1:1 port of KeyboardShade.qml)
+        let shade_slot_kb_cfg = Rc::clone(&shade_slot);
+        let keyboard_view = {
+            let cfg = cfg_rc.borrow();
+            keyboard_shade::KeyboardShadeView::new(
+                rt_handle.clone(),
+                &initial_palette,
+                motion_init.clone(),
+                &cfg.appearance.font_sans,
+                move || {
+                    if let Some(sh) = shade_slot_kb_cfg.borrow().as_ref() {
+                        sh.close();
+                    }
+                },
+            )
+        };
 
         // 4. NotificationsShade
         let shade_slot_dnd_n = Rc::clone(&shade_slot);
@@ -191,10 +207,11 @@ fn main() -> anyhow::Result<()> {
         let viz_handle_cb = Rc::clone(&viz_handle);
         let bar_viz_cb = Rc::clone(&bar_slot);
 
-        let osd_win = osd::OsdWindow::new(app, &initial_palette, side_by_side);
+        let osd_win = osd::OsdWindow::new(app, &initial_palette, motion_init.clone(), side_by_side);
         let toasts_win = toasts::NotificationToastsWindow::new(
             app,
             &initial_palette,
+            motion_init.clone(),
             Arc::clone(&notif_handle),
             rt_handle.clone(),
             side_by_side,
@@ -308,7 +325,11 @@ fn main() -> anyhow::Result<()> {
 
         {
             let tb = Rc::clone(&topbar);
-            shade_win.set_on_state_change(move |st| tb.set_active_shade(st));
+            let tw = Rc::clone(&toasts_win);
+            shade_win.set_on_state_change(move |st| {
+                tb.set_active_shade(st);
+                tw.set_suppressed(st == ActiveShade::Notifications);
+            });
         }
 
         topbar.window.present();
@@ -414,24 +435,37 @@ fn main() -> anyhow::Result<()> {
             glib::spawn_future_local(async move {
                 let mut prev_vol = -1.0f64;
                 let mut prev_mute = false;
+                let mut prev_mic_mute: Option<bool> = None;
                 loop {
                     let st = rx.borrow().clone();
                     if st.connected {
                         tb.update_audio(&st);
                         sh.qs_view.update_audio(&st);
-                        if prev_vol >= 0.0
-                            && ((st.volume - prev_vol).abs() > 0.008 || st.muted != prev_mute)
-                            && sh.active() != ActiveShade::QuickSettings
-                        {
-                            let ic = if st.muted || st.volume <= 0.005 {
-                                "󰖁"
-                            } else {
-                                "󰕾"
-                            };
-                            ow.show(ic, st.volume, st.muted);
+                        if sh.active() != ActiveShade::QuickSettings {
+                            if prev_vol >= 0.0
+                                && ((st.volume - prev_vol).abs() > 0.008 || st.muted != prev_mute)
+                            {
+                                let ic = if st.muted || st.volume <= 0.005 {
+                                    "󰖁"
+                                } else if st.volume > 0.5 {
+                                    "󰕾"
+                                } else {
+                                    "󰖀"
+                                };
+                                let lbl = if st.muted { Some("Muted") } else { None };
+                                ow.show_labeled(ic, st.volume, st.muted, lbl);
+                            } else if let Some(pm) = prev_mic_mute
+                                && st.mic_muted != pm
+                            {
+                                let ic = if st.mic_muted { "󰍭" } else { "󰍬" };
+                                let val = if st.mic_muted { 0.0 } else { 1.0 };
+                                let lbl = if st.mic_muted { "Mic off" } else { "Mic on" };
+                                ow.show_labeled(ic, val, st.mic_muted, Some(lbl));
+                            }
                         }
                         prev_vol = st.volume;
                         prev_mute = st.muted;
+                        prev_mic_mute = Some(st.mic_muted);
                     }
                     if rx.changed().await.is_err() {
                         break;
@@ -452,7 +486,7 @@ fn main() -> anyhow::Result<()> {
                     sh.qs_view.update_backlight(&st);
                     if st.available
                         && prev_bri >= 0.0
-                        && (st.brightness - prev_bri).abs() > 0.008
+                        && (st.brightness - prev_bri).abs() >= 0.015
                         && sh.active() != ActiveShade::QuickSettings
                     {
                         ow.show("󰃠", st.brightness, false);
