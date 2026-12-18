@@ -49,6 +49,8 @@ pub enum VectorIcon {
     Refresh,
     ChevronRight,
     ChevronDown,
+    ChevronUp,
+    Close,
 }
 
 /// Draw a [`VectorIcon`] centered at `(cx, cy)` scaled to `size` logical pixels
@@ -103,6 +105,8 @@ pub fn draw_icon(
         VectorIcon::Refresh => draw_refresh_centered(cr, fg, alpha),
         VectorIcon::ChevronRight => draw_chevron_right_centered(cr, fg, alpha),
         VectorIcon::ChevronDown => draw_chevron_down_centered(cr, fg, alpha),
+        VectorIcon::ChevronUp => draw_chevron_up_centered(cr, fg, alpha),
+        VectorIcon::Close => draw_close_centered(cr, fg, alpha),
     }
     let _ = cr.restore();
 }
@@ -853,5 +857,31 @@ fn draw_chevron_down_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
     cr.move_to(-3.6, -1.6);
     cr.line_to(0.0, 2.2);
     cr.line_to(3.6, -1.6);
+    let _ = cr.stroke();
+}
+
+/// Subtle rounded up chevron.
+fn draw_chevron_up_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.set_line_width(1.55);
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.85 * alpha);
+
+    cr.move_to(-3.6, 1.8);
+    cr.line_to(0.0, -2.0);
+    cr.line_to(3.6, 1.8);
+    let _ = cr.stroke();
+}
+
+/// Crisp rounded close × centered at `(0, 0)`.
+fn draw_close_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_width(1.55);
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.88 * alpha);
+
+    cr.move_to(-3.5, -3.5);
+    cr.line_to(3.5, 3.5);
+    cr.move_to(3.5, -3.5);
+    cr.line_to(-3.5, 3.5);
     let _ = cr.stroke();
 }

@@ -745,24 +745,308 @@ button.list-row.active,
     color: @on_surface_variant;
 }}
 
-/* Notifications & Toasts */
-.notif-group-card {{
-    background-color: @surface_container_low;
-    border: 1px solid @glass_border;
-    border-radius: 18px;
-    padding: 10px 12px;
+/* Notifications Shade (Android 17 M3E Grouped Stack) & Toasts */
+.notif-empty-card {{
+    background-color: @surface_container_high;
+    border: none;
+    border-radius: 22px;
+    padding: 0 16px;
 }}
 
-.notif-item-row {{
+.notif-empty-title {{
+    font-size: 13px;
+    font-weight: 600;
+    color: @on_surface;
+}}
+
+.notif-empty-sub {{
+    font-size: 11px;
+    color: @on_surface_variant;
+}}
+
+.notif-stack-clip {{
+    border-radius: 22px;
+    overflow: hidden;
+}}
+
+.notif-card {{
     background-color: @surface_container_high;
-    border-radius: 12px;
-    padding: 7px 9px;
+    border: none;
+    border-radius: 6px;
+    overflow: hidden;
+    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1),
+                border-radius 180ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+.notif-card.first {{
+    border-top-left-radius: 22px;
+    border-top-right-radius: 22px;
+}}
+
+.notif-card.last {{
+    border-bottom-left-radius: 22px;
+    border-bottom-right-radius: 22px;
+}}
+
+.notif-card:hover {{
+    background-color: @surface_container_highest;
+}}
+
+.notif-card.expanded:hover {{
+    background-color: @surface_container_high;
+}}
+
+.notif-single-row {{
+    padding: 12px 12px 12px 14px;
+}}
+
+.notif-grp-hdr {{
+    padding: 12px 12px 12px 14px;
+}}
+
+.notif-card.expanded .notif-grp-hdr {{
+    min-height: 56px;
+    padding: 10px 12px 10px 14px;
+}}
+
+.notif-app-circle {{
+    background-color: @primary_container;
+    color: @on_primary_container;
+    border-radius: 18px;
+    overflow: hidden;
+    min-width: 36px;
+    min-height: 36px;
+}}
+
+.notif-corner-badge {{
+    background-color: @surface_container_high;
+    border: 1.5px solid @surface_container_high;
+    border-radius: 8px;
+    min-width: 16px;
+    min-height: 16px;
+}}
+
+.notif-grp-title {{
+    font-size: 11px;
+    font-weight: 500;
+    color: @on_surface_variant;
+}}
+
+.notif-card.expanded .notif-grp-title {{
+    font-size: 12px;
 }}
 
 .notif-summary {{
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 600;
     color: @on_surface;
+}}
+
+.notif-meta {{
+    font-size: 11px;
+    color: @on_surface_variant;
+}}
+
+.notif-body {{
+    font-size: 11px;
+    color: @on_surface_variant;
+}}
+
+.notif-preview-line {{
+    font-size: 11px;
+    color: @on_surface;
+}}
+
+.notif-hairline {{
+    background-color: alpha(@on_surface, 0.08);
+    min-height: 1px;
+}}
+
+.notif-child-row {{
+    padding: 11px 12px 11px 14px;
+    background-color: transparent;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+.notif-child-row:hover {{
+    background-color: alpha(@on_surface, 0.05);
+}}
+
+button.notif-icon-pill {{
+    background-color: alpha(@on_surface, 0.10);
+    color: @on_surface_variant;
+    border: none;
+    box-shadow: none;
+    border-radius: 12px;
+    padding: 0;
+    margin: 0;
+    min-width: 24px;
+    min-height: 24px;
+    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1),
+                color 150ms cubic-bezier(0.2, 0, 0, 1),
+                opacity 120ms ease;
+}}
+
+button.notif-icon-pill:hover {{
+    background-color: @surface_container_highest;
+    color: @on_surface;
+}}
+
+button.notif-icon-pill-sm {{
+    background-color: alpha(@on_surface, 0.10);
+    color: @on_surface_variant;
+    border: none;
+    box-shadow: none;
+    border-radius: 11px;
+    padding: 0;
+    margin: 0;
+    min-width: 22px;
+    min-height: 22px;
+    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1),
+                color 150ms cubic-bezier(0.2, 0, 0, 1),
+                opacity 120ms ease;
+}}
+
+button.notif-hover-x {{
+    opacity: 0;
+}}
+
+.notif-card:hover button.notif-hover-x,
+.notif-grp-hdr:hover button.notif-hover-x,
+.notif-child-row:hover button.notif-hover-x,
+button.notif-hover-x:hover {{
+    opacity: 1;
+}}
+
+.notif-card.expanded button.notif-hover-x {{
+    opacity: 0;
+}}
+
+.notif-card.expanded .notif-grp-hdr:hover button.notif-hover-x,
+.notif-card.expanded .notif-child-row:hover button.notif-hover-x,
+.notif-card.expanded button.notif-hover-x:hover {{
+    opacity: 1;
+}}
+
+button.notif-hover-x:hover {{
+    background-color: @primary_container;
+    color: @on_primary_container;
+}}
+
+button.notif-count-pill {{
+    background-color: alpha(@on_surface, 0.12);
+    color: @on_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 11px;
+    padding: 0 7px;
+    margin: 0;
+    min-height: 22px;
+    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1),
+                color 150ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.notif-count-pill:hover {{
+    background-color: @primary_container;
+    color: @on_primary_container;
+}}
+
+.notif-count-num {{
+    font-size: 10px;
+    font-weight: 600;
+}}
+
+.notif-big-img {{
+    border-radius: 14px;
+    overflow: hidden;
+    background-color: @surface_container_highest;
+}}
+
+button.notif-action-link {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 2px 0;
+    margin: 0;
+    min-height: 20px;
+    color: @primary;
+    font-size: 12px;
+    font-weight: 600;
+    transition: color 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.notif-action-link:hover {{
+    color: @on_surface;
+}}
+
+.notif-overflow-lip {{
+    background-color: @glass_surface;
+    padding-top: 3px;
+}}
+
+button.notif-overflow-pill {{
+    background-color: @surface_container_high;
+    border: none;
+    box-shadow: none;
+    border-radius: 20px;
+    padding: 0;
+    margin: 0;
+    min-height: 40px;
+    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.notif-overflow-pill:hover {{
+    background-color: @surface_container_highest;
+}}
+
+.notif-shelf-fallback {{
+    color: @on_surface_variant;
+}}
+
+button.notif-bar-circle {{
+    background-color: @surface_container_high;
+    color: @on_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 19px;
+    padding: 0;
+    margin: 0;
+    min-width: 48px;
+    min-height: 38px;
+    transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+                color 160ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.notif-bar-circle:hover {{
+    background-color: @surface_container_highest;
+}}
+
+button.notif-bar-circle.active {{
+    background-color: @primary;
+    color: @on_primary;
+}}
+
+button.notif-bar-circle.active:hover {{
+    background-color: alpha(@primary, 0.90);
+}}
+
+button.notif-clear-pill {{
+    background-color: @surface_container_high;
+    color: @on_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 19px;
+    padding: 0 16px;
+    margin: 0;
+    min-height: 38px;
+    font-size: 12px;
+    font-weight: 600;
+    transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+                opacity 160ms ease;
+}}
+
+button.notif-clear-pill:hover {{
+    background-color: @surface_container_highest;
 }}
 
 .toast-card {{

@@ -244,6 +244,18 @@ impl MorphShadeWindow {
                 }
             });
         }
+        {
+            let tip = Rc::clone(&this.tooltip);
+            let act = Rc::clone(&this.active);
+            let win = this.window.clone();
+            this.notifications_view.set_on_tooltip(move |req| {
+                if act.get() == ActiveShade::Notifications && win.is_visible() {
+                    tip.handle_request(req);
+                } else {
+                    tip.hide_now();
+                }
+            });
+        }
 
         this
     }
@@ -318,7 +330,7 @@ impl MorphShadeWindow {
                 let h = self
                     .notifications_view
                     .preferred_height()
-                    .clamp(168.0, (avail_h - 24.0).min(520.0));
+                    .clamp(170.0, (avail_h - 24.0).min(598.0));
                 RectF {
                     x: (mon_w - w - 12.0).max(16.0),
                     y: y_for(h),

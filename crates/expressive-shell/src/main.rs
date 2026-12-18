@@ -195,9 +195,15 @@ fn main() -> anyhow::Result<()> {
         // 4. NotificationsShade
         let shade_slot_dnd_n = Rc::clone(&shade_slot);
         let bar_slot_dnd_n = Rc::clone(&bar_slot);
+        let shade_slot_open_qs = Rc::clone(&shade_slot);
+        let shade_slot_open_n = Rc::clone(&shade_slot);
         let nh_for_n = Arc::clone(&notif_handle);
+        let nh_for_open = Arc::clone(&notif_handle);
+        let umbriel_rx_open = umbriel_rx.clone();
+        let rt_for_open = rt_handle.clone();
         let notifications_view = notifications_shade::NotificationsShadeView::new(
             Arc::clone(&notif_handle),
+            Rc::clone(&app_catalog),
             rt_handle.clone(),
             move |dnd| {
                 if let Some(sh) = shade_slot_dnd_n.borrow().as_ref() {
@@ -205,6 +211,50 @@ fn main() -> anyhow::Result<()> {
                 }
                 if let Some(b) = bar_slot_dnd_n.borrow().as_ref() {
                     b.update_notifications_badge(nh_for_n.history_rx.borrow().len(), dnd);
+                }
+            },
+            move || {
+                if let Some(sh) = shade_slot_open_qs.borrow().as_ref() {
+                    sh.toggle(ActiveShade::QuickSettings);
+                }
+            },
+            move |entry| {
+                if entry.has_default_action {
+                    let h = Arc::clone(&nh_for_open);
+                    let id = entry.id;
+                    rt_for_open.spawn(async move {
+                        h.invoke_action(id, "default").await;
+                    });
+                } else {
+                    let de = entry
+                        .desktop_entry
+                        .to_lowercase()
+                        .strip_suffix(".desktop")
+                        .unwrap_or(&entry.desktop_entry.to_lowercase())
+                        .to_string();
+                    let an = entry.app_name.to_lowercase();
+                    let matched_id = {
+                        let st = umbriel_rx_open.borrow();
+                        st.windows
+                            .iter()
+                            .find(|w| {
+                                let wid = w.app_id.to_lowercase();
+                                let wt = w.title.to_lowercase();
+                                (!de.is_empty()
+                                    && (wid == de || wid.contains(&de) || de.contains(&wid)))
+                                    || (!an.is_empty()
+                                        && (wid == an || wid.contains(&an) || wt.contains(&an)))
+                            })
+                            .map(|w| w.id.clone())
+                    };
+                    if let Some(win_id) = matched_id {
+                        rt_for_open.spawn(async move {
+                            let _ = expressive_core::umbriel::focus_window(&win_id).await;
+                        });
+                    }
+                }
+                if let Some(sh) = shade_slot_open_n.borrow().as_ref() {
+                    sh.close();
                 }
             },
         );
