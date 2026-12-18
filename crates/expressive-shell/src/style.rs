@@ -180,32 +180,30 @@ window.background {{
     background-color: @glass_surface;
     border: 1px solid @glass_border;
     border-radius: 999px;
-    padding: 0 6px;
+    padding: 0 2px;
     min-height: 24px;
 }}
 
-.tray-icon-btn {{
+button.tray-icon-btn {{
     background: transparent;
     border: none;
     box-shadow: none;
     border-radius: 999px;
-    padding: 2px 4px;
-    min-width: 20px;
-    min-height: 20px;
+    padding: 0;
+    margin: 0;
+    min-width: 22px;
+    min-height: 22px;
 }}
 
-.tray-icon-btn:hover {{
+button.tray-icon-btn:hover {{
     background-color: @glass_surface_high;
 }}
 
-.bell-badge {{
-    background-color: @primary;
-    color: @on_primary;
-    border-radius: 999px;
-    font-size: 9px;
-    font-weight: 800;
-    padding: 0 5px;
-    min-height: 14px;
+button.bell-pill {{
+    padding: 0;
+    margin: 0;
+    min-width: 24px;
+    min-height: 24px;
 }}
 
 /* Shared Morphing Shade Card (blurs automatically under Umbriel's `expressive-shade` rule!) */

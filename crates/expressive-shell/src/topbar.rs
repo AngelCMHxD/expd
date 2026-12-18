@@ -9,17 +9,29 @@ use expressive_core::config::MotionConfig;
 use expressive_core::desktop::AppCatalog;
 use expressive_core::mpris::{MediaCommand, MediaState};
 use expressive_core::network::NetworkState;
-use expressive_core::theme::Palette;
+use expressive_core::theme::{Palette, Rgb};
 use expressive_core::tray::{TrayHandle, TrayItem};
 use expressive_core::umbriel::UmbrielState;
 use expressive_core::upower::BatteryState;
+use gtk4::cairo;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
+use std::cell::RefCell;
+use std::f64::consts::PI;
 use std::rc::Rc;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+
+struct BellDrawState {
+    count: usize,
+    dnd: bool,
+    active: bool,
+    fg: Rgb,
+    primary: Rgb,
+    on_primary: Rgb,
+}
 
 pub struct TopBarCallbacks {
     pub on_toggle_calendar: Box<dyn Fn()>,
@@ -40,8 +52,8 @@ pub struct TopBarWindow {
     tray_box: gtk4::Box,
     kb_btn: gtk4::Button,
     bell_btn: gtk4::Button,
-    bell_icon: gtk4::Label,
-    bell_badge: gtk4::Label,
+    bell_area: gtk4::DrawingArea,
+    bell_state: Rc<RefCell<BellDrawState>>,
     status_pill: Rc<TopBarStatusPill>,
     tray_handle: Arc<TrayHandle>,
     on_tray_menu: Rc<Box<dyn Fn(TrayItem, f64)>>,
@@ -144,7 +156,7 @@ impl TopBarWindow {
         // 2. System Tray Pill (hidden when empty)
         let tray_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(2)
+            .spacing(1)
             .css_classes(["tray-pill"])
             .valign(gtk4::Align::Center)
             .visible(false)
@@ -160,27 +172,34 @@ impl TopBarWindow {
         let on_kb = cbs.on_toggle_keyboard;
         kb_btn.connect_clicked(move |_| on_kb());
 
-        // 4. Notification Bell Pill
-        let bell_inner = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(4)
+        // 4. Notification Bell Pill (24x24 circular button + centered Cairo vector bell)
+        let bell_state = Rc::new(RefCell::new(BellDrawState {
+            count: 0,
+            dnd: false,
+            active: false,
+            fg: palette.on_surface_rgb,
+            primary: palette.primary_rgb,
+            on_primary: palette.on_primary_rgb,
+        }));
+        let bell_area = gtk4::DrawingArea::builder()
+            .content_width(22)
+            .content_height(22)
+            .halign(gtk4::Align::Center)
             .valign(gtk4::Align::Center)
             .build();
-        let bell_icon = gtk4::Label::builder()
-            .label("󰂚")
-            .css_classes(["mono"])
-            .build();
-        let bell_badge = gtk4::Label::builder()
-            .label("0")
-            .css_classes(["bell-badge"])
-            .visible(false)
-            .build();
-        bell_inner.append(&bell_icon);
-        bell_inner.append(&bell_badge);
+        {
+            let bs = Rc::clone(&bell_state);
+            bell_area.set_draw_func(move |_a, cr, w, h| {
+                let s = bs.borrow();
+                draw_bell_icon(cr, &s, w as f64, h as f64);
+            });
+        }
 
         let bell_btn = gtk4::Button::builder()
-            .child(&bell_inner)
-            .css_classes(["topbar-pill"])
+            .child(&bell_area)
+            .css_classes(["topbar-pill", "bell-pill"])
+            .tooltip_text("Notifications")
+            .halign(gtk4::Align::Center)
             .valign(gtk4::Align::Center)
             .build();
         let on_notifs = cbs.on_toggle_notifications;
@@ -210,8 +229,8 @@ impl TopBarWindow {
             tray_box,
             kb_btn,
             bell_btn,
-            bell_icon,
-            bell_badge,
+            bell_area,
+            bell_state,
             status_pill,
             tray_handle,
             on_tray_menu: Rc::new(cbs.on_tray_menu),
@@ -235,17 +254,23 @@ impl TopBarWindow {
         self.ws_pill.update_palette(palette);
         self.media_pill.update_palette(palette);
         self.status_pill.update_palette(palette);
+        {
+            let mut bs = self.bell_state.borrow_mut();
+            bs.fg = palette.on_surface_rgb;
+            bs.primary = palette.primary_rgb;
+            bs.on_primary = palette.on_primary_rgb;
+        }
+        self.bell_area.queue_draw();
     }
 
     pub fn set_active_shade(&self, shade: ActiveShade) {
         set_class(&self.clock_btn, "active-pill", shade == ActiveShade::Calendar);
         self.media_pill.set_shade_open(shade == ActiveShade::Media);
         set_class(&self.kb_btn, "active-pill", shade == ActiveShade::Keyboard);
-        set_class(
-            &self.bell_btn,
-            "active-pill",
-            shade == ActiveShade::Notifications,
-        );
+        let notifs_open = shade == ActiveShade::Notifications;
+        set_class(&self.bell_btn, "active-pill", notifs_open);
+        self.bell_state.borrow_mut().active = notifs_open;
+        self.bell_area.queue_draw();
         self.status_pill.set_active(shade == ActiveShade::QuickSettings);
     }
 
@@ -278,11 +303,20 @@ impl TopBarWindow {
     }
 
     pub fn update_notifications_badge(&self, count: usize, dnd: bool) {
-        self.bell_icon.set_label(if dnd { "󰂛" } else { "󰂚" });
-        self.bell_badge.set_visible(count > 0);
-        if count > 0 {
-            self.bell_badge.set_label(&count.min(99).to_string());
+        {
+            let mut bs = self.bell_state.borrow_mut();
+            bs.count = count;
+            bs.dnd = dnd;
         }
+        let tip = if dnd {
+            "Notifications (Do Not Disturb)".to_string()
+        } else if count > 0 {
+            format!("Notifications ({count})")
+        } else {
+            "Notifications".to_string()
+        };
+        self.bell_btn.set_tooltip_text(Some(&tip));
+        self.bell_area.queue_draw();
     }
 
     pub fn update_tray(&self, items: &[TrayItem]) {
@@ -327,6 +361,8 @@ impl TopBarWindow {
             let btn = gtk4::Button::builder()
                 .child(&img)
                 .css_classes(["tray-icon-btn"])
+                .halign(gtk4::Align::Center)
+                .valign(gtk4::Align::Center)
                 .tooltip_text(&item.title)
                 .build();
 
@@ -347,7 +383,7 @@ impl TopBarWindow {
                 let win_c = self.window.clone();
                 rclick.connect_pressed(move |_, _, _, _| {
                     let x = btn_c
-                        .compute_point(&win_c, &gtk4::graphene::Point::new(10.0, 0.0))
+                        .compute_point(&win_c, &gtk4::graphene::Point::new(11.0, 0.0))
                         .map(|p| p.x() as f64)
                         .unwrap_or(1600.0);
                     cb(item_c.clone(), x);
@@ -376,4 +412,83 @@ fn set_class(widget: &impl IsA<gtk4::Widget>, class: &str, active: bool) {
     } else {
         widget.remove_css_class(class);
     }
+}
+
+/// Draw a pixel-centered rounded vector notification bell matching the status pill icon family.
+fn draw_bell_icon(cr: &cairo::Context, s: &BellDrawState, w: f64, h: f64) {
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let fg = if s.active { s.on_primary } else { s.fg };
+    let dot_col = if s.active { s.on_primary } else { s.primary };
+    let bell_alpha = if s.dnd { 0.52 } else { 0.90 };
+
+    cr.push_group();
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+
+    // Smooth bell dome & flared skirt
+    let trace_bell = |cr: &cairo::Context| {
+        cr.new_sub_path();
+        cr.arc(cx, cy - 1.35, 3.65, PI, 0.0);
+        cr.curve_to(cx + 3.65, cy + 1.0, cx + 4.35, cy + 2.05, cx + 5.15, cy + 2.95);
+        cr.line_to(cx - 5.15, cy + 2.95);
+        cr.curve_to(cx - 4.35, cy + 2.05, cx - 3.65, cy + 1.0, cx - 3.65, cy - 1.35);
+        cr.close_path();
+    };
+
+    // Subtle interior fill (matches battery & speaker visual family)
+    trace_bell(cr);
+    cr.set_source_rgba(fg.r, fg.g, fg.b, if s.dnd { 0.14 } else { 0.24 });
+    let _ = cr.fill();
+
+    // Crisp rounded stroke outline
+    trace_bell(cr);
+    cr.set_source_rgba(fg.r, fg.g, fg.b, bell_alpha);
+    cr.set_line_width(1.32);
+    let _ = cr.stroke();
+
+    // Small top crown nub
+    cr.set_source_rgba(fg.r, fg.g, fg.b, bell_alpha);
+    cr.new_sub_path();
+    cr.arc(cx, cy - 5.35, 0.85, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+
+    // Rounded clapper below the rim
+    cr.set_line_width(1.32);
+    cr.new_sub_path();
+    cr.arc(cx, cy + 3.35, 1.45, 0.15, PI - 0.15);
+    let _ = cr.stroke();
+
+    if s.dnd {
+        // Cutout diagonal slash for Do Not Disturb
+        cr.set_operator(cairo::Operator::Clear);
+        cr.set_line_width(2.8);
+        cr.move_to(cx - 5.2, cy - 4.9);
+        cr.line_to(cx + 5.2, cy + 4.9);
+        let _ = cr.stroke();
+
+        cr.set_operator(cairo::Operator::Over);
+        cr.set_source_rgba(fg.r, fg.g, fg.b, 0.88);
+        cr.set_line_width(1.38);
+        cr.move_to(cx - 5.2, cy - 4.9);
+        cr.line_to(cx + 5.2, cy + 4.9);
+        let _ = cr.stroke();
+    } else if s.count > 0 {
+        // Crisp unread dot at top-right with a cutout halo
+        let dx = cx + 4.3;
+        let dy = cy - 4.3;
+        cr.set_operator(cairo::Operator::Clear);
+        cr.new_sub_path();
+        cr.arc(dx, dy, 3.1, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+
+        cr.set_operator(cairo::Operator::Over);
+        cr.set_source_rgba(dot_col.r, dot_col.g, dot_col.b, 0.98);
+        cr.new_sub_path();
+        cr.arc(dx, dy, 2.2, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    }
+
+    let _ = cr.pop_group_to_source();
+    let _ = cr.paint();
 }
