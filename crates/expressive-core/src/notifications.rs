@@ -12,15 +12,27 @@ pub struct NotificationAction {
     pub label: String,
 }
 
+/// Decoded RGBA8 pixel buffer from a Freedesktop `image-data` / `icon_data` hint.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotificationImage {
+    pub width: i32,
+    pub height: i32,
+    pub rgba: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NotificationEntry {
     pub id: u32,
     pub app_name: String,
+    pub desktop_entry: String,
     pub app_icon: String,
     pub image_path: String,
+    pub image_data: Option<Arc<NotificationImage>>,
+    pub attachment_path: String,
     pub summary: String,
     pub body: String,
     pub actions: Vec<NotificationAction>,
+    pub has_default_action: bool,
     pub urgency: u8,
     pub time_label: String,
     pub timeout_ms: i32,
@@ -83,10 +95,10 @@ impl NotificationHandle {
             let mut h = self.inner.history.lock().await;
             let removed: Vec<u32> = h
                 .iter()
-                .filter(|n| n.app_name == app_name)
+                .filter(|n| n.app_name.eq_ignore_ascii_case(app_name))
                 .map(|n| n.id)
                 .collect();
-            h.retain(|n| n.app_name != app_name);
+            h.retain(|n| !n.app_name.eq_ignore_ascii_case(app_name));
             let _ = self.inner.history_tx.send(h.clone());
             removed
         };
@@ -125,16 +137,20 @@ impl NotificationHandle {
         let entry = NotificationEntry {
             id,
             app_name: app_name.to_string(),
+            desktop_entry: String::new(),
             app_icon: icon.to_string(),
             image_path: String::new(),
+            image_data: None,
+            attachment_path: String::new(),
             summary: summary.to_string(),
             body: body.to_string(),
             actions: vec![NotificationAction {
-                id: "default".into(),
+                id: "open".into(),
                 label: "Open".into(),
             }],
+            has_default_action: false,
             urgency: 1,
-            time_label: chrono::Local::now().format("%-I:%M %p").to_string(),
+            time_label: chrono::Local::now().format("%H:%M").to_string(),
             timeout_ms: 5000,
         };
         {
@@ -161,6 +177,7 @@ impl NotifDbusServer {
             "actions".into(),
             "body".into(),
             "body-markup".into(),
+            "body-images".into(),
             "icon-static".into(),
             "persistence".into(),
         ]
@@ -202,20 +219,40 @@ impl NotifDbusServer {
             })
             .unwrap_or(1);
 
-        let image_path = hints
-            .get("image-path")
-            .or_else(|| hints.get("image_path"))
+        let desktop_entry = hints
+            .get("desktop-entry")
             .and_then(|v| match v {
-                Value::Str(s) => Some(s.as_str().to_string()),
+                Value::Str(s) => Some(s.as_str().trim().to_string()),
                 _ => None,
             })
             .unwrap_or_default();
 
+        let image_path = hints
+            .get("image-path")
+            .or_else(|| hints.get("image_path"))
+            .and_then(|v| match v {
+                Value::Str(s) => Some(s.as_str().trim().to_string()),
+                _ => None,
+            })
+            .unwrap_or_default();
+
+        let image_data = hints
+            .get("image-data")
+            .or_else(|| hints.get("image_data"))
+            .or_else(|| hints.get("icon_data"))
+            .and_then(parse_image_data)
+            .map(Arc::new);
+
+        let (attachment_path, clean_body) = extract_body_image_and_strip_html(body);
+
         let mut parsed_actions = Vec::new();
+        let mut has_default_action = false;
         for pair in actions.chunks_exact(2) {
             let key = pair[0].trim();
             let label = pair[1].trim();
-            if !label.is_empty() && key != "default" {
+            if key == "default" {
+                has_default_action = true;
+            } else if !label.is_empty() {
                 parsed_actions.push(NotificationAction {
                     id: key.to_string(),
                     label: label.to_string(),
@@ -230,13 +267,17 @@ impl NotifDbusServer {
             } else {
                 app_name.trim().to_string()
             },
+            desktop_entry,
             app_icon: app_icon.trim().to_string(),
             image_path,
+            image_data,
+            attachment_path,
             summary: summary.trim().to_string(),
-            body: strip_html(body),
+            body: clean_body,
             actions: parsed_actions,
+            has_default_action,
             urgency,
-            time_label: chrono::Local::now().format("%-I:%M %p").to_string(),
+            time_label: chrono::Local::now().format("%H:%M").to_string(),
             timeout_ms: if expire_timeout > 0 {
                 expire_timeout
             } else if urgency == 2 {
@@ -290,6 +331,108 @@ impl NotifDbusServer {
     ) -> zbus::Result<()>;
 }
 
+fn parse_image_data(val: &Value<'_>) -> Option<NotificationImage> {
+    let s = match val {
+        Value::Structure(s) => s,
+        _ => return None,
+    };
+    let fields = s.fields();
+    if fields.len() < 7 {
+        return None;
+    }
+    let as_i32 = |v: &Value<'_>| match v {
+        Value::I32(i) => Some(*i),
+        Value::U32(u) => Some(*u as i32),
+        _ => None,
+    };
+    let width = as_i32(&fields[0])?;
+    let height = as_i32(&fields[1])?;
+    let rowstride = as_i32(&fields[2])?;
+    let has_alpha = match &fields[3] {
+        Value::Bool(b) => *b,
+        _ => return None,
+    };
+    let bits_per_sample = as_i32(&fields[4])?;
+    let channels = as_i32(&fields[5])?;
+    if width <= 0
+        || height <= 0
+        || width > 4096
+        || height > 4096
+        || rowstride <= 0
+        || bits_per_sample != 8
+        || (channels != 3 && channels != 4)
+    {
+        return None;
+    }
+    let bytes: Vec<u8> = match &fields[6] {
+        Value::Array(arr) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr.iter() {
+                if let Value::U8(b) = item {
+                    out.push(*b);
+                } else {
+                    return None;
+                }
+            }
+            out
+        }
+        _ => return None,
+    };
+
+    let w = width as usize;
+    let h = height as usize;
+    let stride = rowstride as usize;
+    let ch = channels as usize;
+    if bytes.len() < (h.saturating_sub(1)) * stride + w * ch {
+        return None;
+    }
+
+    let mut rgba = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let src_row = &bytes[y * stride..];
+        let dst_row = &mut rgba[y * w * 4..(y + 1) * w * 4];
+        for x in 0..w {
+            let si = x * ch;
+            let di = x * 4;
+            dst_row[di] = src_row[si];
+            dst_row[di + 1] = src_row[si + 1];
+            dst_row[di + 2] = src_row[si + 2];
+            dst_row[di + 3] = if has_alpha && ch == 4 {
+                src_row[si + 3]
+            } else {
+                255
+            };
+        }
+    }
+
+    Some(NotificationImage {
+        width,
+        height,
+        rgba,
+    })
+}
+
+fn extract_body_image_and_strip_html(input: &str) -> (String, String) {
+    let mut attachment = String::new();
+    let lower = input.to_ascii_lowercase();
+    if let Some(img_pos) = lower.find("<img")
+        && let Some(rel_end) = lower[img_pos..].find('>')
+    {
+        let tag = &input[img_pos..img_pos + rel_end + 1];
+        let tag_low = &lower[img_pos..img_pos + rel_end + 1];
+        if let Some(src_pos) = tag_low.find("src=") {
+            let after = &tag[src_pos + 4..];
+            let quote = after.chars().next();
+            if let Some(q @ ('"' | '\'')) = quote
+                && let Some(end_q) = after[1..].find(q)
+            {
+                attachment = after[1..1 + end_q].trim().to_string();
+            }
+        }
+    }
+    (attachment, strip_html(input))
+}
+
 fn strip_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut in_tag = false;
@@ -305,6 +448,7 @@ fn strip_html(input: &str) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
+        .replace("&#39;", "'")
         .trim()
         .to_string()
 }
