@@ -239,6 +239,7 @@ PanelWindow {
         { id: "cmd:wallpapers",  name: "Wallpapers",         desc: "Open wallpaper picker & theme generator",  icon: "󰸉", keywords: "wallpaper background theme" },
         { id: "cmd:sysmon",      name: "System Monitor",     desc: "View CPU, RAM, disk & processes",          icon: "󰘚", keywords: "system monitor cpu ram htop" },
         { id: "cmd:screenshot",  name: "Screenshot",         desc: "Capture region, window or full screen",    icon: "󰄀", keywords: "screenshot capture snip" },
+        { id: "cmd:record",      name: "Screen Record",      desc: "Record a screen region to MP4 or GIF",     icon: "󰑊", keywords: "record video screen capture wf-recorder gif" },
         { id: "cmd:clipboard",   name: "Clipboard History",  desc: "Browse & paste recent clipboard items",    icon: "󰅌", keywords: "clipboard paste history" },
         { id: "cmd:emoji",       name: "Emoji Picker",       desc: "Search and copy emojis",                   icon: "󰞅", keywords: "emoji smiley unicode" },
         { id: "cmd:dnd",         name: "Toggle Do Not Disturb", desc: "Mute or unmute notification popups",    icon: "󰂛", keywords: "dnd notifications mute quiet" },
@@ -266,6 +267,9 @@ PanelWindow {
             break;
         case "cmd:screenshot":
             ShellState.toggleOverlay("screenshot", modelData.name);
+            break;
+        case "cmd:record":
+            ShellState.toggleOverlay("record", modelData.name);
             break;
         case "cmd:clipboard":
             ShellState.toggleOverlay("clipboard", modelData.name);

@@ -58,8 +58,9 @@ ColumnLayout {
                 Layout.preferredWidth: 36
                 Layout.preferredHeight: 36
                 radius: 18
-                color: pickWpM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
-                scale: pickWpM.pressed ? 0.9 : 1.0
+                opacity: ShellState.hasZenity ? 1.0 : 0.48
+                color: (ShellState.hasZenity && pickWpM.containsMouse) ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                scale: (ShellState.hasZenity && pickWpM.pressed) ? 0.9 : 1.0
                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Text { anchors.centerIn: parent; text: "󰉋"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 15 }
@@ -67,7 +68,7 @@ ColumnLayout {
                     id: pickWpM
                     anchors.fill: parent
                     hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
+                    cursorShape: ShellState.hasZenity ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: ShellState.pickWallpapersFolder()
                 }
             }
@@ -85,6 +86,32 @@ ColumnLayout {
             topLeftRadius: 18; topRightRadius: 18
             bottomLeftRadius: 6; bottomRightRadius: 6
             color: Theme.surfaceContainerHigh
+            opacity: ShellState.hasAwww ? 1.0 : 0.48
+
+            // Tooltip when awww is missing
+            Rectangle {
+                visible: !ShellState.hasAwww && awwwToggleM.containsMouse
+                z: 10
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.top
+                anchors.bottomMargin: 4
+                width: Math.min(parent.width, awwwTipTxt.implicitWidth + 18)
+                height: awwwTipTxt.implicitHeight + 10
+                radius: 10
+                color: Theme.surfaceContainerHighest
+                border.width: 1
+                border.color: Theme.glassBorder
+
+                Text {
+                    id: awwwTipTxt
+                    anchors.centerIn: parent
+                    text: "Install `awww` to enable animated wallpapers"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                    font.weight: Font.Medium
+                }
+            }
 
             RowLayout {
                 anchors.fill: parent
@@ -92,7 +119,7 @@ ColumnLayout {
                 anchors.rightMargin: 12
                 Text {
                     Layout.fillWidth: true
-                    text: "Animated wallpaper (awww)"
+                    text: ShellState.hasAwww ? "Animated wallpaper (awww)" : "Animated wallpaper (install awww)"
                     color: Theme.fgSurface
                     font.family: Theme.fontSans
                     font.pixelSize: 12
@@ -102,21 +129,23 @@ ColumnLayout {
                     Layout.preferredWidth: 44
                     Layout.preferredHeight: 24
                     radius: 12
-                    color: Wallpaper.useAwww ? Theme.primary : Theme.surfaceContainerHighest
+                    color: (ShellState.hasAwww && Wallpaper.useAwww) ? Theme.primary : Theme.surfaceContainerHighest
                     Behavior on color { ColorAnimation { duration: Motion.fast } }
                     Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
-                        x: Wallpaper.useAwww ? (parent.width - width - 3) : 3
+                        x: (ShellState.hasAwww && Wallpaper.useAwww) ? (parent.width - width - 3) : 3
                         width: 18; height: 18; radius: 9
-                        color: Wallpaper.useAwww ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                        color: (ShellState.hasAwww && Wallpaper.useAwww) ? Theme.fgPrimary : Theme.fgSurfaceVariant
                         Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
                     }
                 }
             }
             MouseArea {
+                id: awwwToggleM
                 anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: Wallpaper.toggleAwww()
+                hoverEnabled: true
+                cursorShape: ShellState.hasAwww ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: if (ShellState.hasAwww) Wallpaper.toggleAwww()
             }
         }
 

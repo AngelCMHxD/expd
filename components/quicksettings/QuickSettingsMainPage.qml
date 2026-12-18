@@ -340,14 +340,14 @@ ColumnLayout {
                 SplitTile {
                     visible: tileSlot.tid === "screenshot"
                     anchors.fill: parent
-                    opacity: ShellState.hasGrim ? 1.0 : 0.45
+                    opacity: (ShellState.hasGrim || ShellState.hasWfRecorder) ? 1.0 : 0.45
                     icon: "󰹑"
                     label: "Screen capture"
                     sublabel: ShellState.hasGrim
                         ? (ShellState.instantScreenshot ? ("Instant · " + ShellState.instantScreenshotAction) : "Region & full")
-                        : "Install grim"
-                    active: ShellState.instantScreenshot
-                    onToggleClicked: if (ShellState.hasGrim) ShellState.toggleOverlay("screenshot")
+                        : (ShellState.hasWfRecorder ? "Record only (no grim)" : "Install grim / wf-recorder")
+                    active: ShellState.hasGrim && ShellState.instantScreenshot
+                    onToggleClicked: ShellState.toggleOverlay("screenshot")
                     onMenuClicked: mainCol.openSubPage("screenshot")
                 }
 
@@ -355,23 +355,39 @@ ColumnLayout {
                 WideTile {
                     visible: tileSlot.tid === "caffeine"
                     anchors.fill: parent
-                    icon: ShellState.idleEnabled ? "󰾪" : "󰅶"
+                    opacity: ShellState.hasSwayidle ? 1.0 : 0.45
+                    icon: (ShellState.hasSwayidle && !ShellState.idleEnabled) ? "󰅶" : "󰾪"
                     label: "Caffeine"
-                    sublabel: ShellState.idleEnabled ? "Auto-lock on" : ("Awake · " + ShellState.formatCaffeineRemaining())
-                    active: !ShellState.idleEnabled
-                    onClicked: ShellState.cycleCaffeine()
+                    sublabel: !ShellState.hasSwayidle
+                        ? "Install swayidle"
+                        : (ShellState.idleEnabled ? "Auto-lock on" : ("Awake · " + ShellState.formatCaffeineRemaining()))
+                    active: ShellState.hasSwayidle && !ShellState.idleEnabled
+                    onClicked: {
+                        if (!ShellState.hasSwayidle) {
+                            ShellState.missingDependencyNotice("Caffeine", "caffeine", "Caffeine unavailable", "Install `swayidle` to enable idle auto-lock & Caffeine.");
+                            return;
+                        }
+                        ShellState.cycleCaffeine();
+                    }
                 }
 
                 SplitTile {
                     visible: tileSlot.tid === "nightlight"
                     anchors.fill: parent
+                    opacity: ShellState.nightLightBackend ? 1.0 : 0.45
                     icon: "󰖔"
                     label: "Night Light"
-                    sublabel: !ShellState.nightLightEnabled
-                        ? "Off"
-                        : (ShellState.nightLightBackend ? (ShellState.nightLightCurrentKelvin + "K") : "Install gammastep")
-                    active: ShellState.nightLightEnabled
-                    onToggleClicked: ShellState.nightLightEnabled = !ShellState.nightLightEnabled
+                    sublabel: !ShellState.nightLightBackend
+                        ? "Install gammastep"
+                        : (ShellState.nightLightEnabled ? (ShellState.nightLightCurrentKelvin + "K") : "Off")
+                    active: ShellState.nightLightEnabled && ShellState.nightLightBackend.length > 0
+                    onToggleClicked: {
+                        if (!ShellState.nightLightBackend) {
+                            ShellState.missingDependencyNotice("Night Light", "redshift-status-on", "Night Light unavailable", "Install `wl-gammarelay-rs` or `gammastep` to enable Night Light.");
+                            return;
+                        }
+                        ShellState.nightLightEnabled = !ShellState.nightLightEnabled;
+                    }
                     onMenuClicked: mainCol.openSubPage("nightlight")
                 }
             }

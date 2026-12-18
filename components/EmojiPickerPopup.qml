@@ -228,6 +228,11 @@ PanelWindow {
                 break;
             }
         }
+        if (!ShellState.hasWlCopy) {
+            sessionBuffer = sessionBuffer + ch;
+            ShellState.missingDependencyNotice("Emoji Picker", "face-smile", "Clipboard unavailable", "Install `wl-clipboard` to copy and paste emojis.");
+            return;
+        }
         if (hasWtype) {
             // Copy immediately so wtype always has the emoji ready, then restore previous clipboard
             Quickshell.execDetached(["wl-copy", "--", ch]);
@@ -477,9 +482,9 @@ PanelWindow {
                 }
             }
 
-            // Fallback copied buffer footer (only shown when wtype is not installed)
+            // Fallback copied buffer footer (shown when wtype or wl-clipboard is not installed)
             Rectangle {
-                visible: !emojiWin.hasWtype && emojiWin.sessionBuffer.length > 0
+                visible: (!emojiWin.hasWtype || !ShellState.hasWlCopy) && emojiWin.sessionBuffer.length > 0
                 Layout.fillWidth: true
                 Layout.preferredHeight: 32
                 radius: 12
@@ -492,7 +497,7 @@ PanelWindow {
                     spacing: 8
 
                     Text {
-                        text: "Copied:"
+                        text: ShellState.hasWlCopy ? "Copied:" : "Selected:"
                         color: Theme.fgSurfaceVariant
                         font.family: Theme.fontSans
                         font.pixelSize: 11
@@ -505,7 +510,9 @@ PanelWindow {
                         elide: Text.ElideLeft
                     }
                     Text {
-                        text: emojiWin.hasWtype ? "Typed" : "Ctrl+V (install wtype)"
+                        text: !ShellState.hasWlCopy
+                            ? "Install wl-clipboard"
+                            : (emojiWin.hasWtype ? "Typed" : "Ctrl+V (install wtype)")
                         color: Theme.primary
                         font.family: Theme.fontMono
                         font.pixelSize: 10

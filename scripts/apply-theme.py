@@ -885,23 +885,27 @@ def main() -> int:
     palettes = None if force else load_cached_palettes(img, scheme)
 
     if palettes is None:
-        proc = subprocess.run(
-            [
-                "matugen",
-                "image",
-                img,
-                "--source-color-index",
-                "0",
-                "-t",
-                scheme,
-                "--json",
-                "hex",
-                "--dry-run",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [
+                    "matugen",
+                    "image",
+                    img,
+                    "--source-color-index",
+                    "0",
+                    "-t",
+                    scheme,
+                    "--json",
+                    "hex",
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError:
+            print("matugen is not installed; skipping dynamic palette generation.", file=sys.stderr)
+            return 1
         if proc.returncode != 0:
             print(proc.stderr, file=sys.stderr)
             return proc.returncode

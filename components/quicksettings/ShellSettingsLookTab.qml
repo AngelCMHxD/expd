@@ -90,8 +90,9 @@ ColumnLayout {
                 Layout.preferredWidth: 36
                 Layout.preferredHeight: 36
                 radius: 18
-                color: pickAvM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
-                scale: pickAvM.pressed ? 0.9 : 1.0
+                opacity: ShellState.hasZenity ? 1.0 : 0.48
+                color: (ShellState.hasZenity && pickAvM.containsMouse) ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                scale: (ShellState.hasZenity && pickAvM.pressed) ? 0.9 : 1.0
                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Text { anchors.centerIn: parent; text: "󰉋"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 15 }
@@ -99,7 +100,7 @@ ColumnLayout {
                     id: pickAvM
                     anchors.fill: parent
                     hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
+                    cursorShape: ShellState.hasZenity ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: ShellState.pickAvatarFile()
                 }
             }

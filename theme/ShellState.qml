@@ -96,6 +96,11 @@ Singleton {
     property bool hasGoaCalendar: false
     property bool hasGrim: false
     property bool hasAwww: false
+    property bool hasWfRecorder: false
+    property bool hasWlCopy: false
+    property bool hasZenity: false
+    property bool hasPactl: false
+    signal missingDependencyNotice(string appName, string appIcon, string summary, string body)
     property bool dnd: false
     property bool useAwww: false
     property bool autoRotate: false
@@ -673,6 +678,10 @@ Singleton {
     }
 
     function pickAvatarFile() {
+        if (!hasZenity) {
+            missingDependencyNotice("File Picker", "folder", "File picker unavailable", "Install `zenity` to browse files, or type the path manually.");
+            return;
+        }
         if (pathPickerProc.running) return;
         _pickerTarget = "avatar";
         pathPickerProc.command = [
@@ -685,6 +694,10 @@ Singleton {
     }
 
     function pickScreenshotsFolder() {
+        if (!hasZenity) {
+            missingDependencyNotice("File Picker", "folder", "Folder picker unavailable", "Install `zenity` to browse folders, or type the path manually.");
+            return;
+        }
         if (pathPickerProc.running) return;
         _pickerTarget = "screenshots";
         pathPickerProc.command = [
@@ -696,6 +709,10 @@ Singleton {
     }
 
     function pickWallpapersFolder() {
+        if (!hasZenity) {
+            missingDependencyNotice("File Picker", "folder", "Folder picker unavailable", "Install `zenity` to browse folders, or type the path manually.");
+            return;
+        }
         if (pathPickerProc.running) return;
         _pickerTarget = "wallpapers";
         pathPickerProc.command = [
@@ -1378,21 +1395,29 @@ Singleton {
         id: depCheckProc
         command: [
             "sh", "-c",
-            "printf '%s|%s|%s|%s\\n' " +
+            "printf '%s|%s|%s|%s|%s|%s|%s|%s\\n' " +
             "\"$(command -v swayidle >/dev/null 2>&1 && echo 1 || echo 0)\" " +
             "\"$([ -x /usr/lib/goa-daemon ] && (command -v gnome-online-accounts-gtk >/dev/null 2>&1 || command -v gnome-control-center >/dev/null 2>&1) && echo 1 || echo 0)\" " +
             "\"$(command -v grim >/dev/null 2>&1 && echo 1 || echo 0)\" " +
-            "\"$(command -v awww >/dev/null 2>&1 && echo 1 || echo 0)\""
+            "\"$(command -v awww >/dev/null 2>&1 && echo 1 || echo 0)\" " +
+            "\"$(command -v wf-recorder >/dev/null 2>&1 && echo 1 || echo 0)\" " +
+            "\"$(command -v wl-copy >/dev/null 2>&1 && echo 1 || echo 0)\" " +
+            "\"$(command -v zenity >/dev/null 2>&1 && echo 1 || echo 0)\" " +
+            "\"$(command -v pactl >/dev/null 2>&1 && echo 1 || echo 0)\""
         ]
         running: true
         stdout: SplitParser {
             onRead: line => {
                 const parts = line.trim().split("|");
-                if (parts.length >= 4) {
+                if (parts.length >= 8) {
                     root.hasSwayidle = parts[0] === "1";
                     root.hasGoaCalendar = parts[1] === "1";
                     root.hasGrim = parts[2] === "1";
                     root.hasAwww = parts[3] === "1";
+                    root.hasWfRecorder = parts[4] === "1";
+                    root.hasWlCopy = parts[5] === "1";
+                    root.hasZenity = parts[6] === "1";
+                    root.hasPactl = parts[7] === "1";
                 }
             }
         }
@@ -1529,13 +1554,27 @@ Singleton {
 
     function toggleOverlay(name, outputName) {
         if (name === "screenshot") {
+            if (!screenshotOpen && !hasGrim) {
+                missingDependencyNotice("Screenshot", "applets-screenshooter", "Screenshot unavailable", "Install `grim` & `wl-clipboard` to use this tool.");
+                return;
+            }
             screenshotOpen = !screenshotOpen;
             return;
+        }
+        if (name === "colorpicker") {
+            if (activeOverlay !== "colorpicker" && !hasGrim) {
+                missingDependencyNotice("Color Picker", "color-picker", "Color Picker unavailable", "Install `grim` & `wl-clipboard` to use this tool.");
+                return;
+            }
         }
         if (name === "record") {
             if (isRecording) {
                 isRecording = false;
             } else {
+                if (!recordPickerOpen && !hasWfRecorder) {
+                    missingDependencyNotice("Screen Recorder", "media-record", "Screen Recorder unavailable", "Install `wf-recorder` to use screen recording.");
+                    return;
+                }
                 recordPickerOpen = !recordPickerOpen;
             }
             return;

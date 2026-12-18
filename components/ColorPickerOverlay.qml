@@ -138,16 +138,19 @@ PanelWindow {
     }
 
     function copyColor(hexVal, formattedVal, keepOpen) {
-        Quickshell.execDetached(["wl-copy", "-n", formattedVal]);
+        const hasCopy = ShellState.hasWlCopy;
+        if (hasCopy) {
+            Quickshell.execDetached(["wl-copy", "-n", formattedVal]);
+        }
         ShellState.addPickedColor(hexVal);
         Notifications.pushMock(JSON.stringify({
             appName: "Color Picker",
             appIcon: "color-picker",
-            summary: "Copied " + formattedVal,
-            body: hexVal + " added to recent colors"
+            summary: hasCopy ? ("Copied " + formattedVal) : ("Picked " + formattedVal),
+            body: hasCopy ? (hexVal + " added to recent colors") : "Install `wl-clipboard` to copy colors to clipboard"
         }));
         if (keepOpen) {
-            copiedBadge = "Copied " + formattedVal;
+            copiedBadge = hasCopy ? ("Copied " + formattedVal) : "Install wl-clipboard";
             badgeResetTimer.restart();
         } else {
             ShellState.closeOverlay();

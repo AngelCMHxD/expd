@@ -320,8 +320,9 @@ ColumnLayout {
                 Layout.preferredWidth: 36
                 Layout.preferredHeight: 36
                 radius: 18
-                color: pickShotM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
-                scale: pickShotM.pressed ? 0.9 : 1.0
+                opacity: ShellState.hasZenity ? 1.0 : 0.48
+                color: (ShellState.hasZenity && pickShotM.containsMouse) ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                scale: (ShellState.hasZenity && pickShotM.pressed) ? 0.9 : 1.0
                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Text { anchors.centerIn: parent; text: "󰉋"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 15 }
@@ -329,18 +330,51 @@ ColumnLayout {
                     id: pickShotM
                     anchors.fill: parent
                     hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
+                    cursorShape: ShellState.hasZenity ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: ShellState.pickScreenshotsFolder()
                 }
             }
         }
     }
 
-    // Quick capture button
+    // Missing wf-recorder hint banner
+    Rectangle {
+        visible: !ShellState.hasWfRecorder
+        Layout.fillWidth: true
+        Layout.preferredHeight: wfMissingRow.implicitHeight + 14
+        radius: 14
+        color: Theme.alpha(Theme.error, 0.14)
+        border.width: 1
+        border.color: Theme.alpha(Theme.error, 0.35)
+
+        RowLayout {
+            id: wfMissingRow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            spacing: 8
+
+            Text { text: "󰀨"; color: Theme.error; font.family: Theme.fontMono; font.pixelSize: 14 }
+            Text {
+                Layout.fillWidth: true
+                text: "Install `wf-recorder` to enable screen recording"
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+                font.weight: Font.Medium
+                wrapMode: Text.WordWrap
+            }
+        }
+    }
+
     // Videos folder
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 5
+        opacity: ShellState.hasWfRecorder ? 1.0 : 0.48
+        enabled: ShellState.hasWfRecorder
 
         Text {
             text: "Videos folder"
@@ -383,6 +417,8 @@ ColumnLayout {
         Layout.preferredHeight: 46
         radius: 16
         color: Theme.surfaceContainerHigh
+        opacity: ShellState.hasWfRecorder ? 1.0 : 0.48
+        enabled: ShellState.hasWfRecorder
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 12
@@ -432,6 +468,8 @@ ColumnLayout {
         Layout.preferredHeight: 88
         radius: 16
         color: Theme.surfaceContainerHigh
+        opacity: ShellState.hasWfRecorder ? 1.0 : 0.48
+        enabled: ShellState.hasWfRecorder
         ColumnLayout {
             anchors.fill: parent
             anchors.leftMargin: 12
@@ -502,6 +540,8 @@ ColumnLayout {
         Layout.preferredHeight: 46
         radius: 16
         color: Theme.surfaceContainerHigh
+        opacity: ShellState.hasWfRecorder ? 1.0 : 0.48
+        enabled: ShellState.hasWfRecorder
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 12
@@ -545,13 +585,14 @@ ColumnLayout {
         }
     }
 
-    // Record system audio toggle (disabled for GIF)
+    // Record system audio toggle (disabled for GIF or when wf-recorder / pactl is missing)
     Rectangle {
+        readonly property bool audioAvailable: ShellState.hasWfRecorder && ShellState.hasPactl && ShellState.videoFormat !== "gif"
         Layout.fillWidth: true
         Layout.preferredHeight: 46
         radius: 16
         color: Theme.surfaceContainerHigh
-        opacity: ShellState.videoFormat === "gif" ? 0.5 : 1.0
+        opacity: audioAvailable ? 1.0 : 0.48
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 12
@@ -560,7 +601,9 @@ ColumnLayout {
             Text { text: "󰕾"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 15 }
             Text {
                 Layout.fillWidth: true
-                text: "Record system audio"
+                text: (ShellState.hasWfRecorder && !ShellState.hasPactl)
+                    ? "System audio (install libpulse)"
+                    : "Record system audio"
                 color: Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 12
@@ -570,32 +613,33 @@ ColumnLayout {
                 Layout.preferredWidth: 44
                 Layout.preferredHeight: 24
                 radius: 12
-                color: (ShellState.videoAudio && ShellState.videoFormat !== "gif") ? Theme.primary : Theme.surfaceContainerHighest
+                color: (ShellState.videoAudio && parent.parent.audioAvailable) ? Theme.primary : Theme.surfaceContainerHighest
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
-                    x: (ShellState.videoAudio && ShellState.videoFormat !== "gif") ? (parent.width - width - 3) : 3
+                    x: (ShellState.videoAudio && parent.parent.parent.audioAvailable) ? (parent.width - width - 3) : 3
                     width: 18; height: 18; radius: 9
-                    color: (ShellState.videoAudio && ShellState.videoFormat !== "gif") ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                    color: (ShellState.videoAudio && parent.parent.parent.audioAvailable) ? Theme.fgPrimary : Theme.fgSurfaceVariant
                     Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
                 }
             }
         }
         MouseArea {
             anchors.fill: parent
-            enabled: ShellState.videoFormat !== "gif"
-            cursorShape: Qt.PointingHandCursor
+            enabled: parent.audioAvailable
+            cursorShape: parent.audioAvailable ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: ShellState.videoAudio = !ShellState.videoAudio
         }
     }
 
-    // Record microphone audio toggle (disabled for GIF)
+    // Record microphone audio toggle (disabled for GIF or when wf-recorder / pactl is missing)
     Rectangle {
+        readonly property bool micAvailable: ShellState.hasWfRecorder && ShellState.hasPactl && ShellState.videoFormat !== "gif"
         Layout.fillWidth: true
         Layout.preferredHeight: 46
         radius: 16
         color: Theme.surfaceContainerHigh
-        opacity: ShellState.videoFormat === "gif" ? 0.5 : 1.0
+        opacity: micAvailable ? 1.0 : 0.48
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 12
@@ -604,7 +648,9 @@ ColumnLayout {
             Text { text: "󰍬"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 15 }
             Text {
                 Layout.fillWidth: true
-                text: "Record microphone audio"
+                text: (ShellState.hasWfRecorder && !ShellState.hasPactl)
+                    ? "Microphone audio (install libpulse)"
+                    : "Record microphone audio"
                 color: Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 12
@@ -614,21 +660,21 @@ ColumnLayout {
                 Layout.preferredWidth: 44
                 Layout.preferredHeight: 24
                 radius: 12
-                color: (ShellState.videoMicAudio && ShellState.videoFormat !== "gif") ? Theme.primary : Theme.surfaceContainerHighest
+                color: (ShellState.videoMicAudio && parent.parent.micAvailable) ? Theme.primary : Theme.surfaceContainerHighest
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
-                    x: (ShellState.videoMicAudio && ShellState.videoFormat !== "gif") ? (parent.width - width - 3) : 3
+                    x: (ShellState.videoMicAudio && parent.parent.parent.micAvailable) ? (parent.width - width - 3) : 3
                     width: 18; height: 18; radius: 9
-                    color: (ShellState.videoMicAudio && ShellState.videoFormat !== "gif") ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                    color: (ShellState.videoMicAudio && parent.parent.parent.micAvailable) ? Theme.fgPrimary : Theme.fgSurfaceVariant
                     Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
                 }
             }
         }
         MouseArea {
             anchors.fill: parent
-            enabled: ShellState.videoFormat !== "gif"
-            cursorShape: Qt.PointingHandCursor
+            enabled: parent.micAvailable
+            cursorShape: parent.micAvailable ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: ShellState.videoMicAudio = !ShellState.videoMicAudio
         }
     }
@@ -638,11 +684,11 @@ ColumnLayout {
         spacing: 8
 
         Rectangle {
-            visible: ShellState.hasGrim
             Layout.fillWidth: true
             Layout.preferredHeight: 40
             radius: 20
-            color: takeShotM.containsMouse ? Theme.primary : Theme.primaryContainer
+            opacity: ShellState.hasGrim ? 1.0 : 0.48
+            color: (ShellState.hasGrim && takeShotM.containsMouse) ? Theme.primary : Theme.primaryContainer
             Behavior on color { ColorAnimation { duration: Motion.fast } }
 
             RowLayout {
@@ -650,13 +696,13 @@ ColumnLayout {
                 spacing: 6
                 Text {
                     text: "󰹑"
-                    color: takeShotM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                    color: (ShellState.hasGrim && takeShotM.containsMouse) ? Theme.fgPrimary : Theme.fgPrimaryContainer
                     font.family: Theme.fontMono
                     font.pixelSize: 15
                 }
                 Text {
-                    text: "Screenshot"
-                    color: takeShotM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                    text: ShellState.hasGrim ? "Screenshot" : "Install grim"
+                    color: (ShellState.hasGrim && takeShotM.containsMouse) ? Theme.fgPrimary : Theme.fgPrimaryContainer
                     font.family: Theme.fontSans
                     font.pixelSize: 12
                     font.weight: Font.DemiBold
@@ -667,18 +713,20 @@ ColumnLayout {
                 id: takeShotM
                 anchors.fill: parent
                 hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
+                cursorShape: ShellState.hasGrim ? Qt.PointingHandCursor : Qt.ArrowCursor
                 onClicked: ShellState.toggleOverlay("screenshot")
             }
         }
 
         Rectangle {
+            readonly property bool canRecord: ShellState.isRecording || ShellState.hasWfRecorder
             Layout.fillWidth: true
             Layout.preferredHeight: 40
             radius: 20
+            opacity: canRecord ? 1.0 : 0.48
             color: ShellState.isRecording
                 ? "#EF4444"
-                : (recordBtnM.containsMouse ? Theme.primary : Theme.surfaceContainerHighest)
+                : ((canRecord && recordBtnM.containsMouse) ? Theme.primary : Theme.surfaceContainerHighest)
             Behavior on color { ColorAnimation { duration: Motion.fast } }
 
             RowLayout {
@@ -688,17 +736,17 @@ ColumnLayout {
                     text: ShellState.isRecording ? "󰓛" : "󰑊"
                     color: ShellState.isRecording
                         ? "#FFFFFF"
-                        : (recordBtnM.containsMouse ? Theme.fgPrimary : Theme.fgSurface)
+                        : ((parent.parent.canRecord && recordBtnM.containsMouse) ? Theme.fgPrimary : Theme.fgSurface)
                     font.family: Theme.fontMono
                     font.pixelSize: 15
                 }
                 Text {
-                    text: ShellState.isRecording ? "Stop" : "Record"
+                    text: ShellState.isRecording ? "Stop" : (ShellState.hasWfRecorder ? "Record" : "Install wf-recorder")
                     color: ShellState.isRecording
                         ? "#FFFFFF"
-                        : (recordBtnM.containsMouse ? Theme.fgPrimary : Theme.fgSurface)
+                        : ((parent.parent.canRecord && recordBtnM.containsMouse) ? Theme.fgPrimary : Theme.fgSurface)
                     font.family: Theme.fontSans
-                    font.pixelSize: 12
+                    font.pixelSize: 11
                     font.weight: Font.DemiBold
                 }
             }
@@ -707,7 +755,7 @@ ColumnLayout {
                 id: recordBtnM
                 anchors.fill: parent
                 hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
+                cursorShape: parent.canRecord ? Qt.PointingHandCursor : Qt.ArrowCursor
                 onClicked: ShellState.toggleOverlay("record")
             }
         }

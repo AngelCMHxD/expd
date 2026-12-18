@@ -317,13 +317,35 @@ PanelWindow {
 
     Process {
         id: recordProc
+        property string stderrBuf: ""
+        stderr: SplitParser {
+            onRead: line => {
+                if (line && line.trim().length > 0) recordProc.stderrBuf = line.trim();
+            }
+        }
         onExited: (exitCode, exitStatus) => {
             ShellState.isRecording = false;
-            if (shotWin.recordingFilePath.length > 0) {
+            const outFile = shotWin.recordingFilePath;
+            const errLine = recordProc.stderrBuf;
+            recordProc.stderrBuf = "";
+            shotWin.recordingFilePath = "";
+            if (outFile.length > 0) {
                 Quickshell.execDetached([
                     "sh", "-c",
-                    "printf 'file://%s\\n' \"$1\" | wl-copy -t text/uri-list && notify-send 'Recording saved' \"$1\"",
-                    "--", shotWin.recordingFilePath
+                    "if [ -s \"$1\" ]; then " +
+                    "  COPIED=0; " +
+                    "  if command -v wl-copy >/dev/null 2>&1; then " +
+                    "    printf 'file://%s\\n' \"$1\" | wl-copy -t text/uri-list && COPIED=1; " +
+                    "  fi; " +
+                    "  BODY=\"$1\"; [ \"$COPIED\" = \"1\" ] && BODY=\"$1 · copied to clipboard\"; " +
+                    "  PAYLOAD=$(python3 -c 'import json,sys; print(json.dumps({\"appName\":\"Screen Recorder\",\"appIcon\":\"media-record\",\"summary\":\"Recording saved\",\"body\":sys.argv[1]}))' \"$BODY\"); " +
+                    "  qs ipc call shell pushMockNotification \"$PAYLOAD\" >/dev/null 2>&1 || notify-send 'Recording saved' \"$BODY\" 2>/dev/null || true; " +
+                    "elif [ \"$2\" != \"0\" ] && [ \"$2\" != \"2\" ] && [ \"$2\" != \"130\" ]; then " +
+                    "  MSG=\"${3:-wf-recorder failed to start}\"; " +
+                    "  PAYLOAD=$(python3 -c 'import json,sys; print(json.dumps({\"appName\":\"Screen Recorder\",\"appIcon\":\"media-record\",\"summary\":\"Recording failed\",\"body\":sys.argv[1]}))' \"$MSG\"); " +
+                    "  qs ipc call shell pushMockNotification \"$PAYLOAD\" >/dev/null 2>&1 || notify-send 'Recording failed' \"$MSG\" 2>/dev/null || true; " +
+                    "fi",
+                    "--", outFile, String(exitCode), errLine
                 ]);
             }
         }
@@ -346,6 +368,11 @@ PanelWindow {
     }
 
     function startRecording() {
+        if (!ShellState.hasWfRecorder) {
+            ShellState.recordPickerOpen = false;
+            ShellState.missingDependencyNotice("Screen Recorder", "media-record", "Screen Recorder unavailable", "Install `wf-recorder` to use screen recording.");
+            return;
+        }
         if (!hasSelection || selW < 4 || selH < 4) return;
         const sx = screen ? screen.x : 0;
         const sy = screen ? screen.y : 0;
@@ -359,6 +386,7 @@ PanelWindow {
         const ext = isGif ? ".gif" : ".mp4";
         const outPath = dir + "/recording-" + ts + ext;
 
+        recordProc.stderrBuf = "";
         shotWin.recordingFilePath = outPath;
         ShellState.recordingOutput = screen ? screen.name : "";
         ShellState.recordingX = selX;
@@ -368,8 +396,8 @@ PanelWindow {
         ShellState.isRecording = true;
         ShellState.recordPickerOpen = false;
 
-        const sysAudio = !isGif && ShellState.videoAudio;
-        const micAudio = !isGif && ShellState.videoMicAudio;
+        const sysAudio = !isGif && ShellState.hasPactl && ShellState.videoAudio;
+        const micAudio = !isGif && ShellState.hasPactl && ShellState.videoMicAudio;
         const codecArgs = isGif
             ? "-c gif -r \"$4\""
             : "-c libx264 -p crf=\"$3\" -r \"$4\"";

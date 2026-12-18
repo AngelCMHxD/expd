@@ -9,12 +9,45 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: 8
 
+    // Missing Night Light backend hint banner
+    Rectangle {
+        visible: !ShellState.nightLightBackend
+        Layout.fillWidth: true
+        Layout.preferredHeight: nlMissingRow.implicitHeight + 14
+        radius: 14
+        color: Theme.alpha(Theme.error, 0.14)
+        border.width: 1
+        border.color: Theme.alpha(Theme.error, 0.35)
+
+        RowLayout {
+            id: nlMissingRow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            spacing: 8
+
+            Text { text: "󰀨"; color: Theme.error; font.family: Theme.fontMono; font.pixelSize: 14 }
+            Text {
+                Layout.fillWidth: true
+                text: "Install `wl-gammarelay-rs` or `gammastep` to enable Night Light"
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+                font.weight: Font.Medium
+                wrapMode: Text.WordWrap
+            }
+        }
+    }
+
     // Master toggle + live Kelvin readout
     Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 46
         radius: 16
         color: Theme.surfaceContainerHigh
+        opacity: ShellState.nightLightBackend ? 1.0 : 0.48
 
         RowLayout {
             anchors.fill: parent
@@ -24,16 +57,16 @@ ColumnLayout {
 
             Text {
                 text: "󰖔"
-                color: ShellState.nightLightEnabled ? "#F59E0B" : Theme.fgSurfaceVariant
+                color: (ShellState.nightLightEnabled && ShellState.nightLightBackend) ? "#F59E0B" : Theme.fgSurfaceVariant
                 font.family: Theme.fontMono
                 font.pixelSize: 16
             }
             Text {
                 Layout.fillWidth: true
-                text: ShellState.nightLightEnabled
-                    ? (ShellState.nightLightBackend ? ("Active · " + ShellState.nightLightCurrentKelvin + "K") : "Install gammastep")
-                    : "Off"
-                color: (ShellState.nightLightEnabled && !ShellState.nightLightBackend) ? "#EF4444" : Theme.fgSurface
+                text: !ShellState.nightLightBackend
+                    ? "No Night Light backend"
+                    : (ShellState.nightLightEnabled ? ("Active · " + ShellState.nightLightCurrentKelvin + "K") : "Off")
+                color: !ShellState.nightLightBackend ? Theme.fgSurfaceVariant : Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 12
                 font.weight: Font.Medium
@@ -42,18 +75,19 @@ ColumnLayout {
                 Layout.preferredWidth: 44
                 Layout.preferredHeight: 24
                 radius: 12
-                color: ShellState.nightLightEnabled ? Theme.primary : Theme.surfaceContainerHighest
+                color: (ShellState.nightLightEnabled && ShellState.nightLightBackend) ? Theme.primary : Theme.surfaceContainerHighest
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
-                    x: ShellState.nightLightEnabled ? (parent.width - width - 3) : 3
+                    x: (ShellState.nightLightEnabled && ShellState.nightLightBackend) ? (parent.width - width - 3) : 3
                     width: 18; height: 18; radius: 9
-                    color: ShellState.nightLightEnabled ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                    color: (ShellState.nightLightEnabled && ShellState.nightLightBackend) ? Theme.fgPrimary : Theme.fgSurfaceVariant
                     Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
                 }
                 MouseArea {
                     anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
+                    enabled: ShellState.nightLightBackend.length > 0
+                    cursorShape: ShellState.nightLightBackend ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: ShellState.nightLightEnabled = !ShellState.nightLightEnabled
                 }
             }

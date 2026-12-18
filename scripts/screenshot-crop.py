@@ -167,15 +167,32 @@ def main():
     cropped.save(out_path, "PNG")
 
     # Copy PNG to Wayland clipboard if wl-copy is available
+    copied = False
     try:
         with open(out_path, "rb") as f:
-            subprocess.run(["wl-copy", "-t", "image/png"], stdin=f, check=False)
+            res = subprocess.run(["wl-copy", "-t", "image/png"], stdin=f, check=False)
+            copied = res.returncode == 0
     except FileNotFoundError:
-        pass
+        copied = False
 
     # Fire a rich Quickshell notification with the screenshot BigPicture preview
-    summary = "Screenshot saved & copied" if mode == "both" else ("Screenshot saved" if mode == "save" else "Screenshot copied")
-    body = f"{right - left} × {bottom - top} · {os.path.basename(out_path)}" if (mode == "save" or mode == "both") else f"{right - left} × {bottom - top} copied to clipboard"
+    if mode == "both":
+        summary = "Screenshot saved & copied" if copied else "Screenshot saved"
+        body = (
+            f"{right - left} × {bottom - top} · {os.path.basename(out_path)}"
+            if copied
+            else f"{os.path.basename(out_path)} · install wl-clipboard to copy"
+        )
+    elif mode == "save":
+        summary = "Screenshot saved"
+        body = f"{right - left} × {bottom - top} · {os.path.basename(out_path)}"
+    else:
+        summary = "Screenshot copied" if copied else "Clipboard unavailable"
+        body = (
+            f"{right - left} × {bottom - top} copied to clipboard"
+            if copied
+            else "Install `wl-clipboard` to copy screenshots to clipboard"
+        )
     payload = json.dumps({
         "appName": "Screenshot",
         "appIcon": "applets-screenshooter",

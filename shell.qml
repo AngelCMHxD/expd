@@ -50,6 +50,14 @@ ShellRoot {
         function onRestartRequested() {
             root.restartShell();
         }
+        function onMissingDependencyNotice(appName, appIcon, summary, body) {
+            Notifications.pushMock(JSON.stringify({
+                appName: appName,
+                appIcon: appIcon,
+                summary: summary,
+                body: body
+            }));
+        }
     }
 
     FileView {
@@ -211,7 +219,7 @@ ShellRoot {
                 "  toggle <target>              Toggle an overlay or setting:",
                 "                                 launcher, clipboard, emoji, wallpapers, quicksettings,",
                 "                                 notifications, calendar, keyboard, media,",
-                "                                 session, screenshot, colorpicker, sysmon, umbriel, theme, widgets, awww",
+                "                                 session, screenshot, record, colorpicker, sysmon, umbriel, theme, widgets, awww",
                 "  nextWallpaper                Switch to the next random wallpaper",
                 "  cycleDock                    Cycle dock mode (always -> popup -> off)",
                 "  setDock <always|popup|off>   Set dock mode explicitly",
@@ -280,6 +288,15 @@ ShellRoot {
                 return String(ShellState.desktopIconsVisible);
             }
             if (key === "awww") {
+                if (!Wallpaper.useAwww && !ShellState.hasAwww) {
+                    ShellState.missingDependencyNotice(
+                        "Wallpapers",
+                        "preferences-desktop-wallpaper",
+                        "Animated wallpapers unavailable",
+                        "Install `awww` to enable animated wallpapers."
+                    );
+                    return "missing_awww";
+                }
                 Wallpaper.toggleAwww();
                 return String(Wallpaper.useAwww);
             }
@@ -291,6 +308,15 @@ ShellRoot {
                 return ShellState.activeOverlay;
             }
             if (key === "record") {
+                if (!ShellState.isRecording && !ShellState.hasWfRecorder) {
+                    ShellState.missingDependencyNotice(
+                        "Screen Recorder",
+                        "media-record",
+                        "Screen Recorder unavailable",
+                        "Install `wf-recorder` to use screen recording."
+                    );
+                    return "missing_wf_recorder";
+                }
                 ShellState.toggleOverlay("record");
                 return ShellState.isRecording ? "recording" : (ShellState.recordPickerOpen ? "picker" : "off");
             }

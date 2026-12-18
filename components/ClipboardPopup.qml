@@ -149,7 +149,11 @@ PanelWindow {
     }
 
     function pickEntry(entry) {
-        if (!entry) return;
+        if (!entry || !hasCliphist) return;
+        if (!ShellState.hasWlCopy) {
+            ShellState.missingDependencyNotice("Clipboard", "edit-paste", "Clipboard copy unavailable", "Install `wl-clipboard` to copy items from clipboard history.");
+            return;
+        }
         if (entry.isImage && entry.mime) {
             Quickshell.execDetached(["sh", "-c", "cliphist decode \"$1\" | wl-copy --type \"$2\"", "_", entry.id, entry.mime]);
         } else {
@@ -159,6 +163,7 @@ PanelWindow {
     }
 
     function wipeHistory() {
+        if (!hasCliphist) return;
         Quickshell.execDetached(["cliphist", "wipe"]);
         rawEntries = [];
     }
@@ -329,11 +334,12 @@ PanelWindow {
                 }
             }
 
-            // Missing cliphist hint
+            // Missing cliphist / wl-clipboard hint
             Rectangle {
-                visible: !clipWin.hasCliphist
+                visible: !clipWin.hasCliphist || !ShellState.hasWlCopy
                 Layout.fillWidth: true
-                Layout.fillHeight: true
+                Layout.fillHeight: !clipWin.hasCliphist
+                Layout.preferredHeight: clipWin.hasCliphist ? 68 : 0
                 radius: Theme.radiusLarge
                 color: Theme.surfaceContainerHigh
 
@@ -345,7 +351,7 @@ PanelWindow {
                     Text {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
-                        text: "cliphist not installed yet"
+                        text: !clipWin.hasCliphist ? "cliphist not installed yet" : "wl-clipboard not installed"
                         color: Theme.fgSurface
                         font.family: Theme.fontSans
                         font.pixelSize: 13
@@ -356,7 +362,9 @@ PanelWindow {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
-                        text: "Install cliphist & wl-clipboard and start wl-paste --watch cliphist store to enable history."
+                        text: !clipWin.hasCliphist
+                            ? "Install cliphist & wl-clipboard and start wl-paste --watch cliphist store to enable history."
+                            : "Install wl-clipboard (wl-copy / wl-paste) to copy items and record clipboard history."
                         color: Theme.fgSurfaceVariant
                         font.family: Theme.fontSans
                         font.pixelSize: 11

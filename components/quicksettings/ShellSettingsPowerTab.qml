@@ -8,12 +8,13 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: 12
 
-    // Auto-lock toggle (Power tab)
+    // Auto-lock toggle (Power tab) — disabled when swayidle is missing
     Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 46
         radius: 18
         color: Theme.surfaceContainerHigh
+        opacity: ShellState.hasSwayidle ? 1.0 : 0.48
 
         RowLayout {
             anchors.fill: parent
@@ -23,7 +24,7 @@ ColumnLayout {
 
             Text {
                 Layout.fillWidth: true
-                text: "Auto-lock"
+                text: ShellState.hasSwayidle ? "Auto-lock" : "Auto-lock (install swayidle)"
                 color: Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 12
@@ -32,13 +33,13 @@ ColumnLayout {
 
             Rectangle {
                 width: 44; height: 26; radius: 13
-                color: ShellState.idleEnabled ? Theme.primary : Theme.surfaceContainerHighest
+                color: (ShellState.hasSwayidle && ShellState.idleEnabled) ? Theme.primary : Theme.surfaceContainerHighest
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Rectangle {
                     width: 20; height: 20; radius: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    x: ShellState.idleEnabled ? parent.width - width - 3 : 3
-                    color: ShellState.idleEnabled ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                    x: (ShellState.hasSwayidle && ShellState.idleEnabled) ? parent.width - width - 3 : 3
+                    color: (ShellState.hasSwayidle && ShellState.idleEnabled) ? Theme.fgPrimary : Theme.fgSurfaceVariant
                     Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
                 }
             }
@@ -46,7 +47,8 @@ ColumnLayout {
 
         MouseArea {
             anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
+            enabled: ShellState.hasSwayidle
+            cursorShape: ShellState.hasSwayidle ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: {
                 ShellState.idleEnabled = !ShellState.idleEnabled;
                 ShellState.caffeineRemainingSec = 0;

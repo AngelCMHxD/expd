@@ -242,7 +242,7 @@ Singleton {
         currentWallpaper = path;
         awwwChecked = true;
 
-        if (useAwww) {
+        if (useAwww && ShellState.hasAwww) {
             runAwww(path, !awwwReady);
         } else {
             awwwReady = false;
@@ -257,6 +257,15 @@ Singleton {
     }
 
     function toggleAwww() {
+        if (!useAwww && !ShellState.hasAwww) {
+            ShellState.missingDependencyNotice(
+                "Wallpapers",
+                "preferences-desktop-wallpaper",
+                "Animated wallpapers unavailable",
+                "Install `awww` to enable animated wallpapers."
+            );
+            return;
+        }
         useAwww = !useAwww;
         awwwChecked = true;
         awwwCommitTimer.stop();
