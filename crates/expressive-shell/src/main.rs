@@ -136,7 +136,15 @@ fn main() -> anyhow::Result<()> {
         let bar_slot: Rc<RefCell<Option<Rc<topbar::TopBarWindow>>>> = Rc::new(RefCell::new(None));
 
         // 1. CalendarShade
-        let calendar_view = calendar_shade::CalendarShadeView::new(Rc::clone(&cal_handle));
+        let calendar_view = {
+            let cfg = cfg_rc.borrow();
+            calendar_shade::CalendarShadeView::new(
+                Rc::clone(&cal_handle),
+                &initial_palette,
+                cfg.motion.clone(),
+                &cfg.appearance.font_sans,
+            )
+        };
 
         // 2. MediaShade
         let shade_slot_qs = Rc::clone(&shade_slot);

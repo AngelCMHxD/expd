@@ -1,4 +1,4 @@
-use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate};
+use chrono::{DateTime, Duration as ChronoDuration, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,6 +24,8 @@ pub struct CalendarEvent {
     pub calendar: String,
     #[serde(default)]
     pub color: String,
+    #[serde(default)]
+    pub location: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -34,6 +36,8 @@ pub struct CalendarState {
     pub account_email: String,
     #[serde(default)]
     pub events: Vec<CalendarEvent>,
+    #[serde(skip)]
+    pub syncing: bool,
 }
 
 impl CalendarState {
@@ -60,14 +64,23 @@ fn cache_path() -> PathBuf {
     dirs::cache_dir()
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("expressive-shell")
+        .join("calendar-events-v2.json")
+}
+
+fn legacy_cache_path() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("expressive-shell")
         .join("calendar-events.json")
 }
 
 fn load_cached() -> CalendarState {
-    let Ok(raw) = std::fs::read_to_string(cache_path()) else {
+    let raw = std::fs::read_to_string(cache_path())
+        .or_else(|_| std::fs::read_to_string(legacy_cache_path()));
+    let Ok(raw) = raw else {
         return CalendarState::default();
     };
-    // Compatible with both v1 `fetch-calendar.py` cache JSON and v2 `CalendarState`
+    // v2 `CalendarState` JSON
     if let Ok(st) = serde_json::from_str::<CalendarState>(&raw)
         && (!st.events.is_empty() || st.connected)
     {
@@ -79,15 +92,71 @@ fn load_cached() -> CalendarState {
     let connected = val
         .get("connected")
         .and_then(|v| v.as_bool())
+        .or_else(|| val.get("status").and_then(|v| v.as_str()).map(|s| s == "ok"))
         .unwrap_or(false);
     let email = val
         .get("account")
         .or_else(|| val.get("account_email"))
         .and_then(|v| v.as_str())
+        .or_else(|| {
+            val.get("accounts")
+                .and_then(|a| a.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|v| v.as_str())
+        })
         .unwrap_or("")
         .to_string();
     let mut events = Vec::new();
-    if let Some(arr) = val.get("events").and_then(|v| v.as_array()) {
+    // Support v1 `fetch-calendar.py` `eventsByDate` map format
+    if let Some(by_date) = val.get("eventsByDate").and_then(|v| v.as_object()) {
+        for (date_key, list) in by_date {
+            if let Some(arr) = list.as_array() {
+                for ev in arr {
+                    let summary = ev
+                        .get("title")
+                        .or_else(|| ev.get("summary"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Event")
+                        .to_string();
+                    let time = ev
+                        .get("time")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let all_day = ev
+                        .get("allDay")
+                        .or_else(|| ev.get("all_day"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(time.is_empty() || time.eq_ignore_ascii_case("all day"));
+                    let color = ev
+                        .get("color")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let calendar = ev
+                        .get("calendar")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let location = ev
+                        .get("location")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    events.push(CalendarEvent {
+                        id: String::new(),
+                        summary,
+                        date: date_key.clone(),
+                        time: if all_day { "All day".into() } else { time },
+                        all_day,
+                        calendar,
+                        color,
+                        location,
+                    });
+                }
+            }
+        }
+    } else if let Some(arr) = val.get("events").and_then(|v| v.as_array()) {
         for ev in arr {
             let date = ev
                 .get("date")
@@ -115,10 +184,15 @@ fn load_cached() -> CalendarState {
             let color = ev
                 .get("color")
                 .and_then(|v| v.as_str())
-                .unwrap_or("#80d5c4")
+                .unwrap_or("")
                 .to_string();
             let calendar = ev
                 .get("calendar")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let location = ev
+                .get("location")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
@@ -135,15 +209,28 @@ fn load_cached() -> CalendarState {
                     all_day,
                     calendar,
                     color,
+                    location,
                 });
             }
         }
     }
+    sort_events(&mut events);
     CalendarState {
         connected,
         account_email: email,
         events,
+        syncing: false,
     }
+}
+
+fn sort_events(events: &mut [CalendarEvent]) {
+    events.sort_by(|a, b| {
+        a.date
+            .cmp(&b.date)
+            .then_with(|| (!a.all_day).cmp(&!b.all_day))
+            .then_with(|| a.time.cmp(&b.time))
+            .then_with(|| a.summary.to_lowercase().cmp(&b.summary.to_lowercase()))
+    });
 }
 
 /// Native GOA (`org.gnome.OnlineAccounts`) + Google Calendar HTTPS fetcher.
@@ -160,8 +247,20 @@ pub fn spawn_calendar(rt: &tokio::runtime::Handle) -> CalendarHandle {
                 _ = tick.tick() => {}
                 Some(()) = refresh_rx.recv() => {}
             }
-            if let Ok(Some(next)) = fetch_goa_calendar().await {
-                let _ = state_tx.send(next);
+            {
+                let mut cur = state_tx.borrow().clone();
+                cur.syncing = true;
+                let _ = state_tx.send(cur);
+            }
+            match fetch_goa_calendar().await {
+                Ok(Some(next)) => {
+                    let _ = state_tx.send(next);
+                }
+                _ => {
+                    let mut cur = state_tx.borrow().clone();
+                    cur.syncing = false;
+                    let _ = state_tx.send(cur);
+                }
             }
         }
     });
@@ -247,10 +346,8 @@ async fn fetch_goa_calendar() -> anyhow::Result<Option<CalendarState>> {
         .await?;
 
     let today = Local::now().date_naive();
-    let start = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
-        .unwrap_or(today)
-        - ChronoDuration::days(7);
-    let end = today + ChronoDuration::days(62);
+    let start = today - ChronoDuration::days(45);
+    let end = today + ChronoDuration::days(90);
     let time_min = format!("{start}T00:00:00Z");
     let time_max = format!("{end}T23:59:59Z");
 
@@ -268,14 +365,15 @@ async fn fetch_goa_calendar() -> anyhow::Result<Option<CalendarState>> {
                 continue;
             };
             let cal_name = cal
-                .get("summary")
+                .get("summaryOverride")
+                .or_else(|| cal.get("summary"))
                 .and_then(|v| v.as_str())
-                .unwrap_or("")
+                .unwrap_or("Calendar")
                 .to_string();
             let cal_color = cal
                 .get("backgroundColor")
                 .and_then(|v| v.as_str())
-                .unwrap_or("#80d5c4")
+                .unwrap_or("#4285F4")
                 .to_string();
 
             let encoded_id = cal_id.replace('#', "%23").replace('@', "%40");
@@ -288,7 +386,7 @@ async fn fetch_goa_calendar() -> anyhow::Result<Option<CalendarState>> {
                 .query(&[
                     ("singleEvents", "true"),
                     ("orderBy", "startTime"),
-                    ("maxResults", "120"),
+                    ("maxResults", "250"),
                     ("timeMin", time_min.as_str()),
                     ("timeMax", time_max.as_str()),
                 ])
@@ -302,21 +400,41 @@ async fn fetch_goa_calendar() -> anyhow::Result<Option<CalendarState>> {
             };
             if let Some(ev_items) = body.get("items").and_then(|v| v.as_array()) {
                 for ev in ev_items {
+                    if ev.get("status").and_then(|v| v.as_str()) == Some("cancelled") {
+                        continue;
+                    }
                     let start_obj = ev.get("start");
                     let (date, time, all_day) =
                         if let Some(d) = start_obj.and_then(|s| s.get("date")).and_then(|v| v.as_str())
                         {
-                            (d.to_string(), String::new(), true)
+                            (d.get(0..10).unwrap_or(d).to_string(), "All day".to_string(), true)
                         } else if let Some(dt) = start_obj
                             .and_then(|s| s.get("dateTime"))
                             .and_then(|v| v.as_str())
                         {
-                            let date_part = dt.get(0..10).unwrap_or("").to_string();
-                            let time_part = dt.get(11..16).unwrap_or("").to_string();
-                            (date_part, time_part, false)
+                            if let Ok(parsed) = DateTime::parse_from_rfc3339(dt) {
+                                let local = parsed.with_timezone(&Local);
+                                (
+                                    local.format("%Y-%m-%d").to_string(),
+                                    local.format("%H:%M").to_string(),
+                                    false,
+                                )
+                            } else {
+                                (
+                                    dt.get(0..10).unwrap_or("").to_string(),
+                                    dt.get(11..16).unwrap_or("").to_string(),
+                                    false,
+                                )
+                            }
                         } else {
                             continue;
                         };
+                    let location = ev
+                        .get("location")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
                     all_events.push(CalendarEvent {
                         id: ev
                             .get("id")
@@ -327,24 +445,27 @@ async fn fetch_goa_calendar() -> anyhow::Result<Option<CalendarState>> {
                             .get("summary")
                             .and_then(|v| v.as_str())
                             .unwrap_or("(No title)")
+                            .trim()
                             .to_string(),
                         date,
                         time,
                         all_day,
                         calendar: cal_name.clone(),
                         color: cal_color.clone(),
+                        location,
                     });
                 }
             }
         }
     }
 
-    all_events.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.time.cmp(&b.time)));
+    sort_events(&mut all_events);
 
     let state = CalendarState {
         connected: true,
         account_email: email,
         events: all_events,
+        syncing: false,
     };
 
     if let Some(parent) = cache_path().parent() {

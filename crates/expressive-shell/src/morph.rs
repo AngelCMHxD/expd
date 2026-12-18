@@ -170,10 +170,29 @@ impl MorphShadeWindow {
                     t.close();
                     return gtk4::glib::Propagation::Stop;
                 }
+                if t.active.get() == ActiveShade::Calendar {
+                    if key == gtk4::gdk::Key::Left {
+                        t.calendar_view.step_month(-1);
+                        return gtk4::glib::Propagation::Stop;
+                    } else if key == gtk4::gdk::Key::Right {
+                        t.calendar_view.step_month(1);
+                        return gtk4::glib::Propagation::Stop;
+                    }
+                }
                 gtk4::glib::Propagation::Proceed
             });
         }
         this.window.add_controller(keys);
+
+        // Smoothly spring the card height whenever Calendar switches rows (5 vs 6) or event count
+        {
+            let t = Rc::clone(&this);
+            this.calendar_view.set_on_height_change(move |_| {
+                if t.active.get() == ActiveShade::Calendar && t.window.is_visible() {
+                    t.spring_to_current_target();
+                }
+            });
+        }
 
         this
     }
@@ -212,7 +231,8 @@ impl MorphShadeWindow {
 
         match shade {
             ActiveShade::Calendar => {
-                let (w, h) = (356.0, 424.0);
+                let w = 324.0;
+                let h = self.calendar_view.preferred_height().clamp(260.0, avail_h - 24.0);
                 RectF {
                     x: 12.0,
                     y: y_for(h),
@@ -294,6 +314,8 @@ impl MorphShadeWindow {
         if target == ActiveShade::QuickSettings {
             self.qs_view.reset_to_main();
             self.qs_view.refresh_stats();
+        } else if target == ActiveShade::Calendar {
+            self.calendar_view.reset_on_open();
         }
 
         self.cancel_anims();
@@ -428,7 +450,50 @@ impl MorphShadeWindow {
         self.anims.borrow_mut().push(close_anim.upcast());
     }
 
+    /// Smoothly spring the card's geometry to the current active shade's updated target rect
+    /// (e.g., when Calendar changes between 5/6 week rows or 0..5 agenda events).
+    fn spring_to_current_target(&self) {
+        let target = self.active.get();
+        if target == ActiveShade::None || !self.window.is_visible() {
+            return;
+        }
+        self.cancel_anims();
+        let src = self.cur_rect.get();
+        let dst = self.target_rect(target);
+        if (src.x - dst.x).abs() < 0.5
+            && (src.y - dst.y).abs() < 0.5
+            && (src.w - dst.w).abs() < 0.5
+            && (src.h - dst.h).abs() < 0.5
+        {
+            return;
+        }
+        let spring_params = adw::SpringParams::new(
+            self.motion.morph_damping_ratio,
+            1.0,
+            self.motion.morph_stiffness,
+        );
+        let fixed = self.fixed.clone();
+        let card = self.card.clone();
+        let cur_rect = Rc::clone(&self.cur_rect);
+        let geom_target = adw::CallbackAnimationTarget::new(move |t| {
+            let r = RectF {
+                x: src.x + (dst.x - src.x) * t,
+                y: src.y + (dst.y - src.y) * t,
+                w: src.w + (dst.w - src.w) * t,
+                h: src.h + (dst.h - src.h) * t,
+            };
+            cur_rect.set(r);
+            Self::apply_rect(&fixed, &card, r);
+        });
+        let spring_anim =
+            adw::SpringAnimation::new(&self.card, 0.0, 1.0, spring_params, geom_target);
+        spring_anim.set_epsilon(0.002);
+        spring_anim.play();
+        self.anims.borrow_mut().push(spring_anim.upcast());
+    }
+
     pub fn update_palette(&self, palette: &Palette) {
+        self.calendar_view.update_palette(palette);
         self.media_view.set_primary(palette.primary_rgb);
         self.qs_view.update_palette(palette);
     }

@@ -212,7 +212,7 @@ window.background {{
 .morph-card {{
     background-color: @glass_surface;
     border: 1px solid @glass_border;
-    border-radius: 26px;
+    border-radius: 28px;
     transition: background-color 300ms cubic-bezier(0.2, 0, 0, 1),
                 border-color 300ms cubic-bezier(0.2, 0, 0, 1);
 }}
@@ -411,46 +411,126 @@ window.background {{
     padding: 6px 10px;
 }}
 
-/* Calendar Shade */
-.cal-weekday {{
-    font-size: 10px;
-    font-weight: 700;
-    color: @on_surface_variant;
-    padding-bottom: 2px;
-}}
-
-.cal-day {{
-    background: transparent;
-    border: none;
-    box-shadow: none;
-    border-radius: 12px;
-    min-height: 32px;
-    min-width: 32px;
-    padding: 2px;
-    color: @on_surface;
+/* Calendar Shade (1:1 port of CalendarShade.qml) */
+.cal-weekday-banner {{
+    color: @primary;
     font-size: 11px;
     font-weight: 600;
 }}
 
-.cal-day:hover {{
-    background-color: @surface_container_high;
+.cal-today-title {{
+    color: @on_surface;
+    font-size: 17px;
+    font-weight: 700;
 }}
 
-.cal-day.selected {{
-    background-color: @secondary_container;
-    color: @on_secondary_container;
+.cal-today-pill {{
+    background-color: @primary_container;
+    color: @on_primary_container;
+    border: none;
+    box-shadow: none;
+    border-radius: 13px;
+    padding: 0 9px;
+    min-height: 26px;
+    font-size: 11px;
+    font-weight: 600;
+    transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+                color 160ms cubic-bezier(0.2, 0, 0, 1);
 }}
 
-.cal-day.today {{
+.cal-today-pill:hover {{
     background-color: @primary;
     color: @on_primary;
-    border-radius: 999px;
-    font-weight: 800;
 }}
 
-.cal-dot {{
-    background-color: @tertiary;
-    border-radius: 999px;
+.cal-month-label {{
+    color: @on_surface;
+    font-size: 13px;
+    font-weight: 600;
+}}
+
+.cal-nav-btn {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 14px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    color: @on_surface;
+    font-size: 15px;
+    transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+.cal-nav-btn:hover {{
+    background-color: @surface_container_highest;
+}}
+
+.cal-wd {{
+    font-size: 10px;
+    font-weight: 600;
+    color: @on_surface_variant;
+}}
+
+.cal-wd-weekend {{
+    font-size: 10px;
+    font-weight: 600;
+    color: alpha(@primary, 0.80);
+}}
+
+.cal-divider {{
+    background-color: @glass_border;
+}}
+
+.cal-agenda-header {{
+    font-size: 11px;
+    font-weight: 600;
+    color: @on_surface_variant;
+}}
+
+.cal-sync-btn {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 12px;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    color: @on_surface_variant;
+    font-size: 13px;
+    transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+                color 160ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+.cal-sync-btn:hover {{
+    background-color: @surface_container_highest;
+}}
+
+.cal-sync-btn.syncing {{
+    color: @primary;
+}}
+
+.cal-agenda-empty {{
+    font-size: 11px;
+    color: @on_surface_variant;
+}}
+
+.cal-event-card {{
+    background-color: @surface_container_high;
+    border: none;
+    border-radius: 12px;
+    padding: 8px;
+}}
+
+.cal-event-title {{
+    font-size: 11px;
+    font-weight: 600;
+    color: @on_surface;
+}}
+
+.cal-event-sub {{
+    font-size: 10px;
+    color: @on_surface_variant;
 }}
 
 /* Notifications & Toasts */
