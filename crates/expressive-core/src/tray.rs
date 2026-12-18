@@ -33,6 +33,7 @@ pub struct TrayItem {
 pub struct TrayMenuEntry {
     pub id: i32,
     pub label: String,
+    pub icon_name: String,
     pub enabled: bool,
     pub visible: bool,
     pub is_separator: bool,
@@ -178,6 +179,7 @@ fn parse_menu_node(val: &OwnedValue) -> Option<TrayMenuEntry> {
         _ => return None,
     };
     let mut label = String::new();
+    let mut icon_name = String::new();
     let mut enabled = true;
     let mut visible = true;
     let mut is_separator = false;
@@ -194,7 +196,12 @@ fn parse_menu_node(val: &OwnedValue) -> Option<TrayMenuEntry> {
             match key.as_str() {
                 "label" => {
                     if let Value::Str(s) = inner {
-                        label = s.as_str().replace('_', "");
+                        label = s.as_str().replace('_', "").replace('&', "");
+                    }
+                }
+                "icon-name" => {
+                    if let Value::Str(s) = inner {
+                        icon_name = s.as_str().to_string();
                     }
                 }
                 "enabled" => {
@@ -251,6 +258,7 @@ fn parse_menu_node(val: &OwnedValue) -> Option<TrayMenuEntry> {
     Some(TrayMenuEntry {
         id,
         label,
+        icon_name,
         enabled,
         visible,
         is_separator,

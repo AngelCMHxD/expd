@@ -660,28 +660,89 @@ window.background {{
     color: @on_surface;
 }}
 
-/* System Tray Context Menu */
-.tray-menu-card {{
+/* Shared Reusable M3 Expressive Context Menu (Tray, Dock, Launcher, Desktop) */
+.ctx-menu-card {{
     background-color: @glass_surface_high;
     border: 1px solid @glass_border;
     border-radius: 18px;
-    padding: 8px;
+    padding: 6px;
 }}
 
-.tray-menu-item {{
-    background: transparent;
-    border: none;
-    box-shadow: none;
-    border-radius: 10px;
-    padding: 5px 10px;
-    min-height: 26px;
+.ctx-menu-row {{
+    background-color: transparent;
+    border-radius: 11px;
+    padding: 0 10px;
     color: @on_surface;
-    font-size: 12px;
+    transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+                color 160ms cubic-bezier(0.2, 0, 0, 1);
 }}
 
-.tray-menu-item:hover {{
+.ctx-menu-row:hover {{
+    background-color: @surface_container_highest;
+}}
+
+.ctx-menu-row.disabled {{
+    color: alpha(@on_surface_variant, 0.50);
+}}
+
+.ctx-menu-row.disabled:hover {{
+    background-color: transparent;
+}}
+
+.ctx-menu-row.accent:hover {{
     background-color: @primary_container;
     color: @on_primary_container;
+}}
+
+.ctx-menu-row.danger:hover {{
+    background-color: alpha(@error, 0.16);
+    color: @error;
+}}
+
+.ctx-menu-row.danger-outlined {{
+    background-color: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.30);
+    color: #f87171;
+}}
+
+.ctx-menu-row.danger-outlined:hover {{
+    background-color: rgba(239, 68, 68, 0.30);
+    border-color: rgba(239, 68, 68, 0.60);
+    color: #fecaca;
+}}
+
+.ctx-menu-label {{
+    font-size: 12px;
+    font-weight: 500;
+}}
+
+.ctx-menu-icon {{
+    font-size: 15px;
+}}
+
+.ctx-menu-check {{
+    color: @primary;
+    font-size: 14px;
+}}
+
+.ctx-menu-chevron {{
+    color: @on_surface_variant;
+    font-size: 14px;
+}}
+
+.ctx-menu-back-glyph {{
+    color: @primary;
+    font-size: 14px;
+}}
+
+.ctx-menu-back-label {{
+    color: @primary;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+.ctx-menu-sep {{
+    background-color: @glass_border;
 }}
 
 button.flat-icon {{

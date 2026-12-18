@@ -1,5 +1,6 @@
 mod cairo_helpers;
 mod calendar_shade;
+mod context_menu;
 mod ipc;
 mod keyboard_shade;
 mod media_pill;
@@ -227,8 +228,10 @@ fn main() -> anyhow::Result<()> {
             rt_handle.clone(),
             side_by_side,
         );
-        let tray_menu_win = tray_menu::TrayContextMenuWindow::new(
-            app,
+        let context_menu_win =
+            context_menu::ContextMenuWindow::new(app, motion_init.clone(), side_by_side);
+        let tray_menu_ctrl = tray_menu::TrayContextMenuController::new(
+            Rc::clone(&context_menu_win),
             Arc::clone(&tray_handle),
             rt_handle.clone(),
             side_by_side,
@@ -306,8 +309,9 @@ fn main() -> anyhow::Result<()> {
         let sh_kb = Rc::clone(&shade_win);
         let sh_not = Rc::clone(&shade_win);
         let sh_qs = Rc::clone(&shade_win);
-        let tm_open = Rc::clone(&tray_menu_win);
+        let tm_open = Rc::clone(&tray_menu_ctrl);
         let sh_close_for_tray = Rc::clone(&shade_win);
+        let ctx_close_for_shade = Rc::clone(&context_menu_win);
 
         let font_sans_tb = cfg_rc.borrow().appearance.font_sans.clone();
         let topbar = topbar::TopBarWindow::new(
@@ -342,6 +346,9 @@ fn main() -> anyhow::Result<()> {
             shade_win.set_on_state_change(move |st| {
                 tb.set_active_shade(st);
                 tw.set_suppressed(st == ActiveShade::Notifications);
+                if st != ActiveShade::None {
+                    ctx_close_for_shade.close();
+                }
             });
         }
 
