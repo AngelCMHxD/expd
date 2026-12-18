@@ -118,6 +118,8 @@ Singleton {
     property string screenshotsDir: "~/Pictures/Screenshots"
     property bool screenshotCtrlSquare: false
     property bool screenshotShiftMove: true
+    property string screenshotMoveKey: "ctrl"
+    property string screenshotSquareKey: "shift"
     property bool screenshotWindowSnap: true
     property real screenshotDelay: 0
     property string videosDir: "~/Videos/Recordings"
@@ -817,6 +819,8 @@ Singleton {
                     }
                     if (typeof data.screenshotCtrlSquare === "boolean") root.screenshotCtrlSquare = data.screenshotCtrlSquare;
                     if (typeof data.screenshotShiftMove === "boolean") root.screenshotShiftMove = data.screenshotShiftMove;
+                    if (data.screenshotMoveKey === "ctrl" || data.screenshotMoveKey === "shift") root.screenshotMoveKey = data.screenshotMoveKey;
+                    if (data.screenshotSquareKey === "ctrl" || data.screenshotSquareKey === "shift") root.screenshotSquareKey = data.screenshotSquareKey;
                     if (typeof data.screenshotWindowSnap === "boolean") root.screenshotWindowSnap = data.screenshotWindowSnap;
                     if (typeof data.screenshotDelay === "number" && data.screenshotDelay >= 0) root.screenshotDelay = Math.round(data.screenshotDelay * 100) / 100;
                     if (typeof data.videosDir === "string" && data.videosDir.trim().length > 0) {
@@ -950,6 +954,8 @@ Singleton {
             screenshotsDir: root.screenshotsDir,
             screenshotCtrlSquare: root.screenshotCtrlSquare,
             screenshotShiftMove: root.screenshotShiftMove,
+            screenshotMoveKey: root.screenshotMoveKey,
+            screenshotSquareKey: root.screenshotSquareKey,
             screenshotWindowSnap: root.screenshotWindowSnap,
             screenshotDelay: root.screenshotDelay,
             videosDir: root.videosDir,

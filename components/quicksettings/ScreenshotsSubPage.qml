@@ -156,6 +156,53 @@ ColumnLayout {
         }
     }
 
+    // Selection modifier keys (Move & 1:1 lock)
+    Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 46
+        radius: 16
+        color: Theme.surfaceContainerHigh
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            spacing: 8
+            Text { text: "󰌌"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 15 }
+            Text {
+                Layout.fillWidth: true
+                text: "Selection keys"
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
+            Rectangle {
+                Layout.preferredWidth: keysPillTxt.implicitWidth + 18
+                Layout.preferredHeight: 24
+                radius: 12
+                color: Theme.surfaceContainerHighest
+                Text {
+                    id: keysPillTxt
+                    anchors.centerIn: parent
+                    text: ShellState.screenshotMoveKey === "ctrl" ? "Ctrl: Move · Shift: 1:1" : "Shift: Move · Ctrl: 1:1"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        const nextMove = ShellState.screenshotMoveKey === "ctrl" ? "shift" : "ctrl";
+                        ShellState.screenshotMoveKey = nextMove;
+                        ShellState.screenshotSquareKey = nextMove === "ctrl" ? "shift" : "ctrl";
+                    }
+                }
+            }
+        }
+    }
+
     // Window snapping
     Rectangle {
         Layout.fillWidth: true
