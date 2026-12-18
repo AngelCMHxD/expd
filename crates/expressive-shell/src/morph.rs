@@ -3,6 +3,7 @@ use crate::keyboard_shade::KeyboardShadeView;
 use crate::media_shade::MediaShadeView;
 use crate::notifications_shade::NotificationsShadeView;
 use crate::quick_settings::QuickSettingsView;
+use crate::tooltip::FloatingTooltip;
 use expressive_core::config::MotionConfig;
 use expressive_core::mpris::MediaState;
 use expressive_core::theme::Palette;
@@ -46,6 +47,7 @@ pub struct MorphShadeWindow {
     pub keyboard_view: Rc<KeyboardShadeView>,
     pub notifications_view: Rc<NotificationsShadeView>,
     pub qs_view: Rc<QuickSettingsView>,
+    tooltip: Rc<FloatingTooltip>,
     active: Rc<Cell<ActiveShade>>,
     cur_rect: Rc<Cell<RectF>>,
     motion: MotionConfig,
@@ -58,6 +60,7 @@ impl MorphShadeWindow {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         app: &adw::Application,
+        font_sans: &str,
         motion: MotionConfig,
         side_by_side_bottom: bool,
         calendar_view: Rc<CalendarShadeView>,
@@ -124,6 +127,7 @@ impl MorphShadeWindow {
         card.append(&clip_viewport);
 
         fixed.put(&card, 0.0, 0.0);
+        let tooltip = FloatingTooltip::new(&fixed, font_sans, motion.clone());
         window.set_child(Some(&fixed));
 
         let this = Rc::new(Self {
@@ -136,6 +140,7 @@ impl MorphShadeWindow {
             keyboard_view,
             notifications_view,
             qs_view,
+            tooltip,
             active: Rc::new(Cell::new(ActiveShade::None)),
             cur_rect: Rc::new(Cell::new(RectF {
                 x: 0.0,
@@ -224,6 +229,18 @@ impl MorphShadeWindow {
             this.qs_view.set_on_height_change(move |_| {
                 if t.active.get() == ActiveShade::QuickSettings && t.window.is_visible() {
                     t.spring_to_current_target();
+                }
+            });
+        }
+        {
+            let tip = Rc::clone(&this.tooltip);
+            let act = Rc::clone(&this.active);
+            let win = this.window.clone();
+            this.qs_view.set_on_tooltip(move |req| {
+                if act.get() == ActiveShade::QuickSettings && win.is_visible() {
+                    tip.handle_request(req);
+                } else {
+                    tip.hide_now();
                 }
             });
         }
@@ -360,6 +377,9 @@ impl MorphShadeWindow {
         if prev == ActiveShade::Media && target != ActiveShade::Media {
             self.media_view.set_menu_open(false);
         }
+        if prev != target {
+            self.tooltip.hide_now();
+        }
 
         if target == ActiveShade::QuickSettings {
             self.qs_view.reset_to_main();
@@ -477,6 +497,7 @@ impl MorphShadeWindow {
     }
 
     pub fn close(self: &Rc<Self>) {
+        self.tooltip.hide_now();
         self.media_view.set_menu_open(false);
         if self.active.get() == ActiveShade::None && !self.window.is_visible() {
             return;

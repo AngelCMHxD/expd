@@ -1,5 +1,6 @@
 use crate::cairo_helpers;
 use crate::icons::{self, VectorIcon};
+use crate::tooltip::TooltipRequest;
 use expressive_core::audio::{AudioHandle, AudioState};
 use expressive_core::backlight::{BacklightHandle, BacklightState};
 use expressive_core::bluetooth::{BluetoothHandle, BluetoothState};
@@ -562,6 +563,7 @@ pub struct QuickSettingsView {
     has_brightness: Cell<bool>,
     active_page: Rc<RefCell<String>>,
     on_height_change: Rc<RefCell<Option<Box<dyn Fn(f64)>>>>,
+    on_tooltip: Rc<RefCell<Option<Box<dyn Fn(TooltipRequest)>>>>,
 }
 
 impl QuickSettingsView {
@@ -588,13 +590,23 @@ impl QuickSettingsView {
 
         let active_page = Rc::new(RefCell::new("main".to_string()));
         let on_height_change: Rc<RefCell<Option<Box<dyn Fn(f64)>>>> = Rc::new(RefCell::new(None));
+        let on_tooltip: Rc<RefCell<Option<Box<dyn Fn(TooltipRequest)>>>> =
+            Rc::new(RefCell::new(None));
         let on_toggle_dark = Rc::new(on_toggle_dark);
 
         let notify_page = {
             let root_c = root.clone();
             let page_rc = Rc::clone(&active_page);
             let hc_rc = Rc::clone(&on_height_change);
+            let tip_rc = Rc::clone(&on_tooltip);
             Rc::new(move |page: &str| {
+                emit_tooltip(
+                    &tip_rc,
+                    TooltipRequest::Hide {
+                        target: None,
+                        immediate: true,
+                    },
+                );
                 *page_rc.borrow_mut() = page.to_string();
                 root_c.set_visible_child_name(page);
                 if let Some(cb) = hc_rc.borrow().as_ref() {
@@ -633,10 +645,10 @@ impl QuickSettingsView {
             let btn = gtk4::Button::builder()
                 .child(&iw.area)
                 .css_classes(["qs-hdr-btn"])
-                .tooltip_text(tip)
                 .valign(gtk4::Align::Center)
                 .build();
             btn.set_cursor_from_name(Some("pointer"));
+            bind_floating_tooltip(&btn, tip, &on_tooltip);
             header_row.append(&btn);
         }
 
@@ -657,10 +669,10 @@ impl QuickSettingsView {
         let pwr_btn = gtk4::Button::builder()
             .child(&pwr_inner)
             .css_classes(["qs-power-btn"])
-            .tooltip_text("Session & Power")
             .valign(gtk4::Align::Center)
             .build();
         pwr_btn.set_cursor_from_name(Some("pointer"));
+        bind_floating_tooltip(&pwr_btn, "Session & power", &on_tooltip);
         header_row.append(&pwr_btn);
 
         // 2. Brightness Slider + Circular Dark/Light Companion Button
@@ -690,10 +702,10 @@ impl QuickSettingsView {
             } else {
                 vec!["qs-circle-btn"]
             })
-            .tooltip_text("Toggle Dark / Light theme")
             .valign(gtk4::Align::Center)
             .build();
         bri_dark_btn.set_cursor_from_name(Some("pointer"));
+        bind_floating_tooltip(&bri_dark_btn, "Toggle dark / light theme", &on_tooltip);
         {
             let td = Rc::clone(&on_toggle_dark);
             bri_dark_btn.connect_clicked(move |_| td());
@@ -723,10 +735,10 @@ impl QuickSettingsView {
         let mix_btn = gtk4::Button::builder()
             .child(&mix_icon.area)
             .css_classes(["qs-circle-btn"])
-            .tooltip_text("Sound & volume")
             .valign(gtk4::Align::Center)
             .build();
         mix_btn.set_cursor_from_name(Some("pointer"));
+        bind_floating_tooltip(&mix_btn, "Sound & volume", &on_tooltip);
         {
             let np = Rc::clone(&notify_page);
             mix_btn.connect_clicked(move |_| np("audio"));
@@ -987,6 +999,7 @@ impl QuickSettingsView {
 
         let wifi_hdr = build_subpage_header(
             "Internet & Wi-Fi",
+            &on_tooltip,
             {
                 let np = Rc::clone(&notify_page);
                 move || np("main")
@@ -1057,6 +1070,7 @@ impl QuickSettingsView {
             .build();
         let bt_hdr = build_subpage_header(
             "Bluetooth",
+            &on_tooltip,
             {
                 let np = Rc::clone(&notify_page);
                 move || np("main")
@@ -1091,6 +1105,7 @@ impl QuickSettingsView {
             .build();
         let audio_hdr = build_subpage_header(
             "Sound & volume",
+            &on_tooltip,
             {
                 let np = Rc::clone(&notify_page);
                 move || np("main")
@@ -1144,10 +1159,10 @@ impl QuickSettingsView {
         let sub_vol_mute_btn = gtk4::Button::builder()
             .child(&sub_vol_mute_icon.area)
             .css_classes(["qs-circle-btn"])
-            .tooltip_text("Toggle mute")
             .valign(gtk4::Align::Center)
             .build();
         sub_vol_mute_btn.set_cursor_from_name(Some("pointer"));
+        bind_floating_tooltip(&sub_vol_mute_btn, "Mute / unmute", &on_tooltip);
         {
             let ah = Rc::clone(&audio_handle);
             sub_vol_mute_btn.connect_clicked(move |_| ah.toggle_mute());
@@ -1232,11 +1247,16 @@ impl QuickSettingsView {
             has_brightness: Cell::new(true),
             active_page,
             on_height_change,
+            on_tooltip,
         })
     }
 
     pub fn set_on_height_change(&self, cb: impl Fn(f64) + 'static) {
         *self.on_height_change.borrow_mut() = Some(Box::new(cb));
+    }
+
+    pub fn set_on_tooltip(&self, cb: impl Fn(TooltipRequest) + 'static) {
+        *self.on_tooltip.borrow_mut() = Some(Box::new(cb));
     }
 
     pub fn preferred_height(&self) -> f64 {
@@ -1687,8 +1707,66 @@ impl QuickSettingsView {
     }
 }
 
+fn emit_tooltip(
+    cb_slot: &Rc<RefCell<Option<Box<dyn Fn(TooltipRequest)>>>>,
+    req: TooltipRequest,
+) {
+    if let Some(cb) = cb_slot.borrow().as_ref() {
+        cb(req);
+    }
+}
+
+fn bind_floating_tooltip(
+    btn: &gtk4::Button,
+    text: &str,
+    cb_slot: &Rc<RefCell<Option<Box<dyn Fn(TooltipRequest)>>>>,
+) {
+    let motion = gtk4::EventControllerMotion::new();
+    {
+        let w = btn.clone().upcast::<gtk4::Widget>();
+        let tip = text.to_string();
+        let slot = Rc::clone(cb_slot);
+        motion.connect_enter(move |_, _, _| {
+            emit_tooltip(
+                &slot,
+                TooltipRequest::Show {
+                    target: w.clone(),
+                    text: tip.clone(),
+                },
+            );
+        });
+    }
+    {
+        let w = btn.clone().upcast::<gtk4::Widget>();
+        let slot = Rc::clone(cb_slot);
+        motion.connect_leave(move |_| {
+            emit_tooltip(
+                &slot,
+                TooltipRequest::Hide {
+                    target: Some(w.clone()),
+                    immediate: false,
+                },
+            );
+        });
+    }
+    btn.add_controller(motion);
+
+    let w_click = btn.clone().upcast::<gtk4::Widget>();
+    let slot_click = Rc::clone(cb_slot);
+    btn.connect_clicked(move |_| {
+        emit_tooltip(
+            &slot_click,
+            TooltipRequest::Hide {
+                target: Some(w_click.clone()),
+                immediate: true,
+            },
+        );
+    });
+}
+
 fn build_subpage_header(
     title: &str,
+    on_tooltip: &Rc<RefCell<Option<Box<dyn Fn(TooltipRequest)>>>>,
     on_back: impl Fn() + 'static,
     on_refresh: Option<Box<dyn Fn()>>,
 ) -> gtk4::Box {
@@ -1702,9 +1780,9 @@ fn build_subpage_header(
     let back = gtk4::Button::builder()
         .child(&back_ic.area)
         .css_classes(["qs-sub-hdr-btn"])
-        .tooltip_text("Back")
         .build();
     back.set_cursor_from_name(Some("pointer"));
+    bind_floating_tooltip(&back, "Back", on_tooltip);
     back.connect_clicked(move |_| on_back());
 
     let lbl = gtk4::Label::builder()
@@ -1722,9 +1800,9 @@ fn build_subpage_header(
         let btn = gtk4::Button::builder()
             .child(&ref_ic.area)
             .css_classes(["qs-sub-hdr-btn"])
-            .tooltip_text("Refresh")
             .build();
         btn.set_cursor_from_name(Some("pointer"));
+        bind_floating_tooltip(&btn, "Refresh", on_tooltip);
         btn.connect_clicked(move |_| cb());
         hdr.append(&btn);
     }

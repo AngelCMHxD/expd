@@ -614,6 +614,15 @@ button.list-row.active,
     min-height: 36px;
 }}
 
+.floating-tooltip {{
+    background-color: @surface_container_highest;
+    color: @on_surface;
+    border: 1px solid @glass_border;
+    border-radius: 8px;
+    min-height: 22px;
+    padding: 0;
+}}
+
 /* Calendar Shade (1:1 port of CalendarShade.qml) */
 .cal-weekday-banner {{
     color: @primary;

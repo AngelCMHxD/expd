@@ -13,6 +13,7 @@ mod quick_settings;
 mod status_pill;
 mod style;
 mod toasts;
+mod tooltip;
 mod topbar;
 mod tray_menu;
 mod workspace_pill;
@@ -291,10 +292,12 @@ fn main() -> anyhow::Result<()> {
         );
 
         let motion = cfg_rc.borrow().motion.clone();
+        let font_sans_shade = cfg_rc.borrow().appearance.font_sans.clone();
 
         // 5-way Shared Morphing Top Shade Window
         let shade_win = MorphShadeWindow::new(
             app,
+            &font_sans_shade,
             motion.clone(),
             side_by_side,
             calendar_view,
