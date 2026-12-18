@@ -11,6 +11,7 @@ mod style;
 mod toasts;
 mod topbar;
 mod tray_menu;
+mod workspace_pill;
 
 use expressive_core::audio;
 use expressive_core::audio_viz;
@@ -18,6 +19,7 @@ use expressive_core::backlight;
 use expressive_core::bluetooth;
 use expressive_core::calendar;
 use expressive_core::config::ShellConfig;
+use expressive_core::desktop::AppCatalog;
 use expressive_core::mpris;
 use expressive_core::network;
 use expressive_core::notifications::{self, NotificationEvent};
@@ -271,10 +273,12 @@ fn main() -> anyhow::Result<()> {
         let tm_open = Rc::clone(&tray_menu_win);
         let sh_close_for_tray = Rc::clone(&shade_win);
 
+        let app_catalog = Rc::new(AppCatalog::scan());
         let topbar = topbar::TopBarWindow::new(
             app,
             &initial_palette,
             motion,
+            app_catalog,
             rt_handle.clone(),
             Arc::clone(&tray_handle),
             side_by_side,

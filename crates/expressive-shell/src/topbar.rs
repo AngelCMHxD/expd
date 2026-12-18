@@ -1,31 +1,24 @@
 use crate::cairo_helpers;
 use crate::morph::ActiveShade;
+use crate::workspace_pill::WorkspacePill;
 use expressive_core::audio::AudioState;
 use expressive_core::audio_viz::BAND_COUNT;
 use expressive_core::bluetooth::BluetoothState;
 use expressive_core::config::MotionConfig;
+use expressive_core::desktop::AppCatalog;
 use expressive_core::mpris::MediaState;
 use expressive_core::network::NetworkState;
 use expressive_core::theme::{Palette, Rgb};
 use expressive_core::tray::{TrayHandle, TrayItem};
-use expressive_core::umbriel::{self, UmbrielState};
+use expressive_core::umbriel::UmbrielState;
 use expressive_core::upower::BatteryState;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
-use libadwaita::prelude::*;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-
-struct WsPillItem {
-    id: String,
-    btn: gtk4::Button,
-    cur_width: Rc<Cell<f64>>,
-    active: bool,
-    anim: Option<adw::SpringAnimation>,
-}
 
 struct VizDrawState {
     spectrum: [f32; BAND_COUNT],
@@ -58,8 +51,7 @@ pub struct TopBarWindow {
     clock_btn: gtk4::Button,
     clock_label: gtk4::Label,
     ram_label: gtk4::Label,
-    ws_box: gtk4::Box,
-    ws_items: RefCell<Vec<WsPillItem>>,
+    ws_pill: Rc<WorkspacePill>,
     media_pill: gtk4::Overlay,
     media_label: gtk4::Label,
     viz_area: gtk4::DrawingArea,
@@ -77,15 +69,15 @@ pub struct TopBarWindow {
     bat_state: Rc<RefCell<BatteryDrawState>>,
     tray_handle: Arc<TrayHandle>,
     on_tray_menu: Rc<Box<dyn Fn(TrayItem, f64)>>,
-    motion: MotionConfig,
-    rt: tokio::runtime::Handle,
 }
 
 impl TopBarWindow {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         app: &adw::Application,
         palette: &Palette,
         motion: MotionConfig,
+        catalog: Rc<AppCatalog>,
         rt: tokio::runtime::Handle,
         tray_handle: Arc<TrayHandle>,
         side_by_side_bottom: bool,
@@ -147,31 +139,9 @@ impl TopBarWindow {
         left_box.append(&ram_label);
 
         // =====================================================================
-        // CENTER: Morphing Workspace Pills (`TopBarCenterPill.qml`)
+        // CENTER: 1:1 TopBarCenterPill (dots, active app-icon pill, gliding halo, scratchpads)
         // =====================================================================
-        let ws_box = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
-            .css_classes(["ws-container"])
-            .valign(gtk4::Align::Center)
-            .build();
-
-        let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
-        {
-            let rt_scroll = rt.clone();
-            scroll.connect_scroll(move |_, _, dy| {
-                let action = if dy < 0.0 {
-                    "workspace-previous"
-                } else {
-                    "workspace-next"
-                };
-                rt_scroll.spawn(async move {
-                    let _ = umbriel::send_action(action).await;
-                });
-                glib::Propagation::Stop
-            });
-        }
-        ws_box.add_controller(scroll);
+        let ws_pill = WorkspacePill::new(catalog, motion, rt);
 
         // =====================================================================
         // RIGHT: MediaPill (FFT) + Tray + Keyboard + Bell + Status Pill (Battery Cairo)
@@ -417,7 +387,7 @@ impl TopBarWindow {
         right_box.append(&status_btn);
 
         bar.set_start_widget(Some(&left_box));
-        bar.set_center_widget(Some(&ws_box));
+        bar.set_center_widget(Some(&ws_pill.root));
         bar.set_end_widget(Some(&right_box));
         window.set_child(Some(&bar));
 
@@ -426,8 +396,7 @@ impl TopBarWindow {
             clock_btn,
             clock_label,
             ram_label,
-            ws_box,
-            ws_items: RefCell::new(Vec::new()),
+            ws_pill,
             media_pill,
             media_label,
             viz_area,
@@ -445,8 +414,6 @@ impl TopBarWindow {
             bat_state,
             tray_handle,
             on_tray_menu: Rc::new(cbs.on_tray_menu),
-            motion,
-            rt,
         });
 
         this.refresh_clock_and_ram();
@@ -665,91 +632,8 @@ impl TopBarWindow {
             self.kb_btn.set_label(&state.current_layout_code());
         }
 
-        // Workspace pills with adw::SpringAnimation width morphing
-        let workspaces = &state.workspaces;
-        let mut items = self.ws_items.borrow_mut();
-        let same_ids = items.len() == workspaces.len()
-            && items
-                .iter()
-                .zip(workspaces.iter())
-                .all(|(a, b)| a.id == b.id);
-
-        if !same_ids {
-            while let Some(child) = self.ws_box.first_child() {
-                self.ws_box.remove(&child);
-            }
-            items.clear();
-
-            for ws in workspaces {
-                let target_w = if ws.active { 38.0 } else { 22.0 };
-                let label = if ws.name.is_empty() {
-                    ws.index.to_string()
-                } else {
-                    ws.name.clone()
-                };
-                let btn = gtk4::Button::builder()
-                    .label(&label)
-                    .css_classes(["ws-pill"])
-                    .width_request(target_w as i32)
-                    .height_request(20)
-                    .build();
-                if ws.occupied {
-                    btn.add_css_class("occupied");
-                }
-                if ws.active {
-                    btn.add_css_class("active");
-                }
-
-                let idx = ws.index;
-                let rt = self.rt.clone();
-                btn.connect_clicked(move |_| {
-                    rt.spawn(async move {
-                        let _ = umbriel::send_action(&format!("workspace-switch {idx}")).await;
-                    });
-                });
-
-                self.ws_box.append(&btn);
-                items.push(WsPillItem {
-                    id: ws.id.clone(),
-                    btn,
-                    cur_width: Rc::new(Cell::new(target_w)),
-                    active: ws.active,
-                    anim: None,
-                });
-            }
-            return;
-        }
-
-        for (item, ws) in items.iter_mut().zip(workspaces.iter()) {
-            set_class(&item.btn, "occupied", ws.occupied);
-            if item.active != ws.active {
-                item.active = ws.active;
-                set_class(&item.btn, "active", ws.active);
-
-                if let Some(old) = item.anim.take() {
-                    old.pause();
-                }
-
-                let from_w = item.cur_width.get();
-                let to_w = if ws.active { 38.0 } else { 22.0 };
-                let btn_c = item.btn.clone();
-                let cur_w_c = Rc::clone(&item.cur_width);
-
-                let target = adw::CallbackAnimationTarget::new(move |w| {
-                    cur_w_c.set(w);
-                    btn_c.set_width_request(w.round().max(16.0) as i32);
-                });
-                let params = adw::SpringParams::new(
-                    self.motion.morph_damping_ratio,
-                    1.0,
-                    self.motion.morph_stiffness,
-                );
-                let anim = adw::SpringAnimation::new(&item.btn, from_w, to_w, params, target);
-                anim.set_epsilon(0.2);
-                anim.play();
-                item.anim = Some(anim);
-            }
-        }
+        // 1:1 Workspace dots + active app-icon pill + gliding focus halo + scratchpads
+        self.ws_pill.update(state);
     }
 }
 

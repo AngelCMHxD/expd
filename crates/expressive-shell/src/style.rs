@@ -45,37 +45,86 @@ window.background {{
     color: @on_primary;
 }}
 
-/* Workspace center pill */
+/* Workspace center pill (1:1 port of TopBarCenterPill.qml) */
 .ws-container {{
     background-color: @glass_surface;
     border: 1px solid @glass_border;
     border-radius: 999px;
-    padding: 2px 6px;
-    min-height: 24px;
+    padding: 0;
+    min-height: 26px;
     transition: background-color 280ms cubic-bezier(0.2, 0, 0, 1),
                 border-color 280ms cubic-bezier(0.2, 0, 0, 1);
 }}
 
-.ws-pill {{
-    background-color: @surface_container_highest;
-    color: @on_surface_variant;
+.ws-dot {{
     border-radius: 999px;
-    min-height: 18px;
-    padding: 0;
-    border: none;
-    box-shadow: none;
+    transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+.ws-dot-empty {{
+    background-color: alpha(@on_surface_variant, 0.35);
+}}
+
+.ws-dot-occupied {{
+    background-color: alpha(@on_surface, 0.72);
+}}
+
+.ws-dot-empty:hover,
+.ws-dot-occupied:hover {{
+    background-color: @primary;
+}}
+
+.ws-dot-active {{
+    background-color: @primary_container;
+}}
+
+.ws-focus-halo {{
+    background-color: alpha(@primary, 0.35);
+    border-radius: 9px;
+}}
+
+.ws-empty-active-dot {{
+    background-color: @on_primary_container;
+    border-radius: 999px;
+}}
+
+.ws-divider {{
+    background-color: @glass_border;
+}}
+
+.sp-chip {{
+    border-radius: 999px;
+    padding: 0 4px;
+    min-width: 22px;
+    min-height: 22px;
+    background-color: transparent;
+    transition: background-color 160ms ease, padding 180ms ease;
+}}
+
+.sp-chip:hover {{
+    background-color: @surface_container_highest;
+}}
+
+.sp-chip.visible {{
+    background-color: @primary_container;
+    padding: 0 7px;
+}}
+
+.sp-label {{
+    color: @on_primary_container;
     font-size: 11px;
+    font-weight: 600;
+}}
+
+.app-monogram {{
+    background-color: @surface_container_highest;
+    color: @primary;
+    border-radius: 4px;
+    font-size: 9px;
     font-weight: 700;
-    transition: background-color 220ms cubic-bezier(0.2, 0, 0, 1),
-                color 220ms cubic-bezier(0.2, 0, 0, 1);
 }}
 
-.ws-pill.occupied {{
-    background-color: @secondary_container;
-    color: @on_secondary_container;
-}}
-
-.ws-pill.active {{
+.app-monogram.selected {{
     background-color: @primary;
     color: @on_primary;
 }}

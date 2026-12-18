@@ -35,16 +35,33 @@ pub struct WindowInfo {
     pub output: String,
     #[serde(default)]
     pub workspace: String,
+    #[serde(default = "default_neg_one")]
+    pub column: i32,
+    #[serde(default = "default_neg_one")]
+    pub row: i32,
     #[serde(default)]
     pub active: bool,
     #[serde(default)]
     pub focused: bool,
+    #[serde(default)]
+    pub visible: bool,
     #[serde(default)]
     pub maximized: bool,
     #[serde(default)]
     pub fullscreen: bool,
     #[serde(default)]
     pub scratchpad: String,
+}
+
+fn default_neg_one() -> i32 {
+    -1
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScratchpadSummary {
+    pub name: String,
+    pub app_id: String,
+    pub visible: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -70,6 +87,46 @@ impl UmbrielState {
 
     pub fn has_multiple_layouts(&self) -> bool {
         self.keyboard_layouts.len() > 1
+    }
+
+    /// Windows belonging to `ws_id` (excluding scratchpads), ordered by scrolling `(column, row, id)`
+    /// — 1:1 with `Umbriel.windowsInWorkspace(wsId)`.
+    pub fn windows_in_workspace(&self, ws_id: &str) -> Vec<&WindowInfo> {
+        let mut list: Vec<&WindowInfo> = self
+            .windows
+            .iter()
+            .filter(|w| w.workspace == ws_id && w.scratchpad.is_empty())
+            .collect();
+        list.sort_by(|a, b| {
+            let ca = if a.column >= 0 { a.column } else { 999 };
+            let cb = if b.column >= 0 { b.column } else { 999 };
+            let ra = if a.row >= 0 { a.row } else { 999 };
+            let rb = if b.row >= 0 { b.row } else { 999 };
+            ca.cmp(&cb).then_with(|| ra.cmp(&rb)).then_with(|| a.id.cmp(&b.id))
+        });
+        list
+    }
+
+    /// Deduplicated scratchpad groups preserving encounter order, 1:1 with `TopBarCenterPill.qml`.
+    pub fn scratchpads(&self) -> Vec<ScratchpadSummary> {
+        let mut out: Vec<ScratchpadSummary> = Vec::new();
+        for w in &self.windows {
+            if w.scratchpad.is_empty() {
+                continue;
+            }
+            if let Some(existing) = out.iter_mut().find(|s| s.name == w.scratchpad) {
+                if w.visible {
+                    existing.visible = true;
+                }
+            } else {
+                out.push(ScratchpadSummary {
+                    name: w.scratchpad.clone(),
+                    app_id: w.app_id.clone(),
+                    visible: w.visible,
+                });
+            }
+        }
+        out
     }
 }
 
@@ -228,14 +285,10 @@ pub fn spawn_umbriel_watcher(rt: &tokio::runtime::Handle) -> watch::Receiver<Umb
     rx
 }
 
-/// Send an Umbriel compositor action directly over `$UMBRIEL_SOCKET`.
-pub async fn send_action(action: &str) -> anyhow::Result<()> {
+/// Send an Umbriel compositor action JSON payload directly over `$UMBRIEL_SOCKET`.
+pub async fn send_action_payload(payload: serde_json::Value) -> anyhow::Result<()> {
     let path = socket_path().ok_or_else(|| anyhow::anyhow!("UMBRIEL_SOCKET not set"))?;
     let mut stream = UnixStream::connect(&path).await?;
-    let payload = serde_json::json!({
-        "cmd": "action",
-        "action": action,
-    });
     let mut line = payload.to_string();
     line.push('\n');
     stream.write_all(line.as_bytes()).await?;
@@ -243,6 +296,45 @@ pub async fn send_action(action: &str) -> anyhow::Result<()> {
     let mut reader = BufReader::new(stream);
     let _ = reader.read_line(&mut resp).await;
     Ok(())
+}
+
+pub async fn send_action(action: &str) -> anyhow::Result<()> {
+    send_action_payload(serde_json::json!({
+        "cmd": "action",
+        "action": action,
+    }))
+    .await
+}
+
+pub async fn switch_workspace(index: i32) -> anyhow::Result<()> {
+    send_action_payload(serde_json::json!({
+        "cmd": "action",
+        "action": "workspace-switch",
+        "workspace": index.to_string(),
+    }))
+    .await
+}
+
+pub async fn focus_window(window_id: &str) -> anyhow::Result<()> {
+    send_action_payload(serde_json::json!({
+        "cmd": "action",
+        "action": "window-focus",
+        "window": window_id,
+    }))
+    .await
+}
+
+pub async fn toggle_scratchpad(name: &str) -> anyhow::Result<()> {
+    send_action_payload(serde_json::json!({
+        "cmd": "action",
+        "action": "scratchpad-toggle",
+        "scratchpad": name,
+    }))
+    .await
+}
+
+pub async fn toggle_overview() -> anyhow::Result<()> {
+    send_action("overview-toggle").await
 }
 
 /// Cycle Umbriel keyboard layout directly to a specific index.

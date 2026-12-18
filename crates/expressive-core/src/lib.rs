@@ -4,6 +4,7 @@ pub mod backlight;
 pub mod bluetooth;
 pub mod calendar;
 pub mod config;
+pub mod desktop;
 pub mod mpris;
 pub mod network;
 pub mod notifications;
