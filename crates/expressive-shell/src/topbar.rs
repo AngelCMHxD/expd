@@ -1,6 +1,6 @@
-use crate::cairo_helpers;
 use crate::media_pill::TopBarMediaPill;
 use crate::morph::ActiveShade;
+use crate::status_pill::TopBarStatusPill;
 use crate::workspace_pill::WorkspacePill;
 use expressive_core::audio::AudioState;
 use expressive_core::audio_viz::BAND_COUNT;
@@ -9,7 +9,7 @@ use expressive_core::config::MotionConfig;
 use expressive_core::desktop::AppCatalog;
 use expressive_core::mpris::{MediaCommand, MediaState};
 use expressive_core::network::NetworkState;
-use expressive_core::theme::{Palette, Rgb};
+use expressive_core::theme::Palette;
 use expressive_core::tray::{TrayHandle, TrayItem};
 use expressive_core::umbriel::UmbrielState;
 use expressive_core::upower::BatteryState;
@@ -17,19 +17,9 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-
-struct BatteryDrawState {
-    percent: u32,
-    charging: bool,
-    fg: Rgb,
-    primary: Rgb,
-    on_primary: Rgb,
-    active_pill: bool,
-}
 
 pub struct TopBarCallbacks {
     pub on_toggle_calendar: Box<dyn Fn()>,
@@ -52,12 +42,7 @@ pub struct TopBarWindow {
     bell_btn: gtk4::Button,
     bell_icon: gtk4::Label,
     bell_badge: gtk4::Label,
-    status_btn: gtk4::Button,
-    wifi_icon: gtk4::Label,
-    bt_icon: gtk4::Label,
-    vol_icon: gtk4::Label,
-    bat_area: gtk4::DrawingArea,
-    bat_state: Rc<RefCell<BatteryDrawState>>,
+    status_pill: Rc<TopBarStatusPill>,
     tray_handle: Arc<TrayHandle>,
     on_tray_menu: Rc<Box<dyn Fn(TrayItem, f64)>>,
 }
@@ -149,7 +134,7 @@ impl TopBarWindow {
         let on_media = cbs.on_toggle_media;
         let media_pill = TopBarMediaPill::new(
             palette,
-            motion,
+            motion.clone(),
             font_sans,
             catalog,
             media_cmd_tx,
@@ -201,98 +186,14 @@ impl TopBarWindow {
         let on_notifs = cbs.on_toggle_notifications;
         bell_btn.connect_clicked(move |_| on_notifs());
 
-        // 5. Status Pill (Wi-Fi + BT + Volume + Cairo Battery) -> QuickSettingsShade
-        let status_inner = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(7)
-            .valign(gtk4::Align::Center)
-            .build();
-        let wifi_icon = gtk4::Label::builder()
-            .label("󰤨")
-            .css_classes(["mono"])
-            .build();
-        let bt_icon = gtk4::Label::builder()
-            .label("󰂯")
-            .css_classes(["mono"])
-            .visible(false)
-            .build();
-        let vol_icon = gtk4::Label::builder()
-            .label("󰕾")
-            .css_classes(["mono"])
-            .build();
-
-        let bat_state = Rc::new(RefCell::new(BatteryDrawState {
-            percent: 100,
-            charging: false,
-            fg: palette.on_surface_rgb,
-            primary: palette.primary_rgb,
-            on_primary: palette.on_primary_rgb,
-            active_pill: false,
-        }));
-
-        // 1:1 Cairo Battery Pill (`TopBarStatusPill.qml` L138)
-        let bat_area = gtk4::DrawingArea::builder()
-            .content_width(28)
-            .content_height(14)
-            .valign(gtk4::Align::Center)
-            .visible(false)
-            .build();
-        {
-            let bs = Rc::clone(&bat_state);
-            bat_area.set_draw_func(move |_a, cr, w, h| {
-                let s = bs.borrow();
-                let wf = w as f64;
-                let hf = h as f64;
-                let fg = if s.active_pill { s.on_primary } else { s.fg };
-                let body_w = wf - 4.0;
-                let body_h = hf - 2.0;
-
-                // Outer battery shell
-                cr.set_source_rgba(fg.r, fg.g, fg.b, 0.85);
-                cr.set_line_width(1.3);
-                cairo_helpers::rounded_rect(cr, 1.0, 1.0, body_w, body_h, 3.5);
-                let _ = cr.stroke();
-
-                // Battery nub
-                cairo_helpers::rounded_rect(cr, body_w + 1.8, (hf - 5.0) * 0.5, 2.0, 5.0, 1.0);
-                let _ = cr.fill();
-
-                // Inner fill bar
-                let frac = (s.percent as f64 / 100.0).clamp(0.0, 1.0);
-                let fill_w = ((body_w - 4.0) * frac).max(1.5);
-                if s.charging {
-                    cr.set_source_rgba(0.30, 0.85, 0.40, 0.95);
-                } else if s.percent <= 20 {
-                    cr.set_source_rgba(1.0, 0.45, 0.42, 0.95);
-                } else if s.active_pill {
-                    cr.set_source_rgba(s.on_primary.r, s.on_primary.g, s.on_primary.b, 0.92);
-                } else {
-                    cr.set_source_rgba(s.primary.r, s.primary.g, s.primary.b, 0.92);
-                }
-                cairo_helpers::rounded_rect(cr, 3.0, 3.0, fill_w, body_h - 4.0, 2.0);
-                let _ = cr.fill();
-            });
-        }
-
-        status_inner.append(&wifi_icon);
-        status_inner.append(&bt_icon);
-        status_inner.append(&vol_icon);
-        status_inner.append(&bat_area);
-
-        let status_btn = gtk4::Button::builder()
-            .child(&status_inner)
-            .css_classes(["topbar-pill"])
-            .hexpand(false)
-            .valign(gtk4::Align::Center)
-            .build();
-        let on_qs = cbs.on_toggle_qs;
-        status_btn.connect_clicked(move |_| on_qs());
+        // 5. Control Center Status Pill (custom Cairo vector Wi-Fi + BT + Volume + Battery)
+        let status_pill = TopBarStatusPill::new(palette, motion, cbs.on_toggle_qs);
 
         right_box.append(&media_pill.root);
         right_box.append(&tray_box);
         right_box.append(&kb_btn);
         right_box.append(&bell_btn);
-        right_box.append(&status_btn);
+        right_box.append(&status_pill.button);
 
         bar.set_start_widget(Some(&left_box));
         bar.set_center_widget(Some(&ws_pill.root));
@@ -311,12 +212,7 @@ impl TopBarWindow {
             bell_btn,
             bell_icon,
             bell_badge,
-            status_btn,
-            wifi_icon,
-            bt_icon,
-            vol_icon,
-            bat_area,
-            bat_state,
+            status_pill,
             tray_handle,
             on_tray_menu: Rc::new(cbs.on_tray_menu),
         });
@@ -338,13 +234,7 @@ impl TopBarWindow {
     pub fn update_palette(&self, palette: &Palette) {
         self.ws_pill.update_palette(palette);
         self.media_pill.update_palette(palette);
-        {
-            let mut bs = self.bat_state.borrow_mut();
-            bs.fg = palette.on_surface_rgb;
-            bs.primary = palette.primary_rgb;
-            bs.on_primary = palette.on_primary_rgb;
-        }
-        self.bat_area.queue_draw();
+        self.status_pill.update_palette(palette);
     }
 
     pub fn set_active_shade(&self, shade: ActiveShade) {
@@ -356,14 +246,7 @@ impl TopBarWindow {
             "active-pill",
             shade == ActiveShade::Notifications,
         );
-        set_class(
-            &self.status_btn,
-            "active-pill",
-            shade == ActiveShade::QuickSettings,
-        );
-
-        self.bat_state.borrow_mut().active_pill = shade == ActiveShade::QuickSettings;
-        self.bat_area.queue_draw();
+        self.status_pill.set_active(shade == ActiveShade::QuickSettings);
     }
 
     pub fn set_viz_enabled(&self, enabled: bool) {
@@ -379,58 +262,19 @@ impl TopBarWindow {
     }
 
     pub fn update_audio(&self, state: &AudioState) {
-        let icon = if state.muted || state.volume <= 0.005 {
-            "󰖁"
-        } else if state.volume < 0.35 {
-            "󰕿"
-        } else if state.volume < 0.70 {
-            "󰖀"
-        } else {
-            "󰕾"
-        };
-        self.vol_icon.set_label(icon);
+        self.status_pill.update_audio(state);
     }
 
     pub fn update_network(&self, state: &NetworkState) {
-        let icon = if state.ethernet_connected {
-            "󰈀"
-        } else if !state.wifi_enabled {
-            "󰤭"
-        } else if !state.wifi_connected {
-            "󰤯"
-        } else if state.wifi_strength >= 70 {
-            "󰤨"
-        } else if state.wifi_strength >= 40 {
-            "󰤥"
-        } else {
-            "󰤢"
-        };
-        self.wifi_icon.set_label(icon);
+        self.status_pill.update_network(state);
     }
 
     pub fn update_bluetooth(&self, state: &BluetoothState) {
-        self.bt_icon.set_visible(state.powered);
-        self.bt_icon.set_label(if !state.connected_name.is_empty() {
-            "󰂱"
-        } else {
-            "󰂯"
-        });
+        self.status_pill.update_bluetooth(state);
     }
 
     pub fn update_battery(&self, state: &BatteryState) {
-        self.bat_area.set_visible(state.has_battery);
-        if state.has_battery {
-            let mut bs = self.bat_state.borrow_mut();
-            bs.percent = state.percent;
-            bs.charging = state.charging;
-            drop(bs);
-            self.bat_area.set_tooltip_text(Some(&format!(
-                "Battery: {}%{}",
-                state.percent,
-                if state.charging { " (Charging)" } else { "" }
-            )));
-            self.bat_area.queue_draw();
-        }
+        self.status_pill.update_battery(state);
     }
 
     pub fn update_notifications_badge(&self, count: usize, dnd: bool) {

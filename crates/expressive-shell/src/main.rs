@@ -9,6 +9,7 @@ mod morph;
 mod notifications_shade;
 mod osd;
 mod quick_settings;
+mod status_pill;
 mod style;
 mod toasts;
 mod topbar;
