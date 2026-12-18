@@ -1,5 +1,8 @@
+use crate::calendar_shade::CalendarShadeView;
+use crate::keyboard_shade::KeyboardShadeView;
 use crate::media_shade::MediaShadeView;
-use crate::mini_qs::MiniQsView;
+use crate::notifications_shade::NotificationsShadeView;
+use crate::quick_settings::QuickSettingsView;
 use expressive_core::config::MotionConfig;
 use expressive_core::mpris::MediaState;
 use expressive_core::theme::Palette;
@@ -13,7 +16,10 @@ use std::rc::Rc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveShade {
     None,
+    Calendar,
     Media,
+    Keyboard,
+    Notifications,
     QuickSettings,
 }
 
@@ -25,35 +31,40 @@ struct RectF {
     h: f64,
 }
 
-/// Shared Morphing Shade Overlay (`expressive-shade`).
+/// 5-Way Shared Morphing Top Shade (`expressive-shade`).
 ///
-/// One single `gtk4-layer-shell` window hosts a `.morph-card` positioned inside a `gtk4::Fixed`.
-/// Switching between `MediaShade` and `MiniQuickSettings` smoothly springs `x`, `y`, `width`,
-/// and `height` of the EXACT same card via `adw::SpringAnimation` at full monitor refresh rate,
-/// preserving Umbriel's `[[layer_rule]]` frosted backdrop blur continuously with zero handoff flicker.
+/// Seamlessly springs `x`, `y`, `width`, and `height` of ONE frosted glass card between:
+/// `Calendar` ↔ `Media` ↔ `Keyboard` ↔ `Notifications` ↔ `QuickSettings`
+/// at full monitor refresh rate under Umbriel's `[[layer_rule]]` blur!
 pub struct MorphShadeWindow {
     pub window: gtk4::Window,
     fixed: gtk4::Fixed,
     card: gtk4::Box,
     stack: gtk4::Stack,
+    pub calendar_view: Rc<CalendarShadeView>,
     pub media_view: Rc<MediaShadeView>,
-    pub qs_view: Rc<MiniQsView>,
+    pub keyboard_view: Rc<KeyboardShadeView>,
+    pub notifications_view: Rc<NotificationsShadeView>,
+    pub qs_view: Rc<QuickSettingsView>,
     active: Rc<Cell<ActiveShade>>,
     cur_rect: Rc<Cell<RectF>>,
     motion: MotionConfig,
     side_by_side_bottom: bool,
-    // Keep active animations alive until finished/replaced
     anims: RefCell<Vec<adw::Animation>>,
     on_state_change: RefCell<Option<Box<dyn Fn(ActiveShade)>>>,
 }
 
 impl MorphShadeWindow {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         app: &adw::Application,
         motion: MotionConfig,
         side_by_side_bottom: bool,
+        calendar_view: Rc<CalendarShadeView>,
         media_view: Rc<MediaShadeView>,
-        qs_view: Rc<MiniQsView>,
+        keyboard_view: Rc<KeyboardShadeView>,
+        notifications_view: Rc<NotificationsShadeView>,
+        qs_view: Rc<QuickSettingsView>,
     ) -> Rc<Self> {
         let window = gtk4::Window::builder()
             .application(app)
@@ -67,7 +78,6 @@ impl MorphShadeWindow {
         window.set_anchor(Edge::Bottom, true);
         window.set_anchor(Edge::Left, true);
         window.set_anchor(Edge::Right, true);
-        // Leave the 34px bar uncovered so clicking TopBar pills morphs directly between shades!
         if side_by_side_bottom {
             window.set_margin(Edge::Bottom, 34);
         } else {
@@ -96,12 +106,12 @@ impl MorphShadeWindow {
             .vexpand(true)
             .build();
 
+        stack.add_named(&calendar_view.root, Some("calendar"));
         stack.add_named(&media_view.root, Some("media"));
+        stack.add_named(&keyboard_view.root, Some("keyboard"));
+        stack.add_named(&notifications_view.root, Some("notifications"));
         stack.add_named(&qs_view.root, Some("qs"));
 
-        // External-policy ScrolledWindow decouples `card`'s animated size from children's min-size,
-        // so `adw::SpringAnimation` can shrink/overshoot smoothly down to 204px (MediaShade)
-        // and expand up to 336px (QuickSettings) with clean rounded-corner clipping!
         let clip_viewport = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::External)
             .vscrollbar_policy(gtk4::PolicyType::External)
@@ -121,13 +131,16 @@ impl MorphShadeWindow {
             fixed,
             card,
             stack,
+            calendar_view,
             media_view,
+            keyboard_view,
+            notifications_view,
             qs_view,
             active: Rc::new(Cell::new(ActiveShade::None)),
             cur_rect: Rc::new(Cell::new(RectF {
-                x: 1400.0,
-                y: 42.0,
-                w: 364.0,
+                x: 0.0,
+                y: 8.0,
+                w: 368.0,
                 h: 204.0,
             })),
             motion,
@@ -136,7 +149,6 @@ impl MorphShadeWindow {
             on_state_change: RefCell::new(None),
         });
 
-        // Click outside the morph card -> close
         let click = gtk4::GestureClick::new();
         {
             let t = Rc::clone(&this);
@@ -150,7 +162,6 @@ impl MorphShadeWindow {
         }
         this.fixed.add_controller(click);
 
-        // Escape key -> close
         let keys = gtk4::EventControllerKey::new();
         {
             let t = Rc::clone(&this);
@@ -191,30 +202,59 @@ impl MorphShadeWindow {
     fn target_rect(&self, shade: ActiveShade) -> RectF {
         let (mon_w, mon_h) = self.monitor_size();
         let avail_h = (mon_h - 34.0).max(200.0);
+        let y_for = |h: f64| {
+            if self.side_by_side_bottom {
+                (avail_h - h - 10.0).max(8.0)
+            } else {
+                8.0
+            }
+        };
+
         match shade {
+            ActiveShade::Calendar => {
+                let (w, h) = (356.0, 424.0);
+                RectF {
+                    x: 12.0,
+                    y: y_for(h),
+                    w,
+                    h,
+                }
+            }
             ActiveShade::Media => {
-                let w = 368.0;
-                let h = 204.0;
-                // Positioned right above/below TopBarMediaPill
-                let x = (mon_w - w - 168.0).max(16.0);
-                let y = if self.side_by_side_bottom {
-                    (avail_h - h - 10.0).max(8.0)
-                } else {
-                    8.0
-                };
-                RectF { x, y, w, h }
+                let (w, h) = (368.0, 204.0);
+                RectF {
+                    x: (mon_w - w - 180.0).max(16.0),
+                    y: y_for(h),
+                    w,
+                    h,
+                }
+            }
+            ActiveShade::Keyboard => {
+                let (w, h) = (280.0, 210.0);
+                RectF {
+                    x: (mon_w - w - 120.0).max(16.0),
+                    y: y_for(h),
+                    w,
+                    h,
+                }
+            }
+            ActiveShade::Notifications => {
+                let (w, h) = (388.0, 440.0);
+                RectF {
+                    x: (mon_w - w - 64.0).max(16.0),
+                    y: y_for(h),
+                    w,
+                    h,
+                }
             }
             ActiveShade::QuickSettings => {
-                let w = 404.0;
-                let h = 336.0;
-                // Positioned right-aligned above/below TopBar Status Pill
-                let x = (mon_w - w - 12.0).max(16.0);
-                let y = if self.side_by_side_bottom {
-                    (avail_h - h - 10.0).max(8.0)
-                } else {
-                    8.0
-                };
-                RectF { x, y, w, h }
+                let (w, h) = (412.0, 430.0);
+                RectF {
+                    x: (mon_w - w - 12.0).max(16.0),
+                    y: y_for(h),
+                    w,
+                    h,
+                }
             }
             ActiveShade::None => self.cur_rect.get(),
         }
@@ -252,17 +292,22 @@ impl MorphShadeWindow {
         }
 
         if target == ActiveShade::QuickSettings {
+            self.qs_view.reset_to_main();
             self.qs_view.refresh_stats();
         }
 
         self.cancel_anims();
         let dst = self.target_rect(target);
 
-        match target {
-            ActiveShade::Media => self.stack.set_visible_child_name("media"),
-            ActiveShade::QuickSettings => self.stack.set_visible_child_name("qs"),
-            ActiveShade::None => {}
-        }
+        let page_name = match target {
+            ActiveShade::Calendar => "calendar",
+            ActiveShade::Media => "media",
+            ActiveShade::Keyboard => "keyboard",
+            ActiveShade::Notifications => "notifications",
+            ActiveShade::QuickSettings => "qs",
+            ActiveShade::None => return,
+        };
+        self.stack.set_visible_child_name(page_name);
 
         let is_morph = prev != ActiveShade::None && self.window.is_visible();
         let src = if is_morph {
@@ -298,8 +343,6 @@ impl MorphShadeWindow {
             )
         };
 
-        // Single coupled spring interpolation (0.0 -> 1.0 with real M3E overshoot!)
-        // drives x, y, width, and height in lockstep on every Wayland frame callback.
         let fixed = self.fixed.clone();
         let card = self.card.clone();
         let cur_rect = Rc::clone(&self.cur_rect);

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 expressive-core = { path = "../expressive-core" }
 gtk4.workspace = true
 gtk4-layer-shell.workspace = true

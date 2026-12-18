@@ -127,6 +127,38 @@ window.background {{
     min-height: 22px;
 }}
 
+.tray-pill {{
+    background-color: @glass_surface;
+    border: 1px solid @glass_border;
+    border-radius: 999px;
+    padding: 0 6px;
+    min-height: 24px;
+}}
+
+.tray-icon-btn {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 999px;
+    padding: 2px 4px;
+    min-width: 20px;
+    min-height: 20px;
+}}
+
+.tray-icon-btn:hover {{
+    background-color: @glass_surface_high;
+}}
+
+.bell-badge {{
+    background-color: @primary;
+    color: @on_primary;
+    border-radius: 999px;
+    font-size: 9px;
+    font-weight: 800;
+    padding: 0 5px;
+    min-height: 14px;
+}}
+
 /* Shared Morphing Shade Card (blurs automatically under Umbriel's `expressive-shade` rule!) */
 .morph-card {{
     background-color: @glass_surface;
@@ -206,7 +238,7 @@ window.background {{
     background-color: alpha(@surface_container_highest, 0.7);
 }}
 
-/* Mini Quick Settings inner styling */
+/* Quick Settings & Shared Subpages */
 .qs-title {{
     font-size: 14px;
     font-weight: 700;
@@ -218,13 +250,59 @@ window.background {{
     color: @on_surface_variant;
 }}
 
-.qs-tile {{
+.tile-title {{
+    font-size: 12px;
+    font-weight: 700;
+}}
+
+.tile-sub {{
+    font-size: 10px;
+    opacity: 0.78;
+}}
+
+.split-tile {{
     background-color: @surface_container_high;
     color: @on_surface;
     border: 1px solid @glass_border;
     border-radius: 18px;
-    padding: 10px 14px;
-    min-height: 52px;
+    min-height: 50px;
+    transition: background-color 220ms cubic-bezier(0.2, 0, 0, 1),
+                color 220ms cubic-bezier(0.2, 0, 0, 1),
+                border-radius 220ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+.split-tile.active {{
+    background-color: @primary;
+    color: @on_primary;
+    border-color: @primary;
+    border-radius: 24px;
+}}
+
+.split-tile-main,
+.split-tile-arrow {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    color: inherit;
+    padding: 6px 10px;
+}}
+
+.split-tile-arrow {{
+    border-left: 1px solid alpha(currentColor, 0.16);
+    min-width: 28px;
+    font-size: 15px;
+    font-weight: 700;
+}}
+
+.qs-tile {{
+    background-color: @surface_container_high;
+    color: @on_surface;
+    border: 1px solid @glass_border;
+    border-radius: 16px;
+    padding: 6px 10px;
+    min-height: 40px;
+    font-size: 11px;
+    font-weight: 600;
     transition: background-color 220ms cubic-bezier(0.2, 0, 0, 1),
                 color 220ms cubic-bezier(0.2, 0, 0, 1),
                 border-radius 220ms cubic-bezier(0.2, 0, 0, 1);
@@ -238,14 +316,156 @@ window.background {{
     background-color: @primary;
     color: @on_primary;
     border-color: @primary;
-    border-radius: 24px;
+    border-radius: 22px;
+}}
+
+.mini-chip {{
+    background-color: @surface_container_high;
+    color: @on_surface;
+    border: 1px solid @glass_border;
+    border-radius: 999px;
+    padding: 2px 9px;
+    min-height: 22px;
+    font-size: 10px;
+    font-weight: 700;
+}}
+
+.mini-chip.active {{
+    background-color: @primary;
+    color: @on_primary;
+    border-color: @primary;
+}}
+
+.list-row {{
+    background-color: @surface_container_low;
+    color: @on_surface;
+    border: 1px solid @glass_border;
+    border-radius: 14px;
+    padding: 7px 11px;
+    font-size: 12px;
+}}
+
+.list-row:hover {{
+    background-color: @surface_container_high;
+}}
+
+.list-row.active {{
+    background-color: @primary_container;
+    color: @on_primary_container;
+    border-color: @primary_soft;
 }}
 
 .qs-stat-box {{
     background-color: @surface_container_low;
     border: 1px solid @glass_border;
     border-radius: 14px;
-    padding: 8px 12px;
+    padding: 6px 10px;
+}}
+
+/* Calendar Shade */
+.cal-weekday {{
+    font-size: 10px;
+    font-weight: 700;
+    color: @on_surface_variant;
+    padding-bottom: 2px;
+}}
+
+.cal-day {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 12px;
+    min-height: 32px;
+    min-width: 32px;
+    padding: 2px;
+    color: @on_surface;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+.cal-day:hover {{
+    background-color: @surface_container_high;
+}}
+
+.cal-day.selected {{
+    background-color: @secondary_container;
+    color: @on_secondary_container;
+}}
+
+.cal-day.today {{
+    background-color: @primary;
+    color: @on_primary;
+    border-radius: 999px;
+    font-weight: 800;
+}}
+
+.cal-dot {{
+    background-color: @tertiary;
+    border-radius: 999px;
+}}
+
+/* Notifications & Toasts */
+.notif-group-card {{
+    background-color: @surface_container_low;
+    border: 1px solid @glass_border;
+    border-radius: 18px;
+    padding: 10px 12px;
+}}
+
+.notif-item-row {{
+    background-color: @surface_container_high;
+    border-radius: 12px;
+    padding: 7px 9px;
+}}
+
+.notif-summary {{
+    font-size: 12px;
+    font-weight: 700;
+    color: @on_surface;
+}}
+
+.toast-card {{
+    background-color: @glass_surface_high;
+    border: 1px solid @glass_border;
+    border-radius: 22px;
+    padding: 11px 14px;
+}}
+
+/* OSD Pill */
+.osd-pill {{
+    background-color: @glass_surface_high;
+    border: 1px solid @glass_border;
+    border-radius: 999px;
+    padding: 0 16px;
+}}
+
+.osd-icon {{
+    font-size: 16px;
+    color: @primary;
+}}
+
+/* System Tray Context Menu */
+.tray-menu-card {{
+    background-color: @glass_surface_high;
+    border: 1px solid @glass_border;
+    border-radius: 18px;
+    padding: 8px;
+}}
+
+.tray-menu-item {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 10px;
+    padding: 5px 10px;
+    min-height: 26px;
+    color: @on_surface;
+    font-size: 12px;
+}}
+
+.tray-menu-item:hover {{
+    background-color: @primary_container;
+    color: @on_primary_container;
 }}
 
 button.flat-icon {{
@@ -253,7 +473,7 @@ button.flat-icon {{
     border: none;
     box-shadow: none;
     padding: 0 6px;
-    min-height: 22px;
+    min-height: 20px;
     color: inherit;
 }}
 "#

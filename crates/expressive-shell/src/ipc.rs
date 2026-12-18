@@ -5,8 +5,12 @@ use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
 pub enum IpcCommand {
+    ToggleCalendar,
     ToggleMedia,
+    ToggleKeyboard,
+    ToggleNotifications,
     ToggleQs,
+    TestNotification,
     CloseShade,
     Quit,
 }
@@ -56,13 +60,29 @@ pub fn spawn_ipc_server(rt: &tokio::runtime::Handle) -> mpsc::UnboundedReceiver<
                 if reader.read_line(&mut line).await.is_ok() {
                     let cmd = line.trim().to_lowercase();
                     let reply = match cmd.as_str() {
+                        "toggle calendar" => {
+                            let _ = tx.send(IpcCommand::ToggleCalendar);
+                            "ok:calendar\n".to_string()
+                        }
                         "toggle media" => {
                             let _ = tx.send(IpcCommand::ToggleMedia);
                             "ok:media\n".to_string()
                         }
+                        "toggle keyboard" => {
+                            let _ = tx.send(IpcCommand::ToggleKeyboard);
+                            "ok:keyboard\n".to_string()
+                        }
+                        "toggle notifications" | "toggle notifs" => {
+                            let _ = tx.send(IpcCommand::ToggleNotifications);
+                            "ok:notifications\n".to_string()
+                        }
                         "toggle qs" | "toggle quicksettings" => {
                             let _ = tx.send(IpcCommand::ToggleQs);
                             "ok:qs\n".to_string()
+                        }
+                        "test-notification" | "testnotification" => {
+                            let _ = tx.send(IpcCommand::TestNotification);
+                            "ok:sent\n".to_string()
                         }
                         "close" => {
                             let _ = tx.send(IpcCommand::CloseShade);
@@ -76,8 +96,7 @@ pub fn spawn_ipc_server(rt: &tokio::runtime::Handle) -> mpsc::UnboundedReceiver<
                             let _ = tx.send(IpcCommand::Quit);
                             "ok:quitting\n".to_string()
                         }
-                        _ => "err:unknown command (try: toggle media | toggle qs | stats | quit)\n"
-                            .to_string(),
+                        _ => "err:unknown command (try: toggle calendar|media|keyboard|notifications|qs | test-notification | stats | quit)\n".to_string(),
                     };
                     let _ = write_half.write_all(reply.as_bytes()).await;
                 }

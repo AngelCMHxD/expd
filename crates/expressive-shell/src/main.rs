@@ -1,16 +1,31 @@
 mod cairo_helpers;
+mod calendar_shade;
 mod ipc;
+mod keyboard_shade;
 mod media_shade;
-mod mini_qs;
 mod morph;
+mod notifications_shade;
+mod osd;
+mod quick_settings;
 mod style;
+mod toasts;
 mod topbar;
+mod tray_menu;
 
+use expressive_core::audio;
 use expressive_core::audio_viz;
+use expressive_core::backlight;
+use expressive_core::bluetooth;
+use expressive_core::calendar;
 use expressive_core::config::ShellConfig;
 use expressive_core::mpris;
+use expressive_core::network;
+use expressive_core::notifications::{self, NotificationEvent};
+use expressive_core::power_profiles;
 use expressive_core::theme::{self, Palette};
+use expressive_core::tray;
 use expressive_core::umbriel;
+use expressive_core::upower;
 use gtk4::glib;
 use gtk4::prelude::*;
 use ipc::IpcCommand;
@@ -18,6 +33,8 @@ use libadwaita as adw;
 use morph::{ActiveShade, MorphShadeWindow};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use topbar::TopBarCallbacks;
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -29,7 +46,7 @@ fn main() -> anyhow::Result<()> {
 
     let args: Vec<String> = std::env::args().collect();
 
-    // Fast CLI IPC dispatch (`expressive-shell toggle media`, `toggle qs`, `stats`, `quit`)
+    // Fast CLI IPC dispatch (`expressive-shell toggle qs`, `stats`, `test-notification`, `quit`)
     if args.len() >= 2 && !args[1].starts_with("--") {
         let cmd = args[1..].join(" ");
         match ipc::send_cli_command(&cmd) {
@@ -46,7 +63,7 @@ fn main() -> anyhow::Result<()> {
 
     let side_by_side = args.iter().any(|a| a == "--side-by-side");
 
-    // Shared background Tokio runtime for all async Linux plumbing (zero subprocess polling)
+    // Shared background Tokio runtime for all async Linux plumbing (zero subprocess polling!)
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -58,10 +75,19 @@ fn main() -> anyhow::Result<()> {
     let umbriel_rx = umbriel::spawn_umbriel_watcher(&rt_handle);
     let mpris_handle = mpris::spawn_mpris(&rt_handle);
     let viz_handle = audio_viz::spawn_audio_visualizer();
+    let audio_handle = Rc::new(audio::spawn_audio());
+    let backlight_handle = Rc::new(backlight::spawn_backlight(&rt_handle));
+    let upower_rx = upower::spawn_upower(&rt_handle);
+    let net_handle = Rc::new(network::spawn_network(&rt_handle));
+    let bt_handle = Rc::new(bluetooth::spawn_bluetooth(&rt_handle));
+    let ppd_handle = Rc::new(power_profiles::spawn_power_profiles(&rt_handle));
+    let notif_handle = notifications::spawn_notifications(&rt_handle);
+    let cal_handle = Rc::new(calendar::spawn_calendar(&rt_handle));
+    let tray_handle = tray::spawn_tray(&rt_handle);
     let ipc_rx = ipc::spawn_ipc_server(&rt_handle);
 
     let app = adw::Application::builder()
-        .application_id("dev.expressiveshell.v2.poc")
+        .application_id("dev.expressiveshell.v2")
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
         .build();
 
@@ -72,6 +98,7 @@ fn main() -> anyhow::Result<()> {
     let mpris_cmd_tx = mpris_handle.cmd_tx;
     let viz_rx = RefCell::new(Some(viz_handle.spectrum_rx.clone()));
     let viz_handle = Rc::new(viz_handle);
+    let upower_rx = RefCell::new(Some(upower_rx));
     let ipc_rx = RefCell::new(Some(ipc_rx));
 
     app.connect_activate(move |app| {
@@ -79,6 +106,7 @@ fn main() -> anyhow::Result<()> {
         let umbriel_rx = umbriel_rx.borrow_mut().take().expect("single activate");
         let mpris_rx = mpris_rx.borrow_mut().take().expect("single activate");
         let viz_rx = viz_rx.borrow_mut().take().expect("single activate");
+        let upower_rx = upower_rx.borrow_mut().take().expect("single activate");
         let mut ipc_rx = ipc_rx.borrow_mut().take().expect("single activate");
 
         let css_provider = gtk4::CssProvider::new();
@@ -105,7 +133,10 @@ fn main() -> anyhow::Result<()> {
         let shade_slot: Rc<RefCell<Option<Rc<MorphShadeWindow>>>> = Rc::new(RefCell::new(None));
         let bar_slot: Rc<RefCell<Option<Rc<topbar::TopBarWindow>>>> = Rc::new(RefCell::new(None));
 
-        // Build MediaShade view
+        // 1. CalendarShade
+        let calendar_view = calendar_shade::CalendarShadeView::new(Rc::clone(&cal_handle));
+
+        // 2. MediaShade
         let shade_slot_qs = Rc::clone(&shade_slot);
         let media_view = media_shade::MediaShadeView::new(
             initial_palette.primary_rgb,
@@ -117,8 +148,30 @@ fn main() -> anyhow::Result<()> {
             },
         );
 
-        // Build MiniQuickSettings view (with live Dark/Light CSS reload + FFT toggle!)
-        let shade_slot_m = Rc::clone(&shade_slot);
+        // 3. KeyboardShade
+        let keyboard_view = keyboard_shade::KeyboardShadeView::new(rt_handle.clone());
+
+        // 4. NotificationsShade
+        let shade_slot_dnd_n = Rc::clone(&shade_slot);
+        let bar_slot_dnd_n = Rc::clone(&bar_slot);
+        let nh_for_n = Arc::clone(&notif_handle);
+        let notifications_view = notifications_shade::NotificationsShadeView::new(
+            Arc::clone(&notif_handle),
+            rt_handle.clone(),
+            move |dnd| {
+                if let Some(sh) = shade_slot_dnd_n.borrow().as_ref() {
+                    sh.qs_view.set_dnd_visual(dnd);
+                }
+                if let Some(b) = bar_slot_dnd_n.borrow().as_ref() {
+                    b.update_notifications_badge(nh_for_n.history_rx.borrow().len(), dnd);
+                }
+            },
+        );
+
+        // 5. QuickSettingsShade
+        let nh_qs_dnd = Arc::clone(&notif_handle);
+        let shade_slot_dnd_q = Rc::clone(&shade_slot);
+        let bar_slot_dnd_q = Rc::clone(&bar_slot);
         let dark_mode_cb = Rc::clone(&dark_mode);
         let cfg_dark = Rc::clone(&cfg_rc);
         let css_dark = css_provider.clone();
@@ -128,12 +181,41 @@ fn main() -> anyhow::Result<()> {
         let viz_handle_cb = Rc::clone(&viz_handle);
         let bar_viz_cb = Rc::clone(&bar_slot);
 
-        let qs_view = mini_qs::MiniQsView::new(
+        let osd_win = osd::OsdWindow::new(app, &initial_palette, side_by_side);
+        let toasts_win = toasts::NotificationToastsWindow::new(
+            app,
             &initial_palette,
+            Arc::clone(&notif_handle),
+            rt_handle.clone(),
+            side_by_side,
+        );
+        let tray_menu_win = tray_menu::TrayContextMenuWindow::new(
+            app,
+            Arc::clone(&tray_handle),
+            rt_handle.clone(),
+            side_by_side,
+        );
+
+        let osd_dark = Rc::clone(&osd_win);
+        let toasts_dark = Rc::clone(&toasts_win);
+
+        let qs_view = quick_settings::QuickSettingsView::new(
+            &initial_palette,
+            Rc::clone(&audio_handle),
+            Rc::clone(&backlight_handle),
+            Rc::clone(&net_handle),
+            Rc::clone(&bt_handle),
+            Rc::clone(&ppd_handle),
             move || {
-                if let Some(sh) = shade_slot_m.borrow().as_ref() {
-                    sh.open_or_morph(ActiveShade::Media);
+                let next = !nh_qs_dnd.dnd();
+                nh_qs_dnd.set_dnd(next);
+                if let Some(sh) = shade_slot_dnd_q.borrow().as_ref() {
+                    sh.notifications_view.set_dnd_visual(next);
                 }
+                if let Some(b) = bar_slot_dnd_q.borrow().as_ref() {
+                    b.update_notifications_badge(nh_qs_dnd.history_rx.borrow().len(), next);
+                }
+                next
             },
             move || {
                 let next_dark = !dark_mode_cb.get();
@@ -151,6 +233,8 @@ fn main() -> anyhow::Result<()> {
                 if let Some(b) = bar_dark.borrow().as_ref() {
                     b.update_palette(&pal);
                 }
+                osd_dark.update_palette(&pal);
+                toasts_dark.update_palette(&pal);
             },
             move |enabled| {
                 viz_user_cb.set(enabled);
@@ -165,40 +249,59 @@ fn main() -> anyhow::Result<()> {
 
         let motion = cfg_rc.borrow().motion.clone();
 
-        // Build Shared Morphing Shade Window (`expressive-shade`)
+        // 5-way Shared Morphing Top Shade Window
         let shade_win = MorphShadeWindow::new(
             app,
             motion.clone(),
             side_by_side,
+            calendar_view,
             media_view,
+            keyboard_view,
+            notifications_view,
             qs_view,
         );
         *shade_slot.borrow_mut() = Some(Rc::clone(&shade_win));
 
-        // Build TopBar (`expressive-topbar`)
-        let sh_m = Rc::clone(&shade_win);
-        let sh_q = Rc::clone(&shade_win);
+        // Full TopBar
+        let sh_cal = Rc::clone(&shade_win);
+        let sh_med = Rc::clone(&shade_win);
+        let sh_kb = Rc::clone(&shade_win);
+        let sh_not = Rc::clone(&shade_win);
+        let sh_qs = Rc::clone(&shade_win);
+        let tm_open = Rc::clone(&tray_menu_win);
+        let sh_close_for_tray = Rc::clone(&shade_win);
+
         let topbar = topbar::TopBarWindow::new(
             app,
             &initial_palette,
             motion,
             rt_handle.clone(),
+            Arc::clone(&tray_handle),
             side_by_side,
-            move || sh_m.toggle(ActiveShade::Media),
-            move || sh_q.toggle(ActiveShade::QuickSettings),
+            TopBarCallbacks {
+                on_toggle_calendar: Box::new(move || sh_cal.toggle(ActiveShade::Calendar)),
+                on_toggle_media: Box::new(move || sh_med.toggle(ActiveShade::Media)),
+                on_toggle_keyboard: Box::new(move || sh_kb.toggle(ActiveShade::Keyboard)),
+                on_toggle_notifications: Box::new(move || {
+                    sh_not.toggle(ActiveShade::Notifications)
+                }),
+                on_toggle_qs: Box::new(move || sh_qs.toggle(ActiveShade::QuickSettings)),
+                on_tray_menu: Box::new(move |item, x| {
+                    sh_close_for_tray.close();
+                    tm_open.open_for_item(&item, x);
+                }),
+            },
         );
         *bar_slot.borrow_mut() = Some(Rc::clone(&topbar));
 
         {
             let tb = Rc::clone(&topbar);
-            shade_win.set_on_state_change(move |st| {
-                tb.set_active_shade(st);
-            });
+            shade_win.set_on_state_change(move |st| tb.set_active_shade(st));
         }
 
         topbar.window.present();
 
-        // 1 Hz clock + live PSS/RSS badge refresh
+        // 1 Hz clock + live PSS badge
         {
             let tb = Rc::clone(&topbar);
             let sh = Rc::clone(&shade_win);
@@ -211,7 +314,10 @@ fn main() -> anyhow::Result<()> {
             });
         }
 
-        // Bridge `expressive-core` watch channels onto GTK's main loop cleanly (no polling!)
+        // =====================================================================
+        // Reactive Bridges (Zero polling on GTK main thread!)
+        // =====================================================================
+        // Palette hot-reload
         {
             let mut rx = palette_rx;
             let cfg_c = Rc::clone(&cfg_rc);
@@ -219,6 +325,8 @@ fn main() -> anyhow::Result<()> {
             let css_c = css_provider.clone();
             let tb = Rc::clone(&topbar);
             let sh = Rc::clone(&shade_win);
+            let ow = Rc::clone(&osd_win);
+            let tw = Rc::clone(&toasts_win);
             glib::spawn_future_local(async move {
                 while rx.changed().await.is_ok() {
                     let pal = Palette::load(dark_c.get());
@@ -229,26 +337,32 @@ fn main() -> anyhow::Result<()> {
                     css_c.load_from_string(&css);
                     tb.update_palette(&pal);
                     sh.update_palette(&pal);
+                    ow.update_palette(&pal);
+                    tw.update_palette(&pal);
                 }
             });
         }
 
+        // Umbriel workspaces + keyboard layouts
         {
             let mut rx = umbriel_rx;
             let tb = Rc::clone(&topbar);
+            let sh = Rc::clone(&shade_win);
             glib::spawn_future_local(async move {
-                // Apply initial state if already populated
-                let initial = rx.borrow().clone();
-                if !initial.workspaces.is_empty() {
-                    tb.update_workspaces(&initial.workspaces);
-                }
-                while rx.changed().await.is_ok() {
+                loop {
                     let st = rx.borrow().clone();
-                    tb.update_workspaces(&st.workspaces);
+                    if !st.workspaces.is_empty() || !st.keyboard_layouts.is_empty() {
+                        tb.update_umbriel(&st);
+                        sh.keyboard_view.update(&st);
+                    }
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
                 }
             });
         }
 
+        // MPRIS + PipeWire FFT gating
         {
             let mut rx = mpris_rx;
             let tb = Rc::clone(&topbar);
@@ -268,25 +382,234 @@ fn main() -> anyhow::Result<()> {
             });
         }
 
+        // 24-band FFT spectrum
         {
             let mut rx = viz_rx;
             let tb = Rc::clone(&topbar);
             glib::spawn_future_local(async move {
                 while rx.changed().await.is_ok() {
-                    let spec = *rx.borrow();
-                    tb.update_spectrum(spec);
+                    tb.update_spectrum(*rx.borrow());
                 }
             });
         }
 
+        // Native PipeWire-Pulse Audio + OSD
+        {
+            let mut rx = audio_handle.state_rx.clone();
+            let tb = Rc::clone(&topbar);
+            let sh = Rc::clone(&shade_win);
+            let ow = Rc::clone(&osd_win);
+            glib::spawn_future_local(async move {
+                let mut prev_vol = -1.0f64;
+                let mut prev_mute = false;
+                loop {
+                    let st = rx.borrow().clone();
+                    if st.connected {
+                        tb.update_audio(&st);
+                        sh.qs_view.update_audio(&st);
+                        if prev_vol >= 0.0
+                            && ((st.volume - prev_vol).abs() > 0.008 || st.muted != prev_mute)
+                            && sh.active() != ActiveShade::QuickSettings
+                        {
+                            let ic = if st.muted || st.volume <= 0.005 {
+                                "󰖁"
+                            } else {
+                                "󰕾"
+                            };
+                            ow.show(ic, st.volume, st.muted);
+                        }
+                        prev_vol = st.volume;
+                        prev_mute = st.muted;
+                    }
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        // Native Backlight + OSD
+        {
+            let mut rx = backlight_handle.state_rx.clone();
+            let sh = Rc::clone(&shade_win);
+            let ow = Rc::clone(&osd_win);
+            glib::spawn_future_local(async move {
+                let mut prev_bri = -1.0f64;
+                loop {
+                    let st = rx.borrow().clone();
+                    sh.qs_view.update_backlight(&st);
+                    if st.available
+                        && prev_bri >= 0.0
+                        && (st.brightness - prev_bri).abs() > 0.008
+                        && sh.active() != ActiveShade::QuickSettings
+                    {
+                        ow.show("󰃠", st.brightness, false);
+                    }
+                    if st.available {
+                        prev_bri = st.brightness;
+                    }
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        // UPower Battery
+        {
+            let mut rx = upower_rx;
+            let tb = Rc::clone(&topbar);
+            glib::spawn_future_local(async move {
+                loop {
+                    let st = rx.borrow().clone();
+                    tb.update_battery(&st);
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        // NetworkManager
+        {
+            let mut rx = net_handle.state_rx.clone();
+            let tb = Rc::clone(&topbar);
+            let sh = Rc::clone(&shade_win);
+            glib::spawn_future_local(async move {
+                loop {
+                    let st = rx.borrow().clone();
+                    tb.update_network(&st);
+                    sh.qs_view.update_network(&st);
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        // BlueZ
+        {
+            let mut rx = bt_handle.state_rx.clone();
+            let tb = Rc::clone(&topbar);
+            let sh = Rc::clone(&shade_win);
+            glib::spawn_future_local(async move {
+                loop {
+                    let st = rx.borrow().clone();
+                    tb.update_bluetooth(&st);
+                    sh.qs_view.update_bluetooth(&st);
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        // Power Profiles
+        {
+            let mut rx = ppd_handle.state_rx.clone();
+            let sh = Rc::clone(&shade_win);
+            glib::spawn_future_local(async move {
+                loop {
+                    let st = rx.borrow().clone();
+                    sh.qs_view.update_power_profile(&st);
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        // Calendar (GOA + cache)
+        {
+            let mut rx = cal_handle.state_rx.clone();
+            let sh = Rc::clone(&shade_win);
+            glib::spawn_future_local(async move {
+                loop {
+                    let st = rx.borrow().clone();
+                    sh.calendar_view.update(&st);
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        // System Tray (SNI)
+        {
+            let mut rx = tray_handle.items_rx.clone();
+            let tb = Rc::clone(&topbar);
+            glib::spawn_future_local(async move {
+                loop {
+                    let items = rx.borrow().clone();
+                    tb.update_tray(&items);
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        // Notifications history + live Toasts
+        {
+            let mut rx = notif_handle.history_rx.clone();
+            let nh = Arc::clone(&notif_handle);
+            let tb = Rc::clone(&topbar);
+            let sh = Rc::clone(&shade_win);
+            glib::spawn_future_local(async move {
+                loop {
+                    let entries = rx.borrow().clone();
+                    tb.update_notifications_badge(entries.len(), nh.dnd());
+                    sh.notifications_view.update(&entries);
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        {
+            let mut ev_rx = notif_handle.subscribe_events();
+            let tw = Rc::clone(&toasts_win);
+            let sh = Rc::clone(&shade_win);
+            glib::spawn_future_local(async move {
+                while let Ok(ev) = ev_rx.recv().await {
+                    match ev {
+                        NotificationEvent::Added(entry) => {
+                            if sh.active() != ActiveShade::Notifications {
+                                tw.push_toast(&entry);
+                            }
+                        }
+                        NotificationEvent::Closed(id) => tw.remove_toast(id),
+                    }
+                }
+            });
+        }
+
+        // CLI IPC listener
         {
             let sh = Rc::clone(&shade_win);
+            let nh = Arc::clone(&notif_handle);
+            let rt_c = rt_handle.clone();
             let app_c = app.clone();
             glib::spawn_future_local(async move {
                 while let Some(cmd) = ipc_rx.recv().await {
                     match cmd {
+                        IpcCommand::ToggleCalendar => sh.toggle(ActiveShade::Calendar),
                         IpcCommand::ToggleMedia => sh.toggle(ActiveShade::Media),
+                        IpcCommand::ToggleKeyboard => sh.toggle(ActiveShade::Keyboard),
+                        IpcCommand::ToggleNotifications => sh.toggle(ActiveShade::Notifications),
                         IpcCommand::ToggleQs => sh.toggle(ActiveShade::QuickSettings),
+                        IpcCommand::TestNotification => {
+                            let nh = Arc::clone(&nh);
+                            rt_c.spawn(async move {
+                                nh.push_local(
+                                    "Expressive Shell",
+                                    "dialog-information",
+                                    "Hello from Rust v2!",
+                                    "Native D-Bus notifications & Cairo countdown rings are live.",
+                                )
+                                .await;
+                            });
+                        }
                         IpcCommand::CloseShade => sh.close(),
                         IpcCommand::Quit => app_c.quit(),
                     }
@@ -296,11 +619,10 @@ fn main() -> anyhow::Result<()> {
 
         let (pss, rss) = expressive_core::read_self_memory_mib();
         tracing::info!(
-            "Expressive Shell v2 PoC ready (side_by_side={side_by_side}) — initial PSS={pss:.1} MiB, RSS={rss:.1} MiB"
+            "Expressive Shell v2 ready (side_by_side={side_by_side}) — initial PSS={pss:.1} MiB, RSS={rss:.1} MiB"
         );
     });
 
-    // Pass empty argv to GTK so our custom flags (`--side-by-side`) aren't rejected by GtkApplication
     app.run_with_args::<&str>(&[]);
     drop(rt);
     Ok(())
