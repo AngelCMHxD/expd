@@ -1,0 +1,30 @@
+pub mod audio_viz;
+pub mod config;
+pub mod mpris;
+pub mod theme;
+pub mod umbriel;
+
+/// Read live PSS and RSS (in MiB) for the current process from `/proc/self/smaps_rollup`.
+pub fn read_self_memory_mib() -> (f64, f64) {
+    let Ok(content) = std::fs::read_to_string("/proc/self/smaps_rollup") else {
+        return (0.0, 0.0);
+    };
+    let mut pss_kb = 0.0f64;
+    let mut rss_kb = 0.0f64;
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("Pss:") {
+            pss_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0);
+        } else if let Some(rest) = line.strip_prefix("Rss:") {
+            rss_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0);
+        }
+    }
+    (pss_kb / 1024.0, rss_kb / 1024.0)
+}

@@ -1,0 +1,17 @@
+[package]
+name = "expressive-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+expressive-core = { path = "../expressive-core" }
+gtk4.workspace = true
+gtk4-layer-shell.workspace = true
+libadwaita.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
