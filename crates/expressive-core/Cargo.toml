@@ -6,9 +6,12 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 dirs.workspace = true
+libpulse-binding.workspace = true
 notify.workspace = true
 pipewire.workspace = true
+reqwest.workspace = true
 rustfft.workspace = true
 serde.workspace = true
 serde_json.workspace = true

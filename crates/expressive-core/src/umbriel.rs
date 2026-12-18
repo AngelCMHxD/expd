@@ -51,12 +51,90 @@ pub struct WindowInfo {
 pub struct UmbrielState {
     pub workspaces: Vec<Workspace>,
     pub windows: Vec<WindowInfo>,
+    pub overview_open: bool,
+    pub keyboard_layouts: Vec<String>,
+    pub current_keyboard_layout_index: usize,
+}
+
+impl UmbrielState {
+    pub fn current_layout_name(&self) -> &str {
+        self.keyboard_layouts
+            .get(self.current_keyboard_layout_index)
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    pub fn current_layout_code(&self) -> String {
+        layout_short_code(self.current_layout_name(), &self.keyboard_layouts)
+    }
+
+    pub fn has_multiple_layouts(&self) -> bool {
+        self.keyboard_layouts.len() > 1
+    }
+}
+
+pub fn layout_short_code(name: &str, all_layouts: &[String]) -> String {
+    let s = name.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let low = s.to_lowercase();
+    if low.contains("uk") || low.contains("united kingdom") || low.contains("british") {
+        return "GB".into();
+    }
+    if low.contains("english (us") || low == "us" || low.contains("american") {
+        return "US".into();
+    }
+    if low.contains("latin american") {
+        let has_other_es = all_layouts.iter().any(|l| {
+            let ll = l.to_lowercase();
+            ll.contains("spanish") && !ll.contains("latin")
+        });
+        return if has_other_es { "LA" } else { "ES" }.into();
+    }
+    if low.contains("spanish") {
+        return "ES".into();
+    }
+    if low.contains("french") {
+        return "FR".into();
+    }
+    if low.contains("german") {
+        return "DE".into();
+    }
+    if low.contains("portuguese") || low.contains("brazil") {
+        return "BR".into();
+    }
+    if low.contains("japanese") {
+        return "JP".into();
+    }
+    if low.contains("russian") {
+        return "RU".into();
+    }
+    s.chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase()
 }
 
 #[derive(Deserialize)]
 struct SubscribeEnvelope {
     event: String,
     data: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct KeyboardLayoutPayload {
+    #[serde(default)]
+    names: Vec<String>,
+    #[serde(default)]
+    current_index: usize,
+}
+
+#[derive(Deserialize)]
+struct OverviewPayload {
+    #[serde(default)]
+    open: bool,
 }
 
 pub fn socket_path() -> Option<PathBuf> {
@@ -83,7 +161,7 @@ pub fn spawn_umbriel_watcher(rt: &tokio::runtime::Handle) -> watch::Receiver<Umb
 
             match UnixStream::connect(&path).await {
                 Ok(mut stream) => {
-                    let sub_req = "{\"cmd\":\"subscribe\",\"events\":[\"workspaces\",\"windows\"]}\n";
+                    let sub_req = "{\"cmd\":\"subscribe\",\"events\":[\"workspaces\",\"windows\",\"overview\",\"keyboard_layout\"]}\n";
                     if let Err(err) = stream.write_all(sub_req.as_bytes()).await {
                         tracing::warn!("Umbriel subscribe write failed: {err}");
                         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
@@ -97,12 +175,13 @@ pub fn spawn_umbriel_watcher(rt: &tokio::runtime::Handle) -> watch::Receiver<Umb
                             continue;
                         }
                         if let Ok(env) = serde_json::from_str::<SubscribeEnvelope>(trimmed) {
+                            let mut changed = false;
                             match env.event.as_str() {
                                 "workspaces" => {
                                     if let Ok(ws) = serde_json::from_value::<Vec<Workspace>>(env.data)
                                     {
                                         state.workspaces = ws;
-                                        let _ = tx.send(state.clone());
+                                        changed = true;
                                     }
                                 }
                                 "windows" => {
@@ -110,10 +189,30 @@ pub fn spawn_umbriel_watcher(rt: &tokio::runtime::Handle) -> watch::Receiver<Umb
                                         serde_json::from_value::<Vec<WindowInfo>>(env.data)
                                     {
                                         state.windows = wins;
-                                        let _ = tx.send(state.clone());
+                                        changed = true;
+                                    }
+                                }
+                                "overview" => {
+                                    if let Ok(ov) =
+                                        serde_json::from_value::<OverviewPayload>(env.data)
+                                    {
+                                        state.overview_open = ov.open;
+                                        changed = true;
+                                    }
+                                }
+                                "keyboard_layout" => {
+                                    if let Ok(kl) =
+                                        serde_json::from_value::<KeyboardLayoutPayload>(env.data)
+                                    {
+                                        state.keyboard_layouts = kl.names;
+                                        state.current_keyboard_layout_index = kl.current_index;
+                                        changed = true;
                                     }
                                 }
                                 _ => {}
+                            }
+                            if changed {
+                                let _ = tx.send(state.clone());
                             }
                         }
                     }
@@ -144,4 +243,15 @@ pub async fn send_action(action: &str) -> anyhow::Result<()> {
     let mut reader = BufReader::new(stream);
     let _ = reader.read_line(&mut resp).await;
     Ok(())
+}
+
+/// Cycle Umbriel keyboard layout directly to a specific index.
+pub async fn select_keyboard_layout(current_idx: usize, target_idx: usize, count: usize) {
+    if count <= 1 {
+        return;
+    }
+    let steps = (target_idx + count - (current_idx % count)) % count;
+    for _ in 0..steps {
+        let _ = send_action("keyboard-layout-next").await;
+    }
 }
