@@ -167,6 +167,11 @@ impl MorphShadeWindow {
             let t = Rc::clone(&this);
             keys.connect_key_pressed(move |_, key, _, _| {
                 if key == gtk4::gdk::Key::Escape {
+                    if t.active.get() == ActiveShade::QuickSettings
+                        && t.qs_view.go_back_if_subpage()
+                    {
+                        return gtk4::glib::Propagation::Stop;
+                    }
                     t.close();
                     return gtk4::glib::Propagation::Stop;
                 }
@@ -210,6 +215,14 @@ impl MorphShadeWindow {
             let t = Rc::clone(&this);
             this.notifications_view.set_on_height_change(move |_| {
                 if t.active.get() == ActiveShade::Notifications && t.window.is_visible() {
+                    t.spring_to_current_target();
+                }
+            });
+        }
+        {
+            let t = Rc::clone(&this);
+            this.qs_view.set_on_height_change(move |_| {
+                if t.active.get() == ActiveShade::QuickSettings && t.window.is_visible() {
                     t.spring_to_current_target();
                 }
             });
@@ -297,7 +310,11 @@ impl MorphShadeWindow {
                 }
             }
             ActiveShade::QuickSettings => {
-                let (w, h) = (412.0, 430.0);
+                let w = 372.0;
+                let h = self
+                    .qs_view
+                    .preferred_height()
+                    .clamp(320.0, avail_h - 24.0);
                 RectF {
                     x: (mon_w - w - 12.0).max(16.0),
                     y: y_for(h),

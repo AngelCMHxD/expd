@@ -341,7 +341,7 @@ button.bell-pill {{
 /* Quick Settings & Shared Subpages */
 .qs-title {{
     font-size: 14px;
-    font-weight: 700;
+    font-weight: 600;
     color: @on_surface;
 }}
 
@@ -350,116 +350,268 @@ button.bell-pill {{
     color: @on_surface_variant;
 }}
 
+.qs-section-label {{
+    font-size: 11px;
+    font-weight: 600;
+    color: @on_surface_variant;
+}}
+
+button.qs-hdr-btn {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 16px;
+    padding: 0;
+    margin: 0;
+    min-width: 32px;
+    min-height: 32px;
+    color: @on_surface;
+    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.qs-hdr-btn:hover {{
+    background-color: @surface_container_highest;
+}}
+
+button.qs-power-btn {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 16px;
+    padding: 0 9px;
+    margin: 0;
+    min-height: 32px;
+    color: @on_surface;
+    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.qs-power-btn:hover {{
+    background-color: @surface_container_highest;
+}}
+
+.qs-power-chev {{
+    color: @on_surface_variant;
+    font-size: 12px;
+}}
+
+button.qs-circle-btn {{
+    background-color: @surface_container_high;
+    color: @on_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 17px;
+    padding: 0;
+    margin: 0;
+    min-width: 34px;
+    min-height: 34px;
+    transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+                color 160ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.qs-circle-btn:hover {{
+    background-color: @surface_container_highest;
+}}
+
+button.qs-circle-btn.active {{
+    background-color: @primary_container;
+    color: @on_primary_container;
+}}
+
+button.qs-circle-btn.active:hover {{
+    background-color: alpha(@primary_container, 0.90);
+}}
+
+button.qs-circle-btn.danger {{
+    background-color: @error;
+    color: @surface;
+}}
+
+button.qs-sub-hdr-btn {{
+    background-color: @surface_container_high;
+    color: @on_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 16px;
+    padding: 0;
+    margin: 0;
+    min-width: 32px;
+    min-height: 32px;
+    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.qs-sub-hdr-btn:hover {{
+    background-color: @surface_container_highest;
+}}
+
 .tile-title {{
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 600;
 }}
 
 .tile-sub {{
     font-size: 10px;
-    opacity: 0.78;
+    color: @on_surface_variant;
 }}
 
-.split-tile {{
+/* M3E SplitTile: full pill (31px) when inactive -> expressive rounded-rect (20px) in primaryContainer when active */
+.qs-split-tile {{
     background-color: @surface_container_high;
     color: @on_surface;
-    border: 1px solid @glass_border;
-    border-radius: 18px;
-    min-height: 50px;
-    transition: background-color 220ms cubic-bezier(0.2, 0, 0, 1),
-                color 220ms cubic-bezier(0.2, 0, 0, 1),
-                border-radius 220ms cubic-bezier(0.2, 0, 0, 1);
-}}
-
-.split-tile.active {{
-    background-color: @primary;
-    color: @on_primary;
-    border-color: @primary;
-    border-radius: 24px;
-}}
-
-.split-tile-main,
-.split-tile-arrow {{
-    background: transparent;
     border: none;
-    box-shadow: none;
-    color: inherit;
-    padding: 6px 10px;
+    border-radius: 31px;
+    min-height: 62px;
+    padding: 0 11px 0 8px;
+    transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1),
+                color 180ms cubic-bezier(0.2, 0, 0, 1),
+                border-radius 260ms cubic-bezier(0.2, 0.9, 0.3, 1.15);
 }}
 
-.split-tile-arrow {{
-    border-left: 1px solid alpha(currentColor, 0.16);
-    min-width: 28px;
-    font-size: 15px;
-    font-weight: 700;
-}}
-
-.qs-tile {{
-    background-color: @surface_container_high;
-    color: @on_surface;
-    border: 1px solid @glass_border;
-    border-radius: 16px;
-    padding: 6px 10px;
-    min-height: 40px;
-    font-size: 11px;
-    font-weight: 600;
-    transition: background-color 220ms cubic-bezier(0.2, 0, 0, 1),
-                color 220ms cubic-bezier(0.2, 0, 0, 1),
-                border-radius 220ms cubic-bezier(0.2, 0, 0, 1);
-}}
-
-.qs-tile:hover {{
+.qs-split-tile:hover {{
     background-color: @surface_container_highest;
 }}
 
-.qs-tile.active {{
+.qs-split-tile.active {{
+    background-color: @primary_container;
+    color: @on_primary_container;
+    border-radius: 20px;
+}}
+
+.qs-split-tile.active:hover {{
+    background-color: alpha(@primary_container, 0.92);
+}}
+
+.qs-split-tile.active .tile-sub {{
+    color: alpha(@on_primary_container, 0.78);
+}}
+
+.qs-split-chev {{
+    color: @on_surface_variant;
+    font-size: 14px;
+}}
+
+.qs-split-tile.active .qs-split-chev {{
+    color: alpha(@on_primary_container, 0.72);
+}}
+
+/* Concentric left toggle circle/squircle inside SplitTile */
+button.qs-split-icon-btn {{
+    background-color: @surface_container_highest;
+    color: @on_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 23px;
+    padding: 0;
+    margin: 0;
+    min-width: 46px;
+    min-height: 46px;
+    transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+                color 160ms cubic-bezier(0.2, 0, 0, 1),
+                border-radius 260ms cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}}
+
+button.qs-split-icon-btn:hover {{
+    background-color: @outline_variant;
+}}
+
+.qs-split-tile.active button.qs-split-icon-btn {{
+    background-color: alpha(@primary, 0.24);
+    color: @on_primary_container;
+    border-radius: 12px;
+}}
+
+.qs-split-tile.active button.qs-split-icon-btn:hover {{
     background-color: @primary;
     color: @on_primary;
-    border-color: @primary;
-    border-radius: 22px;
+}}
+
+/* M3E WideTile: full pill (29px) when inactive -> expressive squircle (18px) in primary when active */
+button.qs-wide-tile {{
+    background-color: @surface_container_high;
+    color: @on_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 29px;
+    padding: 0 14px 0 15px;
+    margin: 0;
+    min-height: 58px;
+    transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1),
+                color 180ms cubic-bezier(0.2, 0, 0, 1),
+                border-radius 260ms cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}}
+
+button.qs-wide-tile:hover {{
+    background-color: @surface_container_highest;
+}}
+
+button.qs-wide-tile.active {{
+    background-color: @primary;
+    color: @on_primary;
+    border-radius: 18px;
+}}
+
+button.qs-wide-tile.active:hover {{
+    background-color: alpha(@primary, 0.92);
+}}
+
+button.qs-wide-tile.active .tile-sub {{
+    color: alpha(@on_primary, 0.78);
+}}
+
+.qs-wide-icon {{
+    font-size: 18px;
+}}
+
+.qs-footer-text {{
+    font-size: 10px;
+    font-weight: 500;
+    color: @on_surface_variant;
 }}
 
 .mini-chip {{
     background-color: @surface_container_high;
     color: @on_surface;
-    border: 1px solid @glass_border;
+    border: none;
+    box-shadow: none;
     border-radius: 999px;
-    padding: 2px 9px;
-    min-height: 22px;
+    padding: 2px 10px;
+    min-height: 24px;
     font-size: 10px;
-    font-weight: 700;
+    font-weight: 600;
 }}
 
 .mini-chip.active {{
     background-color: @primary;
     color: @on_primary;
-    border-color: @primary;
 }}
 
+button.list-row,
 .list-row {{
-    background-color: @surface_container_low;
-    color: @on_surface;
-    border: 1px solid @glass_border;
-    border-radius: 14px;
-    padding: 7px 11px;
-    font-size: 12px;
-}}
-
-.list-row:hover {{
     background-color: @surface_container_high;
+    color: @on_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 16px;
+    padding: 9px 12px;
+    font-size: 12px;
+    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1);
 }}
 
+button.list-row:hover {{
+    background-color: @surface_container_highest;
+}}
+
+button.list-row.active,
 .list-row.active {{
     background-color: @primary_container;
     color: @on_primary_container;
-    border-color: @primary_soft;
 }}
 
-.qs-stat-box {{
-    background-color: @surface_container_low;
+.qs-pw-entry {{
+    background-color: @surface_container_high;
+    color: @on_surface;
     border: 1px solid @glass_border;
     border-radius: 14px;
-    padding: 6px 10px;
+    min-height: 36px;
 }}
 
 /* Calendar Shade (1:1 port of CalendarShade.qml) */

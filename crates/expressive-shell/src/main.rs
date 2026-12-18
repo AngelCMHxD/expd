@@ -1,6 +1,7 @@
 mod cairo_helpers;
 mod calendar_shade;
 mod context_menu;
+mod icons;
 mod ipc;
 mod keyboard_shade;
 mod media_pill;
@@ -530,10 +531,12 @@ fn main() -> anyhow::Result<()> {
         {
             let mut rx = upower_rx;
             let tb = Rc::clone(&topbar);
+            let sh = Rc::clone(&shade_win);
             glib::spawn_future_local(async move {
                 loop {
                     let st = rx.borrow().clone();
                     tb.update_battery(&st);
+                    sh.qs_view.update_battery(&st);
                     if rx.changed().await.is_err() {
                         break;
                     }

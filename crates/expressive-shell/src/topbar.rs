@@ -1,3 +1,4 @@
+use crate::icons;
 use crate::media_pill::TopBarMediaPill;
 use crate::morph::ActiveShade;
 use crate::status_pill::TopBarStatusPill;
@@ -19,7 +20,6 @@ use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
 use std::cell::RefCell;
-use std::f64::consts::PI;
 use std::rc::Rc;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -416,79 +416,10 @@ fn set_class(widget: &impl IsA<gtk4::Widget>, class: &str, active: bool) {
 
 /// Draw a pixel-centered rounded vector notification bell matching the status pill icon family.
 fn draw_bell_icon(cr: &cairo::Context, s: &BellDrawState, w: f64, h: f64) {
-    let cx = w * 0.5;
-    let cy = h * 0.5;
     let fg = if s.active { s.on_primary } else { s.fg };
     let dot_col = if s.active { s.on_primary } else { s.primary };
-    let bell_alpha = if s.dnd { 0.52 } else { 0.90 };
-
-    cr.push_group();
-    cr.set_line_cap(cairo::LineCap::Round);
-    cr.set_line_join(cairo::LineJoin::Round);
-
-    // Smooth bell dome & flared skirt
-    let trace_bell = |cr: &cairo::Context| {
-        cr.new_sub_path();
-        cr.arc(cx, cy - 1.35, 3.65, PI, 0.0);
-        cr.curve_to(cx + 3.65, cy + 1.0, cx + 4.35, cy + 2.05, cx + 5.15, cy + 2.95);
-        cr.line_to(cx - 5.15, cy + 2.95);
-        cr.curve_to(cx - 4.35, cy + 2.05, cx - 3.65, cy + 1.0, cx - 3.65, cy - 1.35);
-        cr.close_path();
-    };
-
-    // Subtle interior fill (matches battery & speaker visual family)
-    trace_bell(cr);
-    cr.set_source_rgba(fg.r, fg.g, fg.b, if s.dnd { 0.14 } else { 0.24 });
-    let _ = cr.fill();
-
-    // Crisp rounded stroke outline
-    trace_bell(cr);
-    cr.set_source_rgba(fg.r, fg.g, fg.b, bell_alpha);
-    cr.set_line_width(1.32);
-    let _ = cr.stroke();
-
-    // Small top crown nub
-    cr.set_source_rgba(fg.r, fg.g, fg.b, bell_alpha);
-    cr.new_sub_path();
-    cr.arc(cx, cy - 5.35, 0.85, 0.0, 2.0 * PI);
-    let _ = cr.fill();
-
-    // Rounded clapper below the rim
-    cr.set_line_width(1.32);
-    cr.new_sub_path();
-    cr.arc(cx, cy + 3.35, 1.45, 0.15, PI - 0.15);
-    let _ = cr.stroke();
-
-    if s.dnd {
-        // Cutout diagonal slash for Do Not Disturb
-        cr.set_operator(cairo::Operator::Clear);
-        cr.set_line_width(2.8);
-        cr.move_to(cx - 5.2, cy - 4.9);
-        cr.line_to(cx + 5.2, cy + 4.9);
-        let _ = cr.stroke();
-
-        cr.set_operator(cairo::Operator::Over);
-        cr.set_source_rgba(fg.r, fg.g, fg.b, 0.88);
-        cr.set_line_width(1.38);
-        cr.move_to(cx - 5.2, cy - 4.9);
-        cr.line_to(cx + 5.2, cy + 4.9);
-        let _ = cr.stroke();
-    } else if s.count > 0 {
-        // Crisp unread dot at top-right with a cutout halo
-        let dx = cx + 4.3;
-        let dy = cy - 4.3;
-        cr.set_operator(cairo::Operator::Clear);
-        cr.new_sub_path();
-        cr.arc(dx, dy, 3.1, 0.0, 2.0 * PI);
-        let _ = cr.fill();
-
-        cr.set_operator(cairo::Operator::Over);
-        cr.set_source_rgba(dot_col.r, dot_col.g, dot_col.b, 0.98);
-        cr.new_sub_path();
-        cr.arc(dx, dy, 2.2, 0.0, 2.0 * PI);
-        let _ = cr.fill();
-    }
-
-    let _ = cr.pop_group_to_source();
-    let _ = cr.paint();
+    let _ = cr.save();
+    cr.translate(w * 0.5, h * 0.5);
+    icons::draw_bell_centered(cr, fg, dot_col, s.dnd, s.count > 0, 1.0);
+    let _ = cr.restore();
 }

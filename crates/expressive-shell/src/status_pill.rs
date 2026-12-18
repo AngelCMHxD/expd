@@ -1,4 +1,5 @@
 use crate::cairo_helpers;
+use crate::icons;
 use expressive_core::audio::AudioState;
 use expressive_core::bluetooth::BluetoothState;
 use expressive_core::config::MotionConfig;
@@ -8,7 +9,6 @@ use expressive_core::upower::BatteryState;
 use gtk4::cairo;
 use gtk4::prelude::*;
 use std::cell::RefCell;
-use std::f64::consts::PI;
 use std::rc::Rc;
 
 const CANVAS_H: f64 = 16.0;
@@ -435,21 +435,12 @@ impl TopBarStatusPill {
     }
 }
 
-fn mix_rgb(a: Rgb, b: Rgb, t: f64) -> Rgb {
-    let t = t.clamp(0.0, 1.0);
-    Rgb {
-        r: a.r + (b.r - a.r) * t,
-        g: a.g + (b.g - a.g) * t,
-        b: a.b + (b.b - a.b) * t,
-    }
-}
-
 fn draw_status_icons(cr: &cairo::Context, s: &StatusPillState, h: f64) {
     let cy = h * 0.5;
     let act = s.active_t.val.clamp(0.0, 1.0);
-    let fg = mix_rgb(s.fg, s.on_primary, act);
-    let accent = mix_rgb(s.primary, s.on_primary, act);
-    let err = mix_rgb(s.error, s.on_primary, act);
+    let fg = icons::mix_rgb(s.fg, s.on_primary, act);
+    let accent = icons::mix_rgb(s.primary, s.on_primary, act);
+    let err = icons::mix_rgb(s.error, s.on_primary, act);
 
     let mut x = EDGE_PAD;
 
@@ -462,17 +453,30 @@ fn draw_status_icons(cr: &cairo::Context, s: &StatusPillState, h: f64) {
         cr.translate(cx, cy);
         let sc = 0.6 + 0.4 * mic_t;
         cr.scale(sc, sc);
-        draw_mic_muted_icon(cr, err, mic_t);
+        icons::draw_mic_centered(cr, err, true, mic_t);
         let _ = cr.restore();
         x += mic_t * (MIC_W + ICON_GAP);
     }
 
     // 2. Network icon (Wi-Fi or Ethernet)
     if s.ethernet_connected {
-        draw_ethernet_icon(cr, x, cy, fg, accent);
+        let _ = cr.save();
+        cr.translate(x + ETH_W * 0.5, cy);
+        icons::draw_ethernet_centered(cr, fg, accent, 1.0);
+        let _ = cr.restore();
         x += ETH_W;
     } else {
-        draw_wifi_icon(cr, x, cy, fg, s.wifi_enabled, s.wifi_connected, s.wifi_strength);
+        let _ = cr.save();
+        cr.translate(x + WIFI_W * 0.5, cy);
+        icons::draw_wifi_centered(
+            cr,
+            fg,
+            s.wifi_enabled,
+            s.wifi_connected,
+            s.wifi_strength,
+            1.0,
+        );
+        let _ = cr.restore();
         x += WIFI_W;
     }
 
@@ -486,14 +490,19 @@ fn draw_status_icons(cr: &cairo::Context, s: &StatusPillState, h: f64) {
         cr.translate(cx, cy);
         let sc = 0.6 + 0.4 * bt_t;
         cr.scale(sc, sc);
-        draw_bluetooth_icon(cr, fg, accent, s.bt_conn.val.clamp(0.0, 1.0), bt_t);
+        icons::draw_bluetooth_centered(cr, fg, accent, true, s.bt_conn.val.clamp(0.0, 1.0), bt_t);
         let _ = cr.restore();
         x += bt_t * bt_w;
     }
 
     // 4. Speaker / Volume icon
     x += ICON_GAP;
-    draw_volume_icon(cr, x, cy, fg, err, s.volume, s.muted);
+    {
+        let _ = cr.save();
+        cr.translate(x + VOL_W * 0.5, cy);
+        icons::draw_volume_centered(cr, fg, err, s.volume, s.muted, 1.0);
+        let _ = cr.restore();
+    }
     x += VOL_W;
 
     // 5. Optional Battery icon (preserving the crisp rounded shell + colored inner fill look)
@@ -523,281 +532,6 @@ fn draw_status_icons(cr: &cairo::Context, s: &StatusPillState, h: f64) {
         );
         let _ = cr.restore();
     }
-}
-
-/// Crisp rounded-cap concentric Wi-Fi icon matching the battery's smooth geometric stroke weight.
-fn draw_wifi_icon(
-    cr: &cairo::Context,
-    x: f64,
-    cy: f64,
-    fg: Rgb,
-    enabled: bool,
-    connected: bool,
-    strength: u8,
-) {
-    let cx = x + WIFI_W * 0.5;
-    let dot_y = cy + 4.35;
-    let start_ang = -PI * 0.745; // -134.1 deg
-    let end_ang = -PI * 0.255; // -45.9 deg
-
-    let paint_arcs = |cr: &cairo::Context, alpha_mul: f64| {
-        cr.set_line_cap(cairo::LineCap::Round);
-        cr.set_line_width(1.48);
-
-        let level = if !enabled || !connected {
-            0u8
-        } else if strength >= 70 {
-            3
-        } else if strength >= 35 {
-            2
-        } else {
-            1
-        };
-
-        // 3 concentric rounded arcs (active bright, unfilled soft track — mirrors battery fill vs track)
-        let radii = [3.75_f64, 6.55, 9.35];
-        for (idx, r) in radii.iter().enumerate() {
-            let lit = enabled && connected && level >= (idx as u8 + 1);
-            let a = if lit { 0.90 } else { 0.25 } * alpha_mul;
-            cr.set_source_rgba(fg.r, fg.g, fg.b, a);
-            cr.new_sub_path();
-            cr.arc(cx, dot_y, *r, start_ang, end_ang);
-            let _ = cr.stroke();
-        }
-
-        // Base rounded dot
-        let dot_a = if enabled && connected { 0.94 } else { 0.30 } * alpha_mul;
-        cr.set_source_rgba(fg.r, fg.g, fg.b, dot_a);
-        cr.new_sub_path();
-        cr.arc(cx, dot_y, 1.25, 0.0, 2.0 * PI);
-        let _ = cr.fill();
-    };
-
-    if enabled {
-        paint_arcs(cr, 1.0);
-    } else {
-        // Off state: dimmed arcs + clean cutout diagonal slash
-        cr.push_group();
-        paint_arcs(cr, 0.9);
-
-        cr.set_operator(cairo::Operator::Clear);
-        cr.set_line_cap(cairo::LineCap::Round);
-        cr.set_line_width(3.0);
-        cr.move_to(x + 2.1, cy - 4.7);
-        cr.line_to(x + WIFI_W - 2.1, cy + 4.9);
-        let _ = cr.stroke();
-
-        cr.set_operator(cairo::Operator::Over);
-        cr.set_source_rgba(fg.r, fg.g, fg.b, 0.86);
-        cr.set_line_width(1.42);
-        cr.move_to(x + 2.1, cy - 4.7);
-        cr.line_to(x + WIFI_W - 2.1, cy + 4.9);
-        let _ = cr.stroke();
-
-        let _ = cr.pop_group_to_source();
-        let _ = cr.paint();
-    }
-}
-
-/// Crisp rounded-rect Ethernet topology icon matching the battery's rounded-box + accent fill look.
-fn draw_ethernet_icon(cr: &cairo::Context, x: f64, cy: f64, fg: Rgb, accent: Rgb) {
-    let cx = x + ETH_W * 0.5;
-    cr.set_line_cap(cairo::LineCap::Round);
-    cr.set_line_join(cairo::LineJoin::Round);
-    cr.set_line_width(1.3);
-
-    // Connector stems
-    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.85);
-    cr.move_to(cx, cy - 1.5);
-    cr.line_to(cx, cy + 0.6);
-    cr.move_to(cx - 3.6, cy + 0.6);
-    cr.line_to(cx + 3.6, cy + 0.6);
-    cr.move_to(cx - 3.6, cy + 0.6);
-    cr.line_to(cx - 3.6, cy + 2.1);
-    cr.move_to(cx + 3.6, cy + 0.6);
-    cr.line_to(cx + 3.6, cy + 2.1);
-    let _ = cr.stroke();
-
-    // Top node + two bottom nodes with subtle accent inner fill
-    let boxes = [
-        (cx - 2.4, cy - 5.3, 4.8, 3.7),
-        (cx - 5.7, cy + 2.0, 4.2, 3.4),
-        (cx + 1.5, cy + 2.0, 4.2, 3.4),
-    ];
-    for (bx, by, bw, bh) in boxes {
-        cr.set_source_rgba(accent.r, accent.g, accent.b, 0.45);
-        cairo_helpers::rounded_rect(cr, bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 0.9);
-        let _ = cr.fill();
-
-        cr.set_source_rgba(fg.r, fg.g, fg.b, 0.88);
-        cairo_helpers::rounded_rect(cr, bx, by, bw, bh, 1.2);
-        let _ = cr.stroke();
-    }
-}
-
-/// Smooth rounded-stroke Bluetooth icon with subtle inner lobe tint and optional accent connection dots.
-/// Drawn centered at origin `(0, 0)`.
-fn draw_bluetooth_icon(
-    cr: &cairo::Context,
-    fg: Rgb,
-    accent: Rgb,
-    conn_t: f64,
-    alpha: f64,
-) {
-    let top_y = -5.1;
-    let bot_y = 5.1;
-    let lobe_x = 3.5;
-    let lobe_y = 2.45;
-    let tail_x = -3.2;
-
-    // Soft interior fill inside the two Bluetooth lobes (mirrors battery's shell + inner fill aesthetic)
-    let fill_col = mix_rgb(fg, accent, conn_t);
-    let fill_a = (0.14 + 0.34 * conn_t) * alpha;
-    cr.set_source_rgba(fill_col.r, fill_col.g, fill_col.b, fill_a);
-    cr.move_to(0.0, top_y);
-    cr.line_to(lobe_x, -lobe_y);
-    cr.line_to(0.0, 0.0);
-    cr.close_path();
-    let _ = cr.fill();
-
-    cr.move_to(0.0, 0.0);
-    cr.line_to(lobe_x, lobe_y);
-    cr.line_to(0.0, bot_y);
-    cr.close_path();
-    let _ = cr.fill();
-
-    // Smooth rounded Bluetooth rune outline
-    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.88 * alpha);
-    cr.set_line_width(1.38);
-    cr.set_line_cap(cairo::LineCap::Round);
-    cr.set_line_join(cairo::LineJoin::Round);
-    cr.move_to(tail_x, -lobe_y);
-    cr.line_to(lobe_x, lobe_y);
-    cr.line_to(0.0, bot_y);
-    cr.line_to(0.0, top_y);
-    cr.line_to(lobe_x, -lobe_y);
-    cr.line_to(tail_x, lobe_y);
-    let _ = cr.stroke();
-
-    // Accent connection dots flanking the rune when a Bluetooth device is connected
-    if conn_t > 0.02 {
-        let dot_r = 1.1 * conn_t;
-        cr.set_source_rgba(accent.r, accent.g, accent.b, 0.94 * conn_t * alpha);
-        cr.new_sub_path();
-        cr.arc(-5.3, 0.0, dot_r, 0.0, 2.0 * PI);
-        let _ = cr.fill();
-        cr.new_sub_path();
-        cr.arc(5.6, 0.0, dot_r, 0.0, 2.0 * PI);
-        let _ = cr.fill();
-    }
-}
-
-/// Crisp rounded speaker + concentric sound waves (matching Wi-Fi arc curvature & battery stroke).
-fn draw_volume_icon(
-    cr: &cairo::Context,
-    x: f64,
-    cy: f64,
-    fg: Rgb,
-    err: Rgb,
-    volume: f64,
-    muted: bool,
-) {
-    let is_muted = muted || volume <= 0.005;
-    let body_col = if is_muted { err } else { fg };
-
-    // Rounded speaker body (outlined + subtle inner fill to match battery icon family)
-    cr.set_line_cap(cairo::LineCap::Round);
-    cr.set_line_join(cairo::LineJoin::Round);
-    cr.set_line_width(1.35);
-
-    let trace_speaker = |cr: &cairo::Context| {
-        cr.move_to(x + 1.1, cy - 2.1);
-        cr.line_to(x + 3.4, cy - 2.1);
-        cr.line_to(x + 6.7, cy - 4.75);
-        cr.line_to(x + 6.7, cy + 4.75);
-        cr.line_to(x + 3.4, cy + 2.1);
-        cr.line_to(x + 1.1, cy + 2.1);
-        cr.close_path();
-    };
-
-    trace_speaker(cr);
-    cr.set_source_rgba(body_col.r, body_col.g, body_col.b, 0.24);
-    let _ = cr.fill();
-
-    trace_speaker(cr);
-    cr.set_source_rgba(body_col.r, body_col.g, body_col.b, 0.90);
-    let _ = cr.stroke();
-
-    if is_muted {
-        // Clean rounded cross beside the speaker
-        cr.set_source_rgba(err.r, err.g, err.b, 0.94);
-        cr.set_line_width(1.42);
-        cr.move_to(x + 9.4, cy - 2.1);
-        cr.line_to(x + 13.2, cy + 2.1);
-        cr.move_to(x + 13.2, cy - 2.1);
-        cr.line_to(x + 9.4, cy + 2.1);
-        let _ = cr.stroke();
-    } else {
-        // 2 concentric rounded-cap sound arcs (active vs dim track)
-        let origin_x = x + 7.2;
-        cr.set_line_width(1.42);
-
-        let arc1_a = if volume > 0.005 { 0.90 } else { 0.24 };
-        cr.set_source_rgba(fg.r, fg.g, fg.b, arc1_a);
-        cr.new_sub_path();
-        cr.arc(origin_x, cy, 2.85, -0.72, 0.72);
-        let _ = cr.stroke();
-
-        let arc2_a = if volume >= 0.45 { 0.90 } else { 0.24 };
-        cr.set_source_rgba(fg.r, fg.g, fg.b, arc2_a);
-        cr.new_sub_path();
-        cr.arc(origin_x, cy, 5.45, -0.78, 0.78);
-        let _ = cr.stroke();
-    }
-}
-
-/// Crisp rounded mic-muted indicator centered at origin `(0, 0)`.
-fn draw_mic_muted_icon(cr: &cairo::Context, err: Rgb, alpha: f64) {
-    cr.push_group();
-    cr.set_line_cap(cairo::LineCap::Round);
-    cr.set_line_join(cairo::LineJoin::Round);
-    cr.set_line_width(1.32);
-
-    // Capsule fill + stroke
-    cr.set_source_rgba(err.r, err.g, err.b, 0.24 * alpha);
-    cairo_helpers::rounded_rect(cr, -1.9, -5.2, 3.8, 6.1, 1.9);
-    let _ = cr.fill();
-
-    cr.set_source_rgba(err.r, err.g, err.b, 0.92 * alpha);
-    cairo_helpers::rounded_rect(cr, -1.9, -5.2, 3.8, 6.1, 1.9);
-    let _ = cr.stroke();
-
-    // U-cradle & stand
-    cr.new_sub_path();
-    cr.arc(0.0, -1.0, 3.7, 0.0, PI);
-    let _ = cr.stroke();
-    cr.move_to(0.0, 2.7);
-    cr.line_to(0.0, 4.9);
-    cr.move_to(-2.1, 4.9);
-    cr.line_to(2.1, 4.9);
-    let _ = cr.stroke();
-
-    // Cutout diagonal slash
-    cr.set_operator(cairo::Operator::Clear);
-    cr.set_line_width(2.8);
-    cr.move_to(-4.6, -4.5);
-    cr.line_to(4.6, 4.5);
-    let _ = cr.stroke();
-
-    cr.set_operator(cairo::Operator::Over);
-    cr.set_source_rgba(err.r, err.g, err.b, 0.95 * alpha);
-    cr.set_line_width(1.38);
-    cr.move_to(-4.6, -4.5);
-    cr.line_to(4.6, 4.5);
-    let _ = cr.stroke();
-
-    let _ = cr.pop_group_to_source();
-    let _ = cr.paint();
 }
 
 /// Crisp rounded-shell + proportional inner-fill Battery icon.
@@ -837,14 +571,14 @@ fn draw_battery_icon(
             g: 0.85,
             b: 0.40,
         };
-        mix_rgb(green, fg, active_t * 0.15)
+        icons::mix_rgb(green, fg, active_t * 0.15)
     } else if percent <= 20 {
         let low = Rgb {
             r: 1.0,
             g: 0.45,
             b: 0.42,
         };
-        mix_rgb(low, fg, active_t * 0.25)
+        icons::mix_rgb(low, fg, active_t * 0.25)
     } else {
         accent
     };
