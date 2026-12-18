@@ -139,9 +139,9 @@ impl TopBarWindow {
         left_box.append(&ram_label);
 
         // =====================================================================
-        // CENTER: 1:1 TopBarCenterPill (dots, active app-icon pill, gliding halo, scratchpads)
+        // CENTER: 1:1 Subpixel TopBarCenterPill (dots, active app-icon pill, gliding halo, scratchpads)
         // =====================================================================
-        let ws_pill = WorkspacePill::new(catalog, motion, rt);
+        let ws_pill = WorkspacePill::new(palette, catalog, motion, rt);
 
         // =====================================================================
         // RIGHT: MediaPill (FFT) + Tray + Keyboard + Bell + Status Pill (Battery Cairo)
@@ -431,6 +431,7 @@ impl TopBarWindow {
     }
 
     pub fn update_palette(&self, palette: &Palette) {
+        self.ws_pill.update_palette(palette);
         {
             let mut st = self.viz_state.borrow_mut();
             st.primary = palette.primary_rgb;

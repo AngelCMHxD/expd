@@ -1,109 +1,555 @@
+use crate::cairo_helpers;
 use expressive_core::config::MotionConfig;
 use expressive_core::desktop::{self, AppCatalog};
+use expressive_core::theme::{Palette, Rgb};
 use expressive_core::umbriel::{self, ScratchpadSummary, UmbrielState};
 use gtk4::glib;
 use gtk4::prelude::*;
-use libadwaita as adw;
-use libadwaita::prelude::*;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
-struct WsSlot {
+/// Smooth damped spring matching QML's `SpringAnimation` feel (runs on GdkFrameClock, 0% CPU at rest).
+#[derive(Debug, Clone, Copy)]
+struct Spring {
+    val: f64,
+    vel: f64,
+    target: f64,
+}
+
+impl Spring {
+    fn new(v: f64) -> Self {
+        Self {
+            val: v,
+            vel: 0.0,
+            target: v,
+        }
+    }
+
+    fn snap(&mut self, v: f64) {
+        self.val = v;
+        self.vel = 0.0;
+        self.target = v;
+    }
+
+    /// Step spring physics with fixed-ish substeps for rock-solid stability at any refresh rate.
+    /// Returns `true` if still moving.
+    fn step(&mut self, dt: f64, stiffness: f64, damping_ratio: f64) -> bool {
+        let diff = self.target - self.val;
+        if diff.abs() < 0.04 && self.vel.abs() < 0.15 {
+            self.val = self.target;
+            self.vel = 0.0;
+            return false;
+        }
+        let damping = 2.0 * damping_ratio * stiffness.sqrt();
+        // Sub-step at <= 4ms so high stiffness never overshoots unstably
+        let steps = ((dt / 0.004).ceil() as usize).clamp(1, 8);
+        let h = dt / steps as f64;
+        for _ in 0..steps {
+            let acc = stiffness * (self.target - self.val) - damping * self.vel;
+            self.vel += acc * h;
+            self.val += self.vel * h;
+        }
+        true
+    }
+}
+
+struct WsAnimSlot {
     id: String,
     index: i32,
     active: bool,
     occupied: bool,
-    container: gtk4::Box,
-    content_box: gtk4::Overlay,
-    halo_fixed: gtk4::Fixed,
-    halo: gtk4::Box,
-    icon_row: gtk4::Box,
-    empty_dot: gtk4::Box,
-    cur_w: Rc<Cell<f64>>,
-    cur_h: Rc<Cell<f64>>,
-    halo_x: Rc<Cell<f64>>,
-    last_win_sig: Vec<(String, String)>,
-    last_focus_idx: i32,
-    size_anim: Option<adw::SpringAnimation>,
-    halo_anim: Option<adw::SpringAnimation>,
+    w: Spring,
+    h: Spring,
+    active_mix: Spring,
+    halo_x: Spring,
+    halo_alpha: Spring,
+    has_focus: bool,
+    win_ids: Vec<(String, String)>,
+    /// Computed each frame for hit-testing & icon positioning
+    left_x: f64,
+    icon_widgets: Vec<gtk4::Widget>,
 }
 
-struct ScratchpadSlot {
+struct SpAnimSlot {
     name: String,
     app_id: String,
     visible: bool,
-    chip: gtk4::Box,
-    icon_holder: gtk4::Box,
-    label: gtk4::Label,
+    w: Spring,
+    vis_mix: Spring,
+    left_x: f64,
+    icon_widget: gtk4::Widget,
+    label_widget: gtk4::Label,
 }
 
-/// 1:1 Rust + GTK4 port of `components/topbar/TopBarCenterPill.qml`:
-/// - Inactive empty workspaces: 6x6 dots
-/// - Inactive occupied workspaces: 8x8 dots
-/// - Active workspace: spring-morphed 22px pill containing 14x14 running app icons + gliding 18x18 focus halo
-/// - Right side: vertical divider + expandable scratchpad chips (e.g. Discord)
+struct PillColors {
+    glass_surface: Rgb,
+    glass_alpha: f64,
+    glass_border: Rgb,
+    glass_border_alpha: f64,
+    primary: Rgb,
+    primary_container: Rgb,
+    on_primary_container: Rgb,
+    on_surface: Rgb,
+    on_surface_variant: Rgb,
+    surface_highest: Rgb,
+}
+
+impl PillColors {
+    fn from_palette(p: &Palette) -> Self {
+        Self {
+            glass_surface: Rgb::from_hex(&p.surface_container, (26, 33, 31)),
+            glass_alpha: if p.dark_mode { 0.62 } else { 0.74 },
+            glass_border: p.outline_variant_rgb,
+            glass_border_alpha: if p.dark_mode { 0.50 } else { 0.42 },
+            primary: p.primary_rgb,
+            primary_container: Rgb::from_hex(&p.primary_container, (0, 80, 69)),
+            on_primary_container: Rgb::from_hex(&p.on_primary_container, (156, 242, 224)),
+            on_surface: p.on_surface_rgb,
+            on_surface_variant: Rgb::from_hex(&p.on_surface_variant, (190, 201, 197)),
+            surface_highest: Rgb::from_hex(&p.surface_container_highest, (48, 54, 52)),
+        }
+    }
+}
+
+struct PillState {
+    ws: Vec<WsAnimSlot>,
+    sp: Vec<SpAnimSlot>,
+    pad_left: Spring,
+    pad_right: Spring,
+    total_w: Spring,
+    hovered_ws: Option<usize>,
+    hovered_sp: Option<usize>,
+    colors: PillColors,
+    last_us: i64,
+    stiffness: f64,
+    damping_ratio: f64,
+}
+
+impl PillState {
+    fn compute_targets(&mut self) -> f64 {
+        let first_active = self.ws.first().is_some_and(|w| w.active);
+        let right_active = if let Some(last_sp) = self.sp.last() {
+            last_sp.visible
+        } else {
+            self.ws.last().is_some_and(|w| w.active)
+        };
+        self.pad_left.target = if first_active { 2.0 } else { 9.0 };
+        self.pad_right.target = if right_active { 2.0 } else { 9.0 };
+
+        let mut target_w = self.pad_left.target + self.pad_right.target;
+        for (i, w) in self.ws.iter().enumerate() {
+            if i > 0 {
+                target_w += 6.0;
+            }
+            target_w += w.w.target;
+        }
+        if !self.sp.is_empty() {
+            if !self.ws.is_empty() {
+                target_w += 6.0;
+            }
+            target_w += 1.0; // divider
+            for sp in &self.sp {
+                target_w += 6.0 + sp.w.target;
+            }
+        }
+        self.total_w.target = target_w.max(28.0);
+        self.total_w.target
+    }
+
+    fn layout_current(&mut self, canvas_w: f64) -> (f64, f64) {
+        let mut inner_w = self.pad_left.val + self.pad_right.val;
+        for (i, w) in self.ws.iter().enumerate() {
+            if i > 0 {
+                inner_w += 6.0;
+            }
+            inner_w += w.w.val;
+        }
+        if !self.sp.is_empty() {
+            if !self.ws.is_empty() {
+                inner_w += 6.0;
+            }
+            inner_w += 1.0;
+            for sp in &self.sp {
+                inner_w += 6.0 + sp.w.val;
+            }
+        }
+        let pill_w = inner_w.max(28.0);
+        let origin_x = ((canvas_w - pill_w) * 0.5).max(0.0);
+
+        let mut x = origin_x + self.pad_left.val;
+        for (i, w) in self.ws.iter_mut().enumerate() {
+            if i > 0 {
+                x += 6.0;
+            }
+            w.left_x = x;
+            x += w.w.val;
+        }
+        if !self.sp.is_empty() {
+            if !self.ws.is_empty() {
+                x += 6.0;
+            }
+            x += 1.0; // divider
+            for sp in self.sp.iter_mut() {
+                x += 6.0;
+                sp.left_x = x;
+                x += sp.w.val;
+            }
+        }
+        (origin_x, pill_w)
+    }
+}
+
+/// 1:1 Subpixel-Smooth Rust + GTK4 port of `components/topbar/TopBarCenterPill.qml`:
+/// - Zero layout thrashing: outer glass pill, dots, morphing active pill, and gliding focus halo
+///   are painted at floating-point subpixel coordinates in one Cairo pass on GdkFrameClock.
+/// - Crisp 14x14 FreeDesktop app icons sit in a synchronized `gtk4::Fixed` overlay directly centered
+///   on the exact same coordinates as the gliding 18x18 focus halo.
 pub struct WorkspacePill {
-    pub root: gtk4::Box,
-    row: gtk4::Box,
-    ws_group: gtk4::Box,
-    divider: gtk4::Box,
-    sp_group: gtk4::Box,
-    ws_slots: RefCell<Vec<WsSlot>>,
-    sp_slots: RefCell<Vec<ScratchpadSlot>>,
+    pub root: gtk4::Overlay,
+    canvas: gtk4::DrawingArea,
+    icon_layer: gtk4::Fixed,
+    state: Rc<RefCell<PillState>>,
     catalog: Rc<AppCatalog>,
-    motion: MotionConfig,
     rt: tokio::runtime::Handle,
 }
 
 impl WorkspacePill {
     pub fn new(
+        palette: &Palette,
         catalog: Rc<AppCatalog>,
         motion: MotionConfig,
         rt: tokio::runtime::Handle,
     ) -> Rc<Self> {
-        let root = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .css_classes(["ws-container"])
-            .height_request(26)
-            .valign(gtk4::Align::Center)
+        let root = gtk4::Overlay::new();
+        root.set_height_request(26);
+        root.set_valign(gtk4::Align::Center);
+        root.set_halign(gtk4::Align::Center);
+        root.set_hexpand(false);
+        root.set_cursor_from_name(Some("pointer"));
+
+        // Match Motion.qml's snappy morphSpring feel in SI stiffness/damping
+        let state = Rc::new(RefCell::new(PillState {
+            ws: Vec::new(),
+            sp: Vec::new(),
+            pad_left: Spring::new(9.0),
+            pad_right: Spring::new(9.0),
+            total_w: Spring::new(80.0),
+            hovered_ws: None,
+            hovered_sp: None,
+            colors: PillColors::from_palette(palette),
+            last_us: 0,
+            stiffness: motion.morph_stiffness,
+            damping_ratio: motion.morph_damping_ratio,
+        }));
+
+        let canvas = gtk4::DrawingArea::builder()
+            .content_width(120)
+            .content_height(26)
             .hexpand(false)
+            .vexpand(false)
             .build();
 
-        let row = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
-            .valign(gtk4::Align::Center)
-            .margin_start(9)
-            .margin_end(9)
-            .build();
+        let icon_layer = gtk4::Fixed::new();
+        icon_layer.set_can_target(false);
+        icon_layer.set_height_request(26);
+        icon_layer.set_valign(gtk4::Align::Center);
 
-        let ws_group = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
-            .valign(gtk4::Align::Center)
-            .build();
+        root.set_child(Some(&canvas));
+        root.add_overlay(&icon_layer);
 
-        let divider = gtk4::Box::builder()
-            .css_classes(["ws-divider"])
-            .width_request(1)
-            .height_request(12)
-            .valign(gtk4::Align::Center)
-            .visible(false)
-            .build();
+        // Subpixel Cairo renderer for outer pill + workspace dots + active pill + gliding focus halo + scratchpad pills
+        {
+            let st_rc = Rc::clone(&state);
+            canvas.set_draw_func(move |_area, cr, width, height| {
+                let mut st = st_rc.borrow_mut();
+                let cw = width as f64;
+                let ch = height as f64;
+                let cy = ch * 0.5;
+                let (origin_x, pill_w) = st.layout_current(cw);
 
-        let sp_group = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
-            .valign(gtk4::Align::Center)
-            .visible(false)
-            .build();
+                // 1. Outer frosted glass container (26px tall, pill radius, 1px border)
+                let c = &st.colors;
+                cr.set_source_rgba(
+                    c.glass_surface.r,
+                    c.glass_surface.g,
+                    c.glass_surface.b,
+                    c.glass_alpha,
+                );
+                cairo_helpers::rounded_rect(cr, origin_x + 0.5, 0.5, pill_w - 1.0, ch - 1.0, (ch - 1.0) * 0.5);
+                let _ = cr.fill_preserve();
 
-        row.append(&ws_group);
-        row.append(&divider);
-        row.append(&sp_group);
-        root.append(&row);
+                cr.set_source_rgba(
+                    c.glass_border.r,
+                    c.glass_border.g,
+                    c.glass_border.b,
+                    c.glass_border_alpha,
+                );
+                cr.set_line_width(1.0);
+                let _ = cr.stroke();
 
-        // Scroll wheel switches prev/next workspace directly over $UMBRIEL_SOCKET
+                // 2. Workspace dots & morphing active pill
+                for (i, ws) in st.ws.iter().enumerate() {
+                    let w = ws.w.val.max(4.0);
+                    let h = ws.h.val.max(4.0);
+                    let x = ws.left_x;
+                    let y = cy - h * 0.5;
+                    let r = (h * 0.5).min(w * 0.5);
+                    let mix = ws.active_mix.val.clamp(0.0, 1.0);
+
+                    let hovered = st.hovered_ws == Some(i) && !ws.active;
+                    let (base_rgb, base_a) = if hovered {
+                        (c.primary, 1.0)
+                    } else if ws.occupied {
+                        (c.on_surface, 0.72)
+                    } else {
+                        (c.on_surface_variant, 0.35)
+                    };
+
+                    let rr = base_rgb.r * (1.0 - mix) + c.primary_container.r * mix;
+                    let rg = base_rgb.g * (1.0 - mix) + c.primary_container.g * mix;
+                    let rb = base_rgb.b * (1.0 - mix) + c.primary_container.b * mix;
+                    let ra = base_a * (1.0 - mix) + 1.0 * mix;
+
+                    cr.set_source_rgba(rr, rg, rb, ra);
+                    cairo_helpers::rounded_rect(cr, x, y, w, h, r);
+                    let _ = cr.fill();
+
+                    // Active inner visuals clipped cleanly to the morphing pill
+                    if mix > 0.05 {
+                        let _ = cr.save();
+                        cairo_helpers::rounded_rect(cr, x, y, w, h, r);
+                        cr.clip();
+
+                        if ws.win_ids.is_empty() {
+                            // Centered 6x6 empty active workspace dot
+                            cr.set_source_rgba(
+                                c.on_primary_container.r,
+                                c.on_primary_container.g,
+                                c.on_primary_container.b,
+                                mix,
+                            );
+                            cr.arc(x + w * 0.5, cy, 3.0 * mix, 0.0, std::f64::consts::TAU);
+                            let _ = cr.fill();
+                        } else {
+                            // Pixel-centered gliding 18x18 focus halo behind the focused app icon!
+                            let ha = ws.halo_alpha.val.clamp(0.0, 1.0) * mix;
+                            if ha > 0.02 {
+                                let n = ws.win_ids.len();
+                                let row_w = (n as f64) * 18.0 + ((n - 1) as f64) * 4.0;
+                                let row_start = x + (w - row_w) * 0.5;
+                                let halo_cx = row_start + ws.halo_x.val + 9.0;
+                                cr.set_source_rgba(c.primary.r, c.primary.g, c.primary.b, 0.35 * ha);
+                                cr.arc(halo_cx, cy, 9.0, 0.0, std::f64::consts::TAU);
+                                let _ = cr.fill();
+                            }
+                        }
+
+                        let _ = cr.restore();
+                    }
+                }
+
+                // 3. Scratchpad divider + scratchpad chips
+                if !st.sp.is_empty() {
+                    if let Some(first_sp) = st.sp.first() {
+                        let div_x = first_sp.left_x - 7.0;
+                        cr.set_source_rgba(
+                            c.glass_border.r,
+                            c.glass_border.g,
+                            c.glass_border.b,
+                            c.glass_border_alpha,
+                        );
+                        cairo_helpers::rounded_rect(cr, div_x, cy - 6.0, 1.0, 12.0, 0.5);
+                        let _ = cr.fill();
+                    }
+
+                    for (i, sp) in st.sp.iter().enumerate() {
+                        let x = sp.left_x;
+                        let w = sp.w.val.max(22.0);
+                        let h = 22.0;
+                        let y = cy - h * 0.5;
+                        let vm = sp.vis_mix.val.clamp(0.0, 1.0);
+
+                        if vm > 0.02 {
+                            cr.set_source_rgba(
+                                c.primary_container.r,
+                                c.primary_container.g,
+                                c.primary_container.b,
+                                vm,
+                            );
+                            cairo_helpers::rounded_rect(cr, x, y, w, h, h * 0.5);
+                            let _ = cr.fill();
+                        } else if st.hovered_sp == Some(i) {
+                            cr.set_source_rgba(
+                                c.surface_highest.r,
+                                c.surface_highest.g,
+                                c.surface_highest.b,
+                                0.85,
+                            );
+                            cairo_helpers::rounded_rect(cr, x, y, w, h, h * 0.5);
+                            let _ = cr.fill();
+                        }
+                    }
+                }
+            });
+        }
+
+        // Frame-clock synchronized spring physics + exact icon placement (0% CPU when settled!)
+        {
+            let st_rc = Rc::clone(&state);
+            let il = icon_layer.clone();
+            canvas.add_tick_callback(move |area, clock| {
+                let now_us = clock.frame_time();
+                let mut st = st_rc.borrow_mut();
+                let dt = if st.last_us > 0 {
+                    ((now_us - st.last_us) as f64 / 1_000_000.0).clamp(0.001, 0.033)
+                } else {
+                    0.016
+                };
+                st.last_us = now_us;
+
+                let k = st.stiffness;
+                let dr = st.damping_ratio;
+                let mut moving = false;
+
+                moving |= st.pad_left.step(dt, k, dr);
+                moving |= st.pad_right.step(dt, k, dr);
+                moving |= st.total_w.step(dt, k, dr);
+
+                for ws in st.ws.iter_mut() {
+                    moving |= ws.w.step(dt, k, dr);
+                    moving |= ws.h.step(dt, k, dr);
+                    moving |= ws.active_mix.step(dt, k * 1.4, 0.92);
+                    moving |= ws.halo_x.step(dt, k, dr);
+                    moving |= ws.halo_alpha.step(dt, k * 1.4, 0.95);
+                }
+
+                for sp in st.sp.iter_mut() {
+                    moving |= sp.w.step(dt, k, dr);
+                    moving |= sp.vis_mix.step(dt, k * 1.3, 0.92);
+                }
+
+                // Keep canvas wide enough with headroom so spring overshoot NEVER clips or jitters CenterBox!
+                let desired_canvas_w = (st.total_w.target.max(st.total_w.val) + 20.0).ceil() as i32;
+                if (area.content_width() - desired_canvas_w).abs() >= 12
+                    || area.content_width() < (st.total_w.val.ceil() as i32 + 4)
+                {
+                    area.set_content_width(desired_canvas_w.max(60));
+                }
+
+                if moving {
+                    let cw = area.width().max(area.content_width()) as f64;
+                    st.layout_current(cw);
+                    sync_icon_positions(&st, &il);
+                    area.queue_draw();
+                }
+
+                glib::ControlFlow::Continue
+            });
+        }
+
+        // Hover tracking for workspace dots & scratchpads
+        let motion_ctrl = gtk4::EventControllerMotion::new();
+        {
+            let st_rc = Rc::clone(&state);
+            let cv = canvas.clone();
+            motion_ctrl.connect_motion(move |_, mx, _| {
+                let mut st = st_rc.borrow_mut();
+                let mut h_ws = None;
+                for (i, ws) in st.ws.iter().enumerate() {
+                    if mx >= ws.left_x - 3.0 && mx <= ws.left_x + ws.w.val + 3.0 {
+                        h_ws = Some(i);
+                        break;
+                    }
+                }
+                let mut h_sp = None;
+                if h_ws.is_none() {
+                    for (i, sp) in st.sp.iter().enumerate() {
+                        if mx >= sp.left_x - 2.0 && mx <= sp.left_x + sp.w.val + 2.0 {
+                            h_sp = Some(i);
+                            break;
+                        }
+                    }
+                }
+                if st.hovered_ws != h_ws || st.hovered_sp != h_sp {
+                    st.hovered_ws = h_ws;
+                    st.hovered_sp = h_sp;
+                    cv.queue_draw();
+                }
+            });
+        }
+        {
+            let st_rc = Rc::clone(&state);
+            let cv = canvas.clone();
+            motion_ctrl.connect_leave(move |_| {
+                let mut st = st_rc.borrow_mut();
+                if st.hovered_ws.is_some() || st.hovered_sp.is_some() {
+                    st.hovered_ws = None;
+                    st.hovered_sp = None;
+                    cv.queue_draw();
+                }
+            });
+        }
+        canvas.add_controller(motion_ctrl);
+
+        // Click handling: left-click inactive dot (switch), active icon (focus window), scratchpad (toggle), middle-click (overview)
+        let click = gtk4::GestureClick::builder().button(0).build();
+        {
+            let st_rc = Rc::clone(&state);
+            let rt_c = rt.clone();
+            click.connect_released(move |g, _, mx, _| {
+                let btn = g.current_button();
+                let st = st_rc.borrow();
+
+                if btn == 2 {
+                    rt_c.spawn(async move {
+                        let _ = umbriel::toggle_overview().await;
+                    });
+                    return;
+                }
+                if btn != 1 {
+                    return;
+                }
+
+                // Check workspaces
+                for ws in &st.ws {
+                    if mx >= ws.left_x - 3.0 && mx <= ws.left_x + ws.w.val + 3.0 {
+                        if !ws.active {
+                            let idx = ws.index;
+                            rt_c.spawn(async move {
+                                let _ = umbriel::switch_workspace(idx).await;
+                            });
+                        } else if !ws.win_ids.is_empty() {
+                            let n = ws.win_ids.len();
+                            let row_w = (n as f64) * 18.0 + ((n - 1) as f64) * 4.0;
+                            let row_start = ws.left_x + (ws.w.val - row_w) * 0.5;
+                            let rel = mx - row_start;
+                            if rel >= -2.0 {
+                                let idx = ((rel / 22.0).floor() as usize).min(n - 1);
+                                let win_id = ws.win_ids[idx].0.clone();
+                                rt_c.spawn(async move {
+                                    let _ = umbriel::focus_window(&win_id).await;
+                                });
+                            }
+                        }
+                        return;
+                    }
+                }
+
+                // Check scratchpads
+                for sp in &st.sp {
+                    if mx >= sp.left_x - 2.0 && mx <= sp.left_x + sp.w.val + 2.0 {
+                        let name = sp.name.clone();
+                        rt_c.spawn(async move {
+                            let _ = umbriel::toggle_scratchpad(&name).await;
+                        });
+                        return;
+                    }
+                }
+            });
+        }
+        canvas.add_controller(click);
+
+        // Scroll wheel cycles workspaces directly over $UMBRIEL_SOCKET
         let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
         {
             let rt_scroll = rt.clone();
@@ -123,406 +569,256 @@ impl WorkspacePill {
 
         Rc::new(Self {
             root,
-            row,
-            ws_group,
-            divider,
-            sp_group,
-            ws_slots: RefCell::new(Vec::new()),
-            sp_slots: RefCell::new(Vec::new()),
+            canvas,
+            icon_layer,
+            state,
             catalog,
-            motion,
             rt,
         })
     }
 
-    pub fn update(&self, state: &UmbrielState) {
-        self.sync_workspaces(state);
-        self.sync_scratchpads(&state.scratchpads());
-
-        // Dynamic edge padding matching TopBarCenterPill.qml L59–63
-        let first_active = state.workspaces.first().is_some_and(|w| w.active);
-        let sps = state.scratchpads();
-        let right_edge_active = if let Some(last_sp) = sps.last() {
-            last_sp.visible
-        } else {
-            state.workspaces.last().is_some_and(|w| w.active)
-        };
-        self.row.set_margin_start(if first_active { 2 } else { 9 });
-        self.row
-            .set_margin_end(if right_edge_active { 2 } else { 9 });
+    pub fn update_palette(&self, palette: &Palette) {
+        self.state.borrow_mut().colors = PillColors::from_palette(palette);
+        self.canvas.queue_draw();
     }
 
-    fn sync_workspaces(&self, state: &UmbrielState) {
-        let workspaces = &state.workspaces;
-        let mut slots = self.ws_slots.borrow_mut();
+    pub fn update(&self, umb: &UmbrielState) {
+        let mut st = self.state.borrow_mut();
 
-        let same_ids = slots.len() == workspaces.len()
-            && slots.iter().zip(workspaces.iter()).all(|(s, w)| s.id == w.id);
+        // 1. Reconcile workspace slots in place
+        let same_ws = st.ws.len() == umb.workspaces.len()
+            && st
+                .ws
+                .iter()
+                .zip(umb.workspaces.iter())
+                .all(|(a, b)| a.id == b.id);
 
-        if !same_ids {
-            while let Some(child) = self.ws_group.first_child() {
-                self.ws_group.remove(&child);
+        if !same_ws {
+            for old in st.ws.drain(..) {
+                for w in old.icon_widgets {
+                    self.icon_layer.remove(&w);
+                }
             }
-            slots.clear();
-
-            for ws in workspaces {
-                let slot = self.create_ws_slot(ws.id.clone(), ws.index, ws.active, ws.occupied);
-                self.ws_group.append(&slot.container);
-                slots.push(slot);
+            for ws in &umb.workspaces {
+                let wins = umb.windows_in_workspace(&ws.id);
+                let (tw, th) = target_ws_size(ws.active, ws.occupied, wins.len());
+                st.ws.push(WsAnimSlot {
+                    id: ws.id.clone(),
+                    index: ws.index,
+                    active: ws.active,
+                    occupied: ws.occupied,
+                    w: Spring::new(tw),
+                    h: Spring::new(th),
+                    active_mix: Spring::new(if ws.active { 1.0 } else { 0.0 }),
+                    halo_x: Spring::new(0.0),
+                    halo_alpha: Spring::new(if ws.active && !wins.is_empty() { 1.0 } else { 0.0 }),
+                    has_focus: false,
+                    win_ids: Vec::new(),
+                    left_x: 0.0,
+                    icon_widgets: Vec::new(),
+                });
             }
         }
 
-        for (slot, ws) in slots.iter_mut().zip(workspaces.iter()) {
-            slot.index = ws.index;
-            let wins = state.windows_in_workspace(&ws.id);
+        for (slot, ws) in st.ws.iter_mut().zip(umb.workspaces.iter()) {
+            let wins = umb.windows_in_workspace(&ws.id);
             let win_sig: Vec<(String, String)> = wins
                 .iter()
                 .map(|w| (w.id.clone(), w.app_id.clone()))
                 .collect();
-            let focus_idx = wins
-                .iter()
-                .position(|w| w.active || w.focused)
-                .map(|i| i as i32)
-                .unwrap_or(-1);
+            let focus_idx = wins.iter().position(|w| w.active || w.focused);
 
-            let active_changed = slot.active != ws.active;
-            let occ_changed = slot.occupied != ws.occupied;
-            let wins_changed = slot.last_win_sig != win_sig;
-            let focus_changed = slot.last_focus_idx != focus_idx;
-
+            let became_active = !slot.active && ws.active;
+            slot.index = ws.index;
             slot.active = ws.active;
             slot.occupied = ws.occupied;
 
-            // Update dot/pill CSS classes
-            set_class(&slot.container, "ws-dot-active", ws.active);
-            set_class(&slot.container, "ws-dot-occupied", !ws.active && ws.occupied);
-            set_class(&slot.container, "ws-dot-empty", !ws.active && !ws.occupied);
+            let (tw, th) = target_ws_size(ws.active, ws.occupied, wins.len());
+            slot.w.target = tw;
+            slot.h.target = th;
+            slot.active_mix.target = if ws.active { 1.0 } else { 0.0 };
 
-            // Rebuild mini app icons inside active pill when windows change (or first build)
-            if wins_changed || (active_changed && ws.active) {
-                slot.last_win_sig = win_sig;
-                while let Some(ch) = slot.icon_row.first_child() {
-                    slot.icon_row.remove(&ch);
+            if slot.win_ids != win_sig {
+                for w in slot.icon_widgets.drain(..) {
+                    self.icon_layer.remove(&w);
                 }
-
-                for w in &wins {
-                    let item_btn = gtk4::Box::builder()
-                        .width_request(18)
-                        .height_request(18)
-                        .halign(gtk4::Align::Center)
-                        .valign(gtk4::Align::Center)
-                        .build();
-                    let icon = build_app_icon(&self.catalog, &w.app_id, "", 14, false);
-                    item_btn.append(&icon);
-
-                    let click = gtk4::GestureClick::builder().button(1).build();
-                    let win_id = w.id.clone();
-                    let rt = self.rt.clone();
-                    click.connect_released(move |g, _, _, _| {
-                        g.set_state(gtk4::EventSequenceState::Claimed);
-                        let wid = win_id.clone();
-                        rt.spawn(async move {
-                            let _ = umbriel::focus_window(&wid).await;
-                        });
-                    });
-                    item_btn.add_controller(click);
-                    slot.icon_row.append(&item_btn);
+                for (_, app_id) in &win_sig {
+                    let icon = build_app_icon(&self.catalog, app_id, "", 14, false);
+                    icon.set_can_target(false);
+                    icon.set_visible(false);
+                    self.icon_layer.put(&icon, 0.0, 6.0);
+                    slot.icon_widgets.push(icon);
                 }
+                slot.win_ids = win_sig;
             }
 
-            // Show/hide icon container vs empty dot inside active pill
-            slot.content_box.set_visible(ws.active);
             if ws.active {
-                let has_wins = !wins.is_empty();
-                slot.empty_dot.set_visible(!has_wins);
-                slot.icon_row.set_visible(has_wins);
-                slot.halo_fixed.set_visible(has_wins && focus_idx >= 0);
-
-                if has_wins && focus_idx >= 0 && (focus_changed || active_changed || wins_changed) {
-                    let target_x = (focus_idx as f64) * 22.0; // 18px slot + 4px spacing
-                    if let Some(old) = slot.halo_anim.take() {
-                        old.pause();
-                    }
-                    if active_changed || slot.last_focus_idx < 0 {
-                        slot.halo_x.set(target_x);
-                        slot.halo_fixed.move_(&slot.halo, target_x, 0.0);
+                if let Some(fi) = focus_idx {
+                    let target_hx = (fi as f64) * 22.0;
+                    if became_active || !slot.has_focus {
+                        slot.halo_x.snap(target_hx);
                     } else {
-                        let from_x = slot.halo_x.get();
-                        let fx = slot.halo_fixed.clone();
-                        let h_w = slot.halo.clone();
-                        let hx = Rc::clone(&slot.halo_x);
-                        let target = adw::CallbackAnimationTarget::new(move |x| {
-                            hx.set(x);
-                            fx.move_(&h_w, x, 0.0);
-                        });
-                        let params = adw::SpringParams::new(
-                            self.motion.morph_damping_ratio,
-                            1.0,
-                            self.motion.morph_stiffness,
-                        );
-                        let anim =
-                            adw::SpringAnimation::new(&slot.halo, from_x, target_x, params, target);
-                        anim.set_epsilon(0.15);
-                        anim.play();
-                        slot.halo_anim = Some(anim);
+                        slot.halo_x.target = target_hx;
                     }
-                }
-                slot.last_focus_idx = focus_idx;
-            } else {
-                slot.last_focus_idx = -1;
-            }
-
-            // Spring-morph width & height between 6x6 / 8x8 dot and 22px active app-icon pill
-            let (target_w, target_h) = if ws.active {
-                let n = wins.len();
-                let icons_w = if n > 0 {
-                    (n as f64) * 18.0 + ((n - 1) as f64) * 4.0
+                    slot.halo_alpha.target = 1.0;
+                    slot.has_focus = true;
                 } else {
-                    0.0
-                };
-                ((icons_w + 10.0).max(26.0), 22.0)
-            } else if ws.occupied {
-                (8.0, 8.0)
+                    slot.halo_alpha.target = 0.0;
+                    slot.has_focus = false;
+                }
             } else {
-                (6.0, 6.0)
-            };
-
-            let needs_size_anim = (slot.cur_w.get() - target_w).abs() > 0.5
-                || (slot.cur_h.get() - target_h).abs() > 0.5
-                || active_changed
-                || occ_changed;
-
-            if needs_size_anim {
-                if let Some(old) = slot.size_anim.take() {
-                    old.pause();
-                }
-                let from_w = slot.cur_w.get();
-                let from_h = slot.cur_h.get();
-                let cw = Rc::clone(&slot.cur_w);
-                let ch = Rc::clone(&slot.cur_h);
-                let cont = slot.container.clone();
-
-                let target = adw::CallbackAnimationTarget::new(move |t| {
-                    let w = (from_w + (target_w - from_w) * t).max(4.0);
-                    let h = (from_h + (target_h - from_h) * t).max(4.0);
-                    cw.set(w);
-                    ch.set(h);
-                    cont.set_size_request(w.round() as i32, h.round() as i32);
-                });
-                let params = adw::SpringParams::new(
-                    self.motion.morph_damping_ratio,
-                    1.0,
-                    self.motion.morph_stiffness,
-                );
-                let anim = adw::SpringAnimation::new(&slot.container, 0.0, 1.0, params, target);
-                anim.set_epsilon(0.004);
-                anim.play();
-                slot.size_anim = Some(anim);
+                slot.halo_alpha.target = 0.0;
+                slot.has_focus = false;
             }
         }
-    }
 
-    fn create_ws_slot(&self, id: String, index: i32, active: bool, occupied: bool) -> WsSlot {
-        let init_w = if active {
-            26.0
-        } else if occupied {
-            8.0
-        } else {
-            6.0
-        };
-        let init_h = if active {
-            22.0
-        } else if occupied {
-            8.0
-        } else {
-            6.0
-        };
+        // 2. Reconcile scratchpads
+        let sps: Vec<ScratchpadSummary> = umb.scratchpads();
+        let same_sp = st.sp.len() == sps.len()
+            && st.sp.iter().zip(sps.iter()).all(|(a, b)| a.name == b.name);
 
-        let container = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .halign(gtk4::Align::Center)
-            .valign(gtk4::Align::Center)
-            .width_request(init_w as i32)
-            .height_request(init_h as i32)
-            .overflow(gtk4::Overflow::Hidden)
-            .css_classes(["ws-dot"])
-            .build();
-        container.set_cursor_from_name(Some("pointer"));
-
-        // Left-click inactive dot -> switch workspace; Middle-click -> overview-toggle
-        let click = gtk4::GestureClick::builder().button(0).build();
-        {
-            let rt = self.rt.clone();
-            click.connect_released(move |g, _, _, _| {
-                let btn = g.current_button();
-                if btn == 2 {
-                    rt.spawn(async move {
-                        let _ = umbriel::toggle_overview().await;
-                    });
-                } else if btn == 1 {
-                    rt.spawn(async move {
-                        let _ = umbriel::switch_workspace(index).await;
-                    });
-                }
-            });
-        }
-        container.add_controller(click);
-
-        // Active inner overlay: gliding 18x18 halo + 18x18 icon row + empty fallback dot
-        let content_box = gtk4::Overlay::new();
-        content_box.set_halign(gtk4::Align::Center);
-        content_box.set_valign(gtk4::Align::Center);
-        content_box.set_hexpand(true);
-        content_box.set_visible(active);
-
-        let halo_fixed = gtk4::Fixed::new();
-        halo_fixed.set_height_request(18);
-        halo_fixed.set_halign(gtk4::Align::Start);
-        halo_fixed.set_valign(gtk4::Align::Center);
-        halo_fixed.set_can_target(false);
-
-        let halo = gtk4::Box::builder()
-            .css_classes(["ws-focus-halo"])
-            .width_request(18)
-            .height_request(18)
-            .can_target(false)
-            .build();
-        halo_fixed.put(&halo, 0.0, 0.0);
-
-        let icon_row = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(4)
-            .height_request(18)
-            .halign(gtk4::Align::Center)
-            .valign(gtk4::Align::Center)
-            .build();
-
-        let empty_dot = gtk4::Box::builder()
-            .css_classes(["ws-empty-active-dot"])
-            .width_request(6)
-            .height_request(6)
-            .halign(gtk4::Align::Center)
-            .valign(gtk4::Align::Center)
-            .visible(false)
-            .build();
-
-        // Base child = halo_fixed, overlays = icon_row + empty_dot so icons render ABOVE the focus halo
-        content_box.set_child(Some(&halo_fixed));
-        content_box.add_overlay(&icon_row);
-        content_box.add_overlay(&empty_dot);
-
-        container.append(&content_box);
-
-        WsSlot {
-            id,
-            index,
-            active,
-            occupied,
-            container,
-            content_box,
-            halo_fixed,
-            halo,
-            icon_row,
-            empty_dot,
-            cur_w: Rc::new(Cell::new(init_w)),
-            cur_h: Rc::new(Cell::new(init_h)),
-            halo_x: Rc::new(Cell::new(0.0)),
-            last_win_sig: Vec::new(),
-            last_focus_idx: -1,
-            size_anim: None,
-            halo_anim: None,
-        }
-    }
-
-    fn sync_scratchpads(&self, sps: &[ScratchpadSummary]) {
-        let has_sp = !sps.is_empty();
-        self.divider.set_visible(has_sp);
-        self.sp_group.set_visible(has_sp);
-
-        let mut slots = self.sp_slots.borrow_mut();
-        let same_names = slots.len() == sps.len()
-            && slots
-                .iter()
-                .zip(sps.iter())
-                .all(|(s, sp)| s.name == sp.name);
-
-        if !same_names {
-            while let Some(ch) = self.sp_group.first_child() {
-                self.sp_group.remove(&ch);
+        if !same_sp {
+            for old in st.sp.drain(..) {
+                self.icon_layer.remove(&old.icon_widget);
+                self.icon_layer.remove(&old.label_widget);
             }
-            slots.clear();
-
-            for sp in sps {
-                let chip = gtk4::Box::builder()
-                    .orientation(gtk4::Orientation::Horizontal)
-                    .spacing(5)
-                    .height_request(22)
-                    .valign(gtk4::Align::Center)
-                    .css_classes(["sp-chip"])
-                    .build();
-                chip.set_cursor_from_name(Some("pointer"));
-
-                let icon_holder = gtk4::Box::builder()
-                    .halign(gtk4::Align::Center)
-                    .valign(gtk4::Align::Center)
-                    .build();
+            for sp in &sps {
                 let icon = build_app_icon(&self.catalog, &sp.app_id, &sp.name, 14, sp.visible);
-                icon_holder.append(&icon);
+                icon.set_can_target(false);
+                self.icon_layer.put(&icon, 0.0, 6.0);
 
-                let cap_name = capitalize(&sp.name);
+                let cap = capitalize(&sp.name);
                 let label = gtk4::Label::builder()
-                    .label(&cap_name)
+                    .label(&cap)
                     .css_classes(["sp-label"])
+                    .can_target(false)
                     .visible(sp.visible)
                     .build();
+                self.icon_layer.put(&label, 0.0, 5.0);
 
-                chip.append(&icon_holder);
-                chip.append(&label);
-
-                let click = gtk4::GestureClick::builder().button(1).build();
-                let name = sp.name.clone();
-                let rt = self.rt.clone();
-                click.connect_released(move |_, _, _, _| {
-                    let n = name.clone();
-                    rt.spawn(async move {
-                        let _ = umbriel::toggle_scratchpad(&n).await;
-                    });
-                });
-                chip.add_controller(click);
-
-                self.sp_group.append(&chip);
-                slots.push(ScratchpadSlot {
+                let target_w = scratchpad_target_w(&cap, sp.visible);
+                st.sp.push(SpAnimSlot {
                     name: sp.name.clone(),
                     app_id: sp.app_id.clone(),
                     visible: sp.visible,
-                    chip,
-                    icon_holder,
-                    label,
+                    w: Spring::new(target_w),
+                    vis_mix: Spring::new(if sp.visible { 1.0 } else { 0.0 }),
+                    left_x: 0.0,
+                    icon_widget: icon,
+                    label_widget: label,
                 });
             }
         }
 
-        for (slot, sp) in slots.iter_mut().zip(sps.iter()) {
+        for (slot, sp) in st.sp.iter_mut().zip(sps.iter()) {
             slot.visible = sp.visible;
-            set_class(&slot.chip, "visible", sp.visible);
-            slot.label.set_visible(sp.visible);
-            slot.icon_holder
-                .set_opacity(if sp.visible { 1.0 } else { 0.6 });
-
+            let cap = capitalize(&sp.name);
+            slot.w.target = scratchpad_target_w(&cap, sp.visible);
+            slot.vis_mix.target = if sp.visible { 1.0 } else { 0.0 };
             if slot.app_id != sp.app_id {
                 slot.app_id = sp.app_id.clone();
-                while let Some(ch) = slot.icon_holder.first_child() {
-                    slot.icon_holder.remove(&ch);
-                }
+                self.icon_layer.remove(&slot.icon_widget);
                 let icon = build_app_icon(&self.catalog, &sp.app_id, &sp.name, 14, sp.visible);
-                slot.icon_holder.append(&icon);
+                icon.set_can_target(false);
+                self.icon_layer.put(&icon, 0.0, 6.0);
+                slot.icon_widget = icon;
             }
+        }
+
+        let target_total = st.compute_targets();
+        if !same_ws {
+            let pl = st.pad_left.target;
+            let pr = st.pad_right.target;
+            st.pad_left.snap(pl);
+            st.pad_right.snap(pr);
+            st.total_w.snap(target_total);
+        }
+
+        let desired_w = (target_total.max(st.total_w.val) + 20.0).ceil() as i32;
+        if self.canvas.content_width() < desired_w || (self.canvas.content_width() - desired_w).abs() > 24 {
+            self.canvas.set_content_width(desired_w.max(60));
+        }
+        let cw = self.canvas.width().max(self.canvas.content_width()) as f64;
+        st.layout_current(cw);
+        sync_icon_positions(&st, &self.icon_layer);
+        drop(st);
+        self.canvas.queue_draw();
+        let _ = &self.rt;
+    }
+}
+
+fn target_ws_size(active: bool, occupied: bool, win_count: usize) -> (f64, f64) {
+    if active {
+        let icons_w = if win_count > 0 {
+            (win_count as f64) * 18.0 + ((win_count - 1) as f64) * 4.0
+        } else {
+            0.0
+        };
+        ((icons_w + 10.0).max(26.0), 22.0)
+    } else if occupied {
+        (8.0, 8.0)
+    } else {
+        (6.0, 6.0)
+    }
+}
+
+fn scratchpad_target_w(cap_name: &str, visible: bool) -> f64 {
+    if visible {
+        // 14px icon + 5px gap + approx 6.5px/char + 14px padding
+        (14.0 + 5.0 + (cap_name.chars().count() as f64) * 6.8 + 14.0).max(46.0)
+    } else {
+        22.0
+    }
+}
+
+/// Synchronize every 14x14 app icon & scratchpad label to the EXACT pixel coordinates
+/// used by the Cairo focus halo (`row_start + idx * 22.0 + 2.0` -> centered in 18x18 slot!).
+fn sync_icon_positions(st: &PillState, fixed: &gtk4::Fixed) {
+    for ws in &st.ws {
+        let mix = ws.active_mix.val.clamp(0.0, 1.0);
+        let n = ws.icon_widgets.len();
+        if mix < 0.08 || n == 0 {
+            for w in &ws.icon_widgets {
+                w.set_visible(false);
+            }
+            continue;
+        }
+        let row_w = (n as f64) * 18.0 + ((n - 1) as f64) * 4.0;
+        let row_start = ws.left_x + (ws.w.val - row_w) * 0.5;
+        for (idx, w) in ws.icon_widgets.iter().enumerate() {
+            // 14x14 icon centered inside its 18x18 slot (+2px offset), vertically centered in 26px bar (y=6)
+            let ix = row_start + (idx as f64) * 22.0 + 2.0;
+            // Only show icons that fit cleanly inside the expanding pill bounds
+            let fits = ix >= ws.left_x + 2.0 && (ix + 14.0) <= (ws.left_x + ws.w.val - 2.0);
+            w.set_visible(fits);
+            if fits {
+                w.set_opacity(mix);
+                fixed.move_(w, ix, 6.0);
+            }
+        }
+    }
+
+    for sp in &st.sp {
+        let vm = sp.vis_mix.val.clamp(0.0, 1.0);
+        sp.icon_widget.set_visible(true);
+        sp.icon_widget.set_opacity(0.6 + 0.4 * vm);
+        let icon_x = if vm > 0.25 {
+            sp.left_x + 7.0
+        } else {
+            sp.left_x + (sp.w.val - 14.0) * 0.5
+        };
+        fixed.move_(&sp.icon_widget, icon_x, 6.0);
+
+        let show_lbl = vm > 0.35 && sp.w.val > 36.0;
+        sp.label_widget.set_visible(show_lbl);
+        if show_lbl {
+            sp.label_widget.set_opacity(((vm - 0.35) / 0.65).clamp(0.0, 1.0));
+            fixed.move_(&sp.label_widget, icon_x + 19.0, 5.0);
         }
     }
 }
 
-/// 1:1 port of `components/AppIcon.qml`: resolves FreeDesktop icon via `gtk::IconTheme`
-/// (with `.desktop` lookup & Umbriel overrides) and falls back to a rounded monogram badge.
+/// 1:1 port of `components/AppIcon.qml`.
 pub fn build_app_icon(
     catalog: &AppCatalog,
     app_id: &str,
@@ -535,8 +831,8 @@ pub fn build_app_icon(
             return gtk4::Image::builder()
                 .file(&icon_ref)
                 .pixel_size(size)
-                .halign(gtk4::Align::Center)
-                .valign(gtk4::Align::Center)
+                .width_request(size)
+                .height_request(size)
                 .build()
                 .upcast();
         }
@@ -546,8 +842,8 @@ pub fn build_app_icon(
                 return gtk4::Image::builder()
                     .icon_name(&icon_ref)
                     .pixel_size(size)
-                    .halign(gtk4::Align::Center)
-                    .valign(gtk4::Align::Center)
+                    .width_request(size)
+                    .height_request(size)
                     .build()
                     .upcast();
             }
@@ -559,15 +855,14 @@ pub fn build_app_icon(
                 return gtk4::Image::builder()
                     .icon_name(stem)
                     .pixel_size(size)
-                    .halign(gtk4::Align::Center)
-                    .valign(gtk4::Align::Center)
+                    .width_request(size)
+                    .height_request(size)
                     .build()
                     .upcast();
             }
         }
     }
 
-    // Monogram fallback badge (`AppIcon.qml` L31–47)
     let display = if !fallback_name.is_empty() {
         fallback_name.to_string()
     } else {
@@ -601,13 +896,5 @@ fn capitalize(s: &str) -> String {
     match chars.next() {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
         None => String::new(),
-    }
-}
-
-fn set_class(widget: &impl IsA<gtk4::Widget>, class: &str, active: bool) {
-    if active {
-        widget.add_css_class(class);
-    } else {
-        widget.remove_css_class(class);
     }
 }
