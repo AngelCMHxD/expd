@@ -217,74 +217,127 @@ window.background {{
                 border-color 300ms cubic-bezier(0.2, 0, 0, 1);
 }}
 
-/* Media Shade inner styling */
-.media-shade-bg {{
-    background-image: linear-gradient(
-        160deg,
-        alpha(@primary_container, 0.58) 0%,
-        alpha(@surface_container_high, 0.78) 55%,
-        alpha(@surface_container, 0.90) 100%
-    );
-    border-radius: 25px;
+/* Media Shade */
+.media-player-pill {{
+    background-color: rgba(0, 0, 0, 0.22);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 15px;
+    padding: 0 8px 0 6px;
+    transition: background-color 160ms ease, border-color 160ms ease;
+}}
+
+.media-player-pill:hover {{
+    background-color: rgba(255, 255, 255, 0.16);
+}}
+
+.media-player-pill.open {{
+    background-color: rgba(255, 255, 255, 0.24);
+    border-color: rgba(255, 255, 255, 0.45);
+}}
+
+.media-player-glyph {{
+    color: #ffffff;
+    font-size: 16px;
+}}
+
+.media-player-chevron {{
+    color: rgba(255, 255, 255, 0.82);
+    font-size: 12px;
+}}
+
+.media-output-pill {{
+    background-color: rgba(0, 0, 0, 0.24);
+    border: 1.2px solid rgba(255, 255, 255, 0.48);
+    border-radius: 15px;
+    padding: 0;
+    box-shadow: none;
+    transition: background-color 160ms ease;
+}}
+
+.media-output-pill:hover {{
+    background-color: rgba(255, 255, 255, 0.18);
 }}
 
 .media-title {{
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 700;
     color: #ffffff;
+}}
+
+.media-title.hovered {{
+    text-decoration: underline;
+}}
+
+.media-jump-icon {{
+    color: #ffffff;
+    font-size: 14px;
 }}
 
 .media-artist {{
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 500;
-    color: rgba(255, 255, 255, 0.78);
+    color: rgba(255, 255, 255, 0.84);
 }}
 
-.media-badge {{
-    background-color: rgba(255, 255, 255, 0.14);
-    color: rgba(255, 255, 255, 0.92);
-    border-radius: 999px;
-    padding: 2px 9px;
-    font-size: 10px;
-    font-weight: 700;
-}}
-
-.media-btn {{
-    background-color: rgba(255, 255, 255, 0.14);
-    color: #ffffff;
+.media-transport-btn {{
+    background: transparent;
     border: none;
-    border-radius: 999px;
-    min-width: 34px;
-    min-height: 34px;
+    box-shadow: none;
+    border-radius: 15px;
+    min-width: 30px;
+    min-height: 30px;
     padding: 0;
-    transition: background-color 160ms ease, border-radius 220ms cubic-bezier(0.2, 0, 0, 1);
+    transition: background-color 160ms ease;
 }}
 
-.media-btn:hover {{
-    background-color: rgba(255, 255, 255, 0.24);
+.media-transport-btn:hover {{
+    background-color: rgba(255, 255, 255, 0.16);
 }}
 
-.media-play-btn {{
-    background-color: @primary;
-    color: @on_primary;
-    border: none;
+.media-dropdown {{
+    background-color: alpha(@surface_container_high, 0.96);
+    border: 1px solid @glass_border;
     border-radius: 16px;
-    min-width: 46px;
-    min-height: 46px;
-    padding: 0;
-    font-size: 16px;
-    font-weight: 700;
-    transition: border-radius 240ms cubic-bezier(0.2, 0, 0, 1),
-                background-color 200ms ease;
+    padding: 6px;
 }}
 
-.media-play-btn.paused {{
-    border-radius: 23px;
+.media-drop-row {{
+    border-radius: 10px;
+    padding: 0 8px;
+    background-color: transparent;
+    transition: background-color 150ms ease;
 }}
 
-.art-frame {{
-    border-radius: 14px;
-    background-color: alpha(@surface_container_highest, 0.7);
+.media-drop-row:hover {{
+    background-color: @surface_container_highest;
+}}
+
+.media-drop-row.active {{
+    background-color: alpha(@primary_container, 0.85);
+}}
+
+.media-drop-name {{
+    font-size: 11px;
+    font-weight: 600;
+    color: @on_surface;
+}}
+
+.media-drop-row.active .media-drop-name {{
+    color: @on_primary_container;
+}}
+
+.media-drop-track {{
+    font-size: 10px;
+    color: @on_surface_variant;
+}}
+
+.media-drop-row.active .media-drop-track {{
+    color: alpha(@on_primary_container, 0.80);
+}}
+
+.media-drop-check {{
+    color: @primary;
+    font-size: 14px;
 }}
 
 /* Quick Settings & Shared Subpages */

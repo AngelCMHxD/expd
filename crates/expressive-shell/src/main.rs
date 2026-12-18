@@ -2,6 +2,7 @@ mod cairo_helpers;
 mod calendar_shade;
 mod ipc;
 mod keyboard_shade;
+mod media_pill;
 mod media_shade;
 mod morph;
 mod notifications_shade;
@@ -135,32 +136,42 @@ fn main() -> anyhow::Result<()> {
         let shade_slot: Rc<RefCell<Option<Rc<MorphShadeWindow>>>> = Rc::new(RefCell::new(None));
         let bar_slot: Rc<RefCell<Option<Rc<topbar::TopBarWindow>>>> = Rc::new(RefCell::new(None));
 
+        let app_catalog = Rc::new(AppCatalog::scan());
+        let motion_init = cfg_rc.borrow().motion.clone();
+
         // 1. CalendarShade
         let calendar_view = {
             let cfg = cfg_rc.borrow();
             calendar_shade::CalendarShadeView::new(
                 Rc::clone(&cal_handle),
                 &initial_palette,
-                cfg.motion.clone(),
+                motion_init.clone(),
                 &cfg.appearance.font_sans,
             )
         };
 
         // 2. MediaShade
-        let shade_slot_qs = Rc::clone(&shade_slot);
+        let shade_slot_audio = Rc::clone(&shade_slot);
+        let shade_slot_close = Rc::clone(&shade_slot);
         let media_view = media_shade::MediaShadeView::new(
-            initial_palette.primary_rgb,
+            &initial_palette,
+            motion_init.clone(),
+            Rc::clone(&app_catalog),
             mpris_cmd_tx.clone(),
+            rt_handle.clone(),
             move || {
-                if let Some(sh) = shade_slot_qs.borrow().as_ref() {
-                    sh.open_or_morph(ActiveShade::QuickSettings);
+                if let Some(sh) = shade_slot_audio.borrow().as_ref() {
+                    sh.open_qs_audio();
+                }
+            },
+            move || {
+                if let Some(sh) = shade_slot_close.borrow().as_ref() {
+                    sh.close();
                 }
             },
         );
 
-        let motion_init = cfg_rc.borrow().motion.clone();
-
-        // 3. KeyboardShade (1:1 port of KeyboardShade.qml)
+        // 3. KeyboardShade
         let shade_slot_kb_cfg = Rc::clone(&shade_slot);
         let keyboard_view = {
             let cfg = cfg_rc.borrow();
@@ -298,12 +309,14 @@ fn main() -> anyhow::Result<()> {
         let tm_open = Rc::clone(&tray_menu_win);
         let sh_close_for_tray = Rc::clone(&shade_win);
 
-        let app_catalog = Rc::new(AppCatalog::scan());
+        let font_sans_tb = cfg_rc.borrow().appearance.font_sans.clone();
         let topbar = topbar::TopBarWindow::new(
             app,
             &initial_palette,
             motion,
+            &font_sans_tb,
             app_catalog,
+            mpris_cmd_tx.clone(),
             rt_handle.clone(),
             Arc::clone(&tray_handle),
             side_by_side,
@@ -387,6 +400,7 @@ fn main() -> anyhow::Result<()> {
                     if !st.workspaces.is_empty() || !st.keyboard_layouts.is_empty() {
                         tb.update_umbriel(&st);
                         sh.keyboard_view.update(&st);
+                        sh.media_view.update_umbriel(&st);
                     }
                     if rx.changed().await.is_err() {
                         break;
@@ -407,6 +421,9 @@ fn main() -> anyhow::Result<()> {
                     let st = rx.borrow().clone();
                     tb.update_media(&st);
                     sh.update_media(&st);
+                    if !st.has_player() && sh.active() == ActiveShade::Media {
+                        sh.close();
+                    }
                     vh.set_active(st.is_playing && viz_en.get());
                     if rx.changed().await.is_err() {
                         break;

@@ -178,6 +178,11 @@ impl MorphShadeWindow {
                         t.calendar_view.step_month(1);
                         return gtk4::glib::Propagation::Stop;
                     }
+                } else if t.active.get() == ActiveShade::Media
+                    && key == gtk4::gdk::Key::space
+                {
+                    t.media_view.toggle_play_with_ripple();
+                    return gtk4::glib::Propagation::Stop;
                 }
                 gtk4::glib::Propagation::Proceed
             });
@@ -257,9 +262,9 @@ impl MorphShadeWindow {
                 }
             }
             ActiveShade::Media => {
-                let (w, h) = (368.0, 204.0);
+                let (w, h) = (396.0, 194.0);
                 RectF {
-                    x: (mon_w - w - 180.0).max(16.0),
+                    x: (mon_w - w - 72.0).max(16.0),
                     y: y_for(h),
                     w,
                     h,
@@ -333,6 +338,10 @@ impl MorphShadeWindow {
         self.active.set(target);
         if let Some(cb) = self.on_state_change.borrow().as_ref() {
             cb(target);
+        }
+
+        if prev == ActiveShade::Media && target != ActiveShade::Media {
+            self.media_view.set_menu_open(false);
         }
 
         if target == ActiveShade::QuickSettings {
@@ -445,7 +454,13 @@ impl MorphShadeWindow {
         }
     }
 
+    pub fn open_qs_audio(self: &Rc<Self>) {
+        self.open_or_morph(ActiveShade::QuickSettings);
+        self.qs_view.open_audio_page();
+    }
+
     pub fn close(self: &Rc<Self>) {
+        self.media_view.set_menu_open(false);
         if self.active.get() == ActiveShade::None && !self.window.is_visible() {
             return;
         }
@@ -539,7 +554,7 @@ impl MorphShadeWindow {
     pub fn update_palette(&self, palette: &Palette) {
         self.calendar_view.update_palette(palette);
         self.keyboard_view.update_palette(palette);
-        self.media_view.set_primary(palette.primary_rgb);
+        self.media_view.update_palette(palette);
         self.qs_view.update_palette(palette);
     }
 

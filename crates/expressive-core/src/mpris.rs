@@ -1,16 +1,29 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 use zbus::{Connection, Proxy};
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct PlayerInfo {
+    pub bus_name: String,
+    pub player_name: String,
+    pub desktop_entry: String,
+    pub title: String,
+    pub is_playing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct MediaState {
     pub bus_name: String,
     pub player_name: String,
+    pub desktop_entry: String,
     pub title: String,
     pub artist: String,
     pub art_url: String,
+    /// Local filesystem path to the album art (resolved from `file://` or cached from `http(s)://`).
+    pub local_art_path: String,
     pub is_playing: bool,
     pub can_go_next: bool,
     pub can_go_previous: bool,
@@ -18,6 +31,7 @@ pub struct MediaState {
     pub length_sec: f64,
     pub position_sec: f64,
     pub track_id: String,
+    pub players: Vec<PlayerInfo>,
 }
 
 impl Default for MediaState {
@@ -25,9 +39,11 @@ impl Default for MediaState {
         Self {
             bus_name: String::new(),
             player_name: String::new(),
+            desktop_entry: String::new(),
             title: String::new(),
             artist: String::new(),
             art_url: String::new(),
+            local_art_path: String::new(),
             is_playing: false,
             can_go_next: false,
             can_go_previous: false,
@@ -35,6 +51,7 @@ impl Default for MediaState {
             length_sec: 0.0,
             position_sec: 0.0,
             track_id: String::new(),
+            players: Vec::new(),
         }
     }
 }
@@ -59,6 +76,7 @@ pub enum MediaCommand {
     Next,
     Previous,
     SeekFraction(f64),
+    SelectPlayer(String),
 }
 
 pub struct MprisHandle {
@@ -66,7 +84,7 @@ pub struct MprisHandle {
     pub cmd_tx: mpsc::UnboundedSender<MediaCommand>,
 }
 
-/// Native `zbus` MPRIS2 watcher + controller (zero `playerctl` forks).
+/// Native `zbus` MPRIS2 watcher + multi-player controller (zero `playerctl` forks).
 pub fn spawn_mpris(rt: &tokio::runtime::Handle) -> MprisHandle {
     let (state_tx, state_rx) = watch::channel(MediaState::default());
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<MediaCommand>();
@@ -77,26 +95,49 @@ pub fn spawn_mpris(rt: &tokio::runtime::Handle) -> MprisHandle {
             return;
         };
 
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(6))
+            .build()
+            .ok();
+
         let mut current = MediaState::default();
+        let mut selected_bus: Option<String> = None;
+        let mut last_playing_bus: Option<String> = None;
+        let mut art_cache: HashMap<String, String> = HashMap::new();
         let mut tick = tokio::time::interval(Duration::from_millis(850));
 
         loop {
             tokio::select! {
                 _ = tick.tick() => {
-                    if let Ok(next) = query_best_player(&conn).await
-                        && next != current
-                    {
-                        current = next;
-                        let _ = state_tx.send(current.clone());
+                    if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus).await {
+                        resolve_art_path(&mut next, &http, &mut art_cache).await;
+                        if next != current {
+                            current = next;
+                            let _ = state_tx.send(current.clone());
+                        }
                     }
                 }
                 Some(cmd) = cmd_rx.recv() => {
-                    if !current.bus_name.is_empty() {
-                        let _ = handle_command(&conn, &current, cmd).await;
-                        tokio::time::sleep(Duration::from_millis(60)).await;
-                        if let Ok(next) = query_best_player(&conn).await {
-                            current = next;
-                            let _ = state_tx.send(current.clone());
+                    match cmd {
+                        MediaCommand::SelectPlayer(bus) => {
+                            selected_bus = Some(bus.clone());
+                            last_playing_bus = Some(bus);
+                            if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus).await {
+                                resolve_art_path(&mut next, &http, &mut art_cache).await;
+                                current = next;
+                                let _ = state_tx.send(current.clone());
+                            }
+                        }
+                        other => {
+                            if !current.bus_name.is_empty() {
+                                let _ = handle_command(&conn, &current, other).await;
+                                tokio::time::sleep(Duration::from_millis(60)).await;
+                                if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus).await {
+                                    resolve_art_path(&mut next, &http, &mut art_cache).await;
+                                    current = next;
+                                    let _ = state_tx.send(current.clone());
+                                }
+                            }
                         }
                     }
                 }
@@ -105,6 +146,79 @@ pub fn spawn_mpris(rt: &tokio::runtime::Handle) -> MprisHandle {
     });
 
     MprisHandle { state_rx, cmd_tx }
+}
+
+async fn resolve_art_path(
+    st: &mut MediaState,
+    http: &Option<reqwest::Client>,
+    cache: &mut HashMap<String, String>,
+) {
+    let url = st.art_url.trim();
+    if url.is_empty() {
+        st.local_art_path.clear();
+        return;
+    }
+    if let Some(raw_path) = url.strip_prefix("file://") {
+        let decoded = percent_decode(raw_path);
+        if std::path::Path::new(&decoded).exists() {
+            st.local_art_path = decoded;
+            return;
+        }
+    }
+    if std::path::Path::new(url).exists() {
+        st.local_art_path = url.to_string();
+        return;
+    }
+    if let Some(cached) = cache.get(url) {
+        if std::path::Path::new(cached).exists() {
+            st.local_art_path = cached.clone();
+            return;
+        }
+    }
+    if (url.starts_with("http://") || url.starts_with("https://"))
+        && let Some(client) = http
+        && let Ok(resp) = client.get(url).send().await
+        && resp.status().is_success()
+        && let Ok(bytes) = resp.bytes().await
+        && !bytes.is_empty()
+    {
+        let dir = dirs::runtime_dir()
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join("expressive-shell-art");
+        let _ = std::fs::create_dir_all(&dir);
+        // Simple FNV-1a filename hash
+        let mut h: u64 = 14695981039346656037;
+        for b in url.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(1099511628211);
+        }
+        let path = dir.join(format!("art_{h:016x}.img"));
+        if std::fs::write(&path, &bytes).is_ok() {
+            let p_str = path.to_string_lossy().to_string();
+            cache.insert(url.to_string(), p_str.clone());
+            st.local_art_path = p_str;
+        }
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(v) = u8::from_str_radix(hex, 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 async fn handle_command(
@@ -138,11 +252,16 @@ async fn handle_command(
                 }
             }
         }
+        MediaCommand::SelectPlayer(_) => {}
     }
     Ok(())
 }
 
-async fn query_best_player(conn: &Connection) -> zbus::Result<MediaState> {
+async fn query_players(
+    conn: &Connection,
+    selected_bus: &mut Option<String>,
+    last_playing_bus: &mut Option<String>,
+) -> zbus::Result<MediaState> {
     let dbus = Proxy::new(
         conn,
         "org.freedesktop.DBus",
@@ -156,21 +275,65 @@ async fn query_best_player(conn: &Connection) -> zbus::Result<MediaState> {
         .filter(|n| n.starts_with("org.mpris.MediaPlayer2."))
         .collect();
 
-    let mut fallback: Option<MediaState> = None;
-
+    let mut inspected: Vec<MediaState> = Vec::new();
     for bus_name in mpris_names {
         let Ok(st) = inspect_player(conn, &bus_name).await else {
             continue;
         };
-        if st.is_playing {
-            return Ok(st);
+        if !st.is_playing && st.title.is_empty() && !st.can_go_next && !st.can_go_previous {
+            continue;
         }
-        if fallback.is_none() && !st.title.is_empty() {
-            fallback = Some(st);
-        }
+        inspected.push(st);
     }
 
-    Ok(fallback.unwrap_or_default())
+    if inspected.is_empty() {
+        *selected_bus = None;
+        *last_playing_bus = None;
+        return Ok(MediaState::default());
+    }
+
+    // Track playing player for sticky selection (matches `Media.qml` L41-52)
+    if let Some(playing) = inspected.iter().find(|p| p.is_playing) {
+        *last_playing_bus = Some(playing.bus_name.clone());
+    }
+    if let Some(sel) = selected_bus.as_ref()
+        && !inspected.iter().any(|p| &p.bus_name == sel)
+    {
+        *selected_bus = None;
+    }
+    if let Some(last) = last_playing_bus.as_ref()
+        && !inspected.iter().any(|p| &p.bus_name == last)
+    {
+        *last_playing_bus = None;
+    }
+
+    let player_summaries: Vec<PlayerInfo> = inspected
+        .iter()
+        .map(|p| PlayerInfo {
+            bus_name: p.bus_name.clone(),
+            player_name: p.player_name.clone(),
+            desktop_entry: p.desktop_entry.clone(),
+            title: p.title.clone(),
+            is_playing: p.is_playing,
+        })
+        .collect();
+
+    // Priority: user-selected -> currently playing -> last playing -> first with title -> first
+    let chosen_idx = selected_bus
+        .as_ref()
+        .and_then(|b| inspected.iter().position(|p| &p.bus_name == b))
+        .or_else(|| inspected.iter().position(|p| p.is_playing))
+        .or_else(|| {
+            last_playing_bus
+                .as_ref()
+                .and_then(|b| inspected.iter().position(|p| &p.bus_name == b))
+        })
+        .or_else(|| inspected.iter().position(|p| !p.title.is_empty()))
+        .unwrap_or(0);
+
+    let mut chosen = inspected.swap_remove(chosen_idx);
+    chosen.players = player_summaries;
+    Ok(chosen)
 }
 
 async fn inspect_player(conn: &Connection, bus_name: &str) -> zbus::Result<MediaState> {
@@ -200,6 +363,7 @@ async fn inspect_player(conn: &Connection, bus_name: &str) -> zbus::Result<Media
             .trim_start_matches("org.mpris.MediaPlayer2.")
             .to_string()
     });
+    let desktop_entry: String = root.get_property("DesktopEntry").await.unwrap_or_default();
 
     let metadata: HashMap<String, OwnedValue> =
         player.get_property("Metadata").await.unwrap_or_default();
@@ -218,9 +382,11 @@ async fn inspect_player(conn: &Connection, bus_name: &str) -> zbus::Result<Media
     Ok(MediaState {
         bus_name: bus_name.to_string(),
         player_name: identity,
+        desktop_entry,
         title,
         artist,
         art_url,
+        local_art_path: String::new(),
         is_playing,
         can_go_next,
         can_go_previous,
@@ -228,6 +394,7 @@ async fn inspect_player(conn: &Connection, bus_name: &str) -> zbus::Result<Media
         length_sec: (length_us as f64 / 1_000_000.0).max(0.0),
         position_sec: (pos_us as f64 / 1_000_000.0).max(0.0),
         track_id,
+        players: Vec::new(),
     })
 }
 

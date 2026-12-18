@@ -622,6 +622,11 @@ impl QuickSettingsView {
         self.wifi_pw_box.set_visible(false);
     }
 
+    pub fn open_audio_page(&self) {
+        self.root.set_visible_child_name("audio");
+        self.wifi_pw_box.set_visible(false);
+    }
+
     pub fn set_dnd_visual(&self, active: bool) {
         if active {
             self.dnd_btn.add_css_class("active");

@@ -1,4 +1,5 @@
 use crate::cairo_helpers;
+use crate::media_pill::TopBarMediaPill;
 use crate::morph::ActiveShade;
 use crate::workspace_pill::WorkspacePill;
 use expressive_core::audio::AudioState;
@@ -6,7 +7,7 @@ use expressive_core::audio_viz::BAND_COUNT;
 use expressive_core::bluetooth::BluetoothState;
 use expressive_core::config::MotionConfig;
 use expressive_core::desktop::AppCatalog;
-use expressive_core::mpris::MediaState;
+use expressive_core::mpris::{MediaCommand, MediaState};
 use expressive_core::network::NetworkState;
 use expressive_core::theme::{Palette, Rgb};
 use expressive_core::tray::{TrayHandle, TrayItem};
@@ -19,14 +20,7 @@ use libadwaita as adw;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-
-struct VizDrawState {
-    spectrum: [f32; BAND_COUNT],
-    primary: Rgb,
-    on_primary: Rgb,
-    is_open: bool,
-    visible: bool,
-}
+use tokio::sync::mpsc;
 
 struct BatteryDrawState {
     percent: u32,
@@ -52,10 +46,7 @@ pub struct TopBarWindow {
     clock_label: gtk4::Label,
     ram_label: gtk4::Label,
     ws_pill: Rc<WorkspacePill>,
-    media_pill: gtk4::Overlay,
-    media_label: gtk4::Label,
-    viz_area: gtk4::DrawingArea,
-    viz_state: Rc<RefCell<VizDrawState>>,
+    media_pill: Rc<TopBarMediaPill>,
     tray_box: gtk4::Box,
     kb_btn: gtk4::Button,
     bell_btn: gtk4::Button,
@@ -77,7 +68,9 @@ impl TopBarWindow {
         app: &adw::Application,
         palette: &Palette,
         motion: MotionConfig,
+        font_sans: &str,
         catalog: Rc<AppCatalog>,
+        media_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
         rt: tokio::runtime::Handle,
         tray_handle: Arc<TrayHandle>,
         side_by_side_bottom: bool,
@@ -141,10 +134,10 @@ impl TopBarWindow {
         // =====================================================================
         // CENTER: 1:1 Subpixel TopBarCenterPill (dots, active app-icon pill, gliding halo, scratchpads)
         // =====================================================================
-        let ws_pill = WorkspacePill::new(palette, catalog, motion, rt);
+        let ws_pill = WorkspacePill::new(palette, Rc::clone(&catalog), motion.clone(), rt);
 
         // =====================================================================
-        // RIGHT: MediaPill (FFT) + Tray + Keyboard + Bell + Status Pill (Battery Cairo)
+        // RIGHT: MediaPill (app icon + hover play + FFT + fade marquee) + Tray + Keyboard + Bell + Status Pill
         // =====================================================================
         let right_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -152,101 +145,16 @@ impl TopBarWindow {
             .valign(gtk4::Align::Center)
             .build();
 
-        // 1. Live 24-band Cairo FFT MediaPill
-        let media_pill = gtk4::Overlay::new();
-        media_pill.add_css_class("media-pill");
-        media_pill.set_overflow(gtk4::Overflow::Hidden);
-        media_pill.set_hexpand(false);
-        media_pill.set_halign(gtk4::Align::End);
-        media_pill.set_valign(gtk4::Align::Center);
-        media_pill.set_size_request(156, 24);
-
-        let viz_state = Rc::new(RefCell::new(VizDrawState {
-            spectrum: [0.0; BAND_COUNT],
-            primary: palette.primary_rgb,
-            on_primary: palette.on_primary_rgb,
-            is_open: false,
-            visible: true,
-        }));
-
-        let viz_area = gtk4::DrawingArea::builder()
-            .content_width(156)
-            .content_height(24)
-            .hexpand(false)
-            .vexpand(false)
-            .can_target(false)
-            .build();
-        {
-            let vs = Rc::clone(&viz_state);
-            viz_area.set_draw_func(move |_area, cr, width, height| {
-                let st = vs.borrow();
-                if !st.visible || width < 24 {
-                    return;
-                }
-                let w = width as f64;
-                let h = height as f64;
-                let pad_x = 6.0;
-                let usable_w = w - pad_x * 2.0;
-                let step = 4.5;
-                let bar_w = 2.2;
-                let count = ((usable_w / step).floor() as usize).max(4);
-                let total_w = (count - 1) as f64 * step + bar_w;
-                let start_x = (w - total_w) * 0.5;
-                let max_h = (h - 6.0).max(2.0);
-
-                if st.is_open {
-                    cr.set_source_rgba(st.on_primary.r, st.on_primary.g, st.on_primary.b, 0.24);
-                } else {
-                    cr.set_source_rgba(st.primary.r, st.primary.g, st.primary.b, 0.30);
-                }
-
-                for i in 0..count {
-                    let pos = if count > 1 {
-                        (i as f64 / (count - 1) as f64) * (BAND_COUNT - 1) as f64
-                    } else {
-                        0.0
-                    };
-                    let lo = (pos.floor() as usize).min(BAND_COUNT - 1);
-                    let hi = (lo + 1).min(BAND_COUNT - 1);
-                    let frac = pos - lo as f64;
-                    let val = st.spectrum[lo] as f64 * (1.0 - frac) + st.spectrum[hi] as f64 * frac;
-                    let bh = (max_h * (0.12 + 0.88 * val)).max(2.5);
-                    let bx = start_x + i as f64 * step;
-                    let by = h - 3.0 - bh;
-                    cairo_helpers::rounded_rect(cr, bx, by, bar_w, bh, 1.1);
-                    let _ = cr.fill();
-                }
-            });
-        }
-
-        let media_inner = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(5)
-            .margin_start(10)
-            .margin_end(10)
-            .valign(gtk4::Align::Center)
-            .halign(gtk4::Align::Center)
-            .build();
-        let media_icon = gtk4::Label::builder()
-            .label("󰎆")
-            .css_classes(["mono"])
-            .build();
-        let media_label = gtk4::Label::builder()
-            .label("Media")
-            .css_classes(["media-pill-label"])
-            .ellipsize(gtk4::pango::EllipsizeMode::End)
-            .max_width_chars(16)
-            .build();
-        media_inner.append(&media_icon);
-        media_inner.append(&media_label);
-
-        media_pill.set_child(Some(&viz_area));
-        media_pill.add_overlay(&media_inner);
-
-        let media_click = gtk4::GestureClick::new();
+        // 1. TopBar Media Pill
         let on_media = cbs.on_toggle_media;
-        media_click.connect_released(move |_, _, _, _| on_media());
-        media_pill.add_controller(media_click);
+        let media_pill = TopBarMediaPill::new(
+            palette,
+            motion,
+            font_sans,
+            catalog,
+            media_cmd_tx,
+            move || on_media(),
+        );
 
         // 2. System Tray Pill (hidden when empty)
         let tray_box = gtk4::Box::builder()
@@ -380,7 +288,7 @@ impl TopBarWindow {
         let on_qs = cbs.on_toggle_qs;
         status_btn.connect_clicked(move |_| on_qs());
 
-        right_box.append(&media_pill);
+        right_box.append(&media_pill.root);
         right_box.append(&tray_box);
         right_box.append(&kb_btn);
         right_box.append(&bell_btn);
@@ -398,9 +306,6 @@ impl TopBarWindow {
             ram_label,
             ws_pill,
             media_pill,
-            media_label,
-            viz_area,
-            viz_state,
             tray_box,
             kb_btn,
             bell_btn,
@@ -432,24 +337,19 @@ impl TopBarWindow {
 
     pub fn update_palette(&self, palette: &Palette) {
         self.ws_pill.update_palette(palette);
-        {
-            let mut st = self.viz_state.borrow_mut();
-            st.primary = palette.primary_rgb;
-            st.on_primary = palette.on_primary_rgb;
-        }
+        self.media_pill.update_palette(palette);
         {
             let mut bs = self.bat_state.borrow_mut();
             bs.fg = palette.on_surface_rgb;
             bs.primary = palette.primary_rgb;
             bs.on_primary = palette.on_primary_rgb;
         }
-        self.viz_area.queue_draw();
         self.bat_area.queue_draw();
     }
 
     pub fn set_active_shade(&self, shade: ActiveShade) {
         set_class(&self.clock_btn, "active-pill", shade == ActiveShade::Calendar);
-        set_class(&self.media_pill, "open", shade == ActiveShade::Media);
+        self.media_pill.set_shade_open(shade == ActiveShade::Media);
         set_class(&self.kb_btn, "active-pill", shade == ActiveShade::Keyboard);
         set_class(
             &self.bell_btn,
@@ -462,32 +362,20 @@ impl TopBarWindow {
             shade == ActiveShade::QuickSettings,
         );
 
-        self.viz_state.borrow_mut().is_open = shade == ActiveShade::Media;
         self.bat_state.borrow_mut().active_pill = shade == ActiveShade::QuickSettings;
-        self.viz_area.queue_draw();
         self.bat_area.queue_draw();
     }
 
     pub fn set_viz_enabled(&self, enabled: bool) {
-        self.viz_state.borrow_mut().visible = enabled;
-        self.viz_area.queue_draw();
+        self.media_pill.set_viz_enabled(enabled);
     }
 
     pub fn update_spectrum(&self, spec: [f32; BAND_COUNT]) {
-        self.viz_state.borrow_mut().spectrum = spec;
-        if self.viz_area.is_mapped() {
-            self.viz_area.queue_draw();
-        }
+        self.media_pill.update_spectrum(&spec);
     }
 
     pub fn update_media(&self, state: &MediaState) {
-        if state.has_player() {
-            self.media_label.set_label(&state.title);
-            set_class(&self.media_pill, "playing", state.is_playing);
-        } else {
-            self.media_label.set_label("Media");
-            self.media_pill.remove_css_class("playing");
-        }
+        self.media_pill.update_media(state);
     }
 
     pub fn update_audio(&self, state: &AudioState) {
