@@ -8,6 +8,14 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: 12
 
+    // Missing swayidle banner with one-click install
+    InstallDepBanner {
+        visible: !ShellState.hasSwayidle
+        message: "Install `swayidle` to enable idle auto-lock & sleep"
+        packages: ["swayidle"]
+        label: "swayidle"
+    }
+
     // Auto-lock toggle (Power tab) — disabled when swayidle is missing
     Rectangle {
         Layout.fillWidth: true
@@ -91,7 +99,8 @@ ColumnLayout {
             Text {
                 id: idleTipTxt
                 anchors.centerIn: parent
-                text: "Install `swayidle` to enable idle auto-lock & sleep"
+                textFormat: Text.StyledText
+                text: Theme.formatCode("Install `swayidle` to enable idle auto-lock & sleep")
                 color: Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 10

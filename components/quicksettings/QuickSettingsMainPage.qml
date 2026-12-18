@@ -364,7 +364,7 @@ ColumnLayout {
                     active: ShellState.hasSwayidle && !ShellState.idleEnabled
                     onClicked: {
                         if (!ShellState.hasSwayidle) {
-                            ShellState.missingDependencyNotice("Caffeine", "caffeine", "Caffeine unavailable", "Install `swayidle` to enable idle auto-lock & Caffeine.");
+                            ShellState.missingDependencyNotice("Caffeine", "caffeine", "Caffeine unavailable", "Install swayidle to enable idle auto-lock & Caffeine.");
                             return;
                         }
                         ShellState.cycleCaffeine();
@@ -383,7 +383,7 @@ ColumnLayout {
                     active: ShellState.nightLightEnabled && ShellState.nightLightBackend.length > 0
                     onToggleClicked: {
                         if (!ShellState.nightLightBackend) {
-                            ShellState.missingDependencyNotice("Night Light", "redshift-status-on", "Night Light unavailable", "Install `wl-gammarelay-rs` or `gammastep` to enable Night Light.");
+                            ShellState.missingDependencyNotice("Night Light", "redshift-status-on", "Night Light unavailable", "Install wl-gammarelay-rs or gammastep to enable Night Light.");
                             return;
                         }
                         ShellState.nightLightEnabled = !ShellState.nightLightEnabled;

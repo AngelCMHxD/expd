@@ -268,7 +268,7 @@ ShellRoot {
                         appName: key === "colorpicker" ? "Color Picker" : "Screenshot",
                         appIcon: key === "colorpicker" ? "color-picker" : "applets-screenshooter",
                         summary: (key === "colorpicker" ? "Color Picker" : "Screenshot") + " unavailable",
-                        body: "Install `grim` & `wl-clipboard` to use this tool."
+                        body: "Install grim & wl-clipboard to use this tool."
                     }));
                     return "missing_grim";
                 }
@@ -293,7 +293,7 @@ ShellRoot {
                         "Wallpapers",
                         "preferences-desktop-wallpaper",
                         "Animated wallpapers unavailable",
-                        "Install `awww` to enable animated wallpapers."
+                        "Install awww to enable animated wallpapers."
                     );
                     return "missing_awww";
                 }
@@ -313,7 +313,7 @@ ShellRoot {
                         "Screen Recorder",
                         "media-record",
                         "Screen Recorder unavailable",
-                        "Install `wf-recorder` to use screen recording."
+                        "Install wf-recorder to use screen recording."
                     );
                     return "missing_wf_recorder";
                 }

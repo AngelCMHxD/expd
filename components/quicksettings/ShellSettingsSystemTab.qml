@@ -9,6 +9,14 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: 12
 
+    // Missing GOA banner with one-click install
+    InstallDepBanner {
+        visible: !ShellState.hasGoaCalendar
+        message: "Install `gnome-online-accounts` & `gnome-online-accounts-gtk` for Google Calendar"
+        packages: ["gnome-online-accounts", "gnome-online-accounts-gtk"]
+        label: "Google Calendar"
+    }
+
     // Google Calendar (GNOME Online Accounts) — greyed out with tooltip if goa / goa-gtk aren't installed
     Rectangle {
         id: goaBtn
@@ -36,7 +44,8 @@ ColumnLayout {
             Text {
                 id: goaTipTxt
                 anchors.centerIn: parent
-                text: "Install `gnome-online-accounts` & `gnome-online-accounts-gtk`"
+                textFormat: Text.StyledText
+                text: Theme.formatCode("Install `gnome-online-accounts` & `gnome-online-accounts-gtk`")
                 color: Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 10

@@ -191,7 +191,7 @@ def main():
         body = (
             f"{right - left} × {bottom - top} copied to clipboard"
             if copied
-            else "Install `wl-clipboard` to copy screenshots to clipboard"
+            else "Install wl-clipboard to copy screenshots to clipboard"
         )
     payload = json.dumps({
         "appName": "Screenshot",

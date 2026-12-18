@@ -126,6 +126,17 @@ PanelWindow {
         }
     }
 
+    Connections {
+        target: ShellState
+        function onDependencyInstalled(pkgs) {
+            if (clipWin.isOpen) {
+                clipWin.hasCliphist = true;
+                clipWin._buf = [];
+                if (!listProc.running) listProc.running = true;
+            }
+        }
+    }
+
     onIsOpenChanged: {
         if (isOpen) {
             closeHideTimer.stop();
@@ -151,7 +162,7 @@ PanelWindow {
     function pickEntry(entry) {
         if (!entry || !hasCliphist) return;
         if (!ShellState.hasWlCopy) {
-            ShellState.missingDependencyNotice("Clipboard", "edit-paste", "Clipboard copy unavailable", "Install `wl-clipboard` to copy items from clipboard history.");
+            ShellState.missingDependencyNotice("Clipboard", "edit-paste", "Clipboard copy unavailable", "Install wl-clipboard to copy items from clipboard history.");
             return;
         }
         if (entry.isImage && entry.mime) {
@@ -334,19 +345,20 @@ PanelWindow {
                 }
             }
 
-            // Missing cliphist / wl-clipboard hint
+            // Missing cliphist / wl-clipboard hint with one-click install
             Rectangle {
                 visible: !clipWin.hasCliphist || !ShellState.hasWlCopy
                 Layout.fillWidth: true
                 Layout.fillHeight: !clipWin.hasCliphist
-                Layout.preferredHeight: clipWin.hasCliphist ? 68 : 0
+                Layout.preferredHeight: clipWin.hasCliphist ? (clipMissCol.implicitHeight + 20) : 0
                 radius: Theme.radiusLarge
                 color: Theme.surfaceContainerHigh
 
                 Column {
+                    id: clipMissCol
                     anchors.centerIn: parent
                     width: parent.width - 32
-                    spacing: 6
+                    spacing: 8
 
                     Text {
                         width: parent.width
@@ -362,12 +374,62 @@ PanelWindow {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
+                        textFormat: Text.StyledText
                         text: !clipWin.hasCliphist
-                            ? "Install cliphist & wl-clipboard and start wl-paste --watch cliphist store to enable history."
-                            : "Install wl-clipboard (wl-copy / wl-paste) to copy items and record clipboard history."
+                            ? Theme.formatCode("Install `cliphist` & `wl-clipboard` and start `wl-paste --watch cliphist store` to enable history.")
+                            : Theme.formatCode("Install `wl-clipboard` (`wl-copy` / `wl-paste`) to copy items and record clipboard history.")
                         color: Theme.fgSurfaceVariant
                         font.family: Theme.fontSans
                         font.pixelSize: 11
+                    }
+
+                    Rectangle {
+                        readonly property var targetPkgs: !clipWin.hasCliphist ? ["cliphist", "wl-clipboard"] : ["wl-clipboard"]
+                        readonly property bool isInst: ShellState.isInstallingPackage(targetPkgs[0])
+                        readonly property bool canClick: ShellState.hasPkexecPacman && !ShellState.installingDep
+                        visible: ShellState.hasPkexecPacman
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        height: 32
+                        width: clipInstRow.implicitWidth + 22
+                        radius: 16
+                        opacity: (ShellState.installingDep && !isInst) ? 0.5 : 1.0
+                        color: isInst
+                            ? Theme.surfaceContainerHighest
+                            : (clipInstM.containsMouse ? Qt.lighter(Theme.primary, 1.06) : Theme.primary)
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        RowLayout {
+                            id: clipInstRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Text {
+                                text: parent.parent.isInst ? "󰑐" : "󰇚"
+                                color: parent.parent.isInst ? Theme.fgSurface : Theme.fgPrimary
+                                font.family: Theme.fontMono
+                                font.pixelSize: 13
+                            }
+                            Text {
+                                text: parent.parent.isInst
+                                    ? "Installing…"
+                                    : (!clipWin.hasCliphist ? "Install cliphist & wl-clipboard" : "Install wl-clipboard")
+                                color: parent.parent.isInst ? Theme.fgSurface : Theme.fgPrimary
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        MouseArea {
+                            id: clipInstM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: parent.canClick
+                            cursorShape: parent.canClick ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: ShellState.installDependencies(
+                                parent.targetPkgs,
+                                !clipWin.hasCliphist ? "cliphist & wl-clipboard" : "wl-clipboard"
+                            )
+                        }
                     }
                 }
             }

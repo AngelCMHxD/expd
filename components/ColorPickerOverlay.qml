@@ -147,7 +147,7 @@ PanelWindow {
             appName: "Color Picker",
             appIcon: "color-picker",
             summary: hasCopy ? ("Copied " + formattedVal) : ("Picked " + formattedVal),
-            body: hasCopy ? (hexVal + " added to recent colors") : "Install `wl-clipboard` to copy colors to clipboard"
+            body: hasCopy ? (hexVal + " added to recent colors") : "Install wl-clipboard to copy colors to clipboard"
         }));
         if (keepOpen) {
             copiedBadge = hasCopy ? ("Copied " + formattedVal) : "Install wl-clipboard";
@@ -873,18 +873,49 @@ PanelWindow {
         Rectangle {
             visible: pickerWin.errorMsg.length > 0
             anchors.centerIn: parent
-            implicitWidth: errTxt.implicitWidth + 32
-            implicitHeight: errTxt.implicitHeight + 20
+            implicitWidth: errRow.implicitWidth + 32
+            implicitHeight: Math.max(44, errRow.implicitHeight + 16)
             radius: Theme.radiusLarge
             color: Theme.error
-            Text {
-                id: errTxt
+            RowLayout {
+                id: errRow
                 anchors.centerIn: parent
-                text: pickerWin.errorMsg
-                color: Theme.fgError
-                font.family: Theme.fontSans
-                font.pixelSize: 13
-                font.weight: Font.Medium
+                spacing: 10
+
+                Text {
+                    id: errTxt
+                    textFormat: Text.StyledText
+                    text: Theme.formatCode(pickerWin.errorMsg, Theme.fgError)
+                    color: Theme.fgError
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+
+                Rectangle {
+                    visible: !ShellState.hasGrim && ShellState.hasPkexecPacman
+                    Layout.preferredHeight: 26
+                    Layout.preferredWidth: cpInstTxt.implicitWidth + 16
+                    radius: 13
+                    color: cpInstM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainer
+                    Text {
+                        id: cpInstTxt
+                        anchors.centerIn: parent
+                        text: ShellState.isInstallingPackage("grim") ? "Installing…" : "󰇚 Install"
+                        color: Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        id: cpInstM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: !ShellState.installingDep
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: ShellState.installDependencies(["grim", "wl-clipboard"], "grim & wl-clipboard")
+                    }
+                }
             }
         }
     }

@@ -262,7 +262,7 @@ Singleton {
                 "Wallpapers",
                 "preferences-desktop-wallpaper",
                 "Animated wallpapers unavailable",
-                "Install `awww` to enable animated wallpapers."
+                "Install awww to enable animated wallpapers."
             );
             return;
         }

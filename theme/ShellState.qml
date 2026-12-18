@@ -100,7 +100,12 @@ Singleton {
     property bool hasWlCopy: false
     property bool hasZenity: false
     property bool hasPactl: false
+    property bool hasPkexecPacman: false
+    property bool installingDep: false
+    property string installingDepLabel: ""
+    property var installingDepPackages: []
     signal missingDependencyNotice(string appName, string appIcon, string summary, string body)
+    signal dependencyInstalled(var packages)
     property bool dnd: false
     property bool useAwww: false
     property bool autoRotate: false
@@ -679,7 +684,7 @@ Singleton {
 
     function pickAvatarFile() {
         if (!hasZenity) {
-            missingDependencyNotice("File Picker", "folder", "File picker unavailable", "Install `zenity` to browse files, or type the path manually.");
+            missingDependencyNotice("File Picker", "folder", "File picker unavailable", "Install zenity to browse files, or type the path manually.");
             return;
         }
         if (pathPickerProc.running) return;
@@ -695,7 +700,7 @@ Singleton {
 
     function pickScreenshotsFolder() {
         if (!hasZenity) {
-            missingDependencyNotice("File Picker", "folder", "Folder picker unavailable", "Install `zenity` to browse folders, or type the path manually.");
+            missingDependencyNotice("File Picker", "folder", "Folder picker unavailable", "Install zenity to browse folders, or type the path manually.");
             return;
         }
         if (pathPickerProc.running) return;
@@ -710,7 +715,7 @@ Singleton {
 
     function pickWallpapersFolder() {
         if (!hasZenity) {
-            missingDependencyNotice("File Picker", "folder", "Folder picker unavailable", "Install `zenity` to browse folders, or type the path manually.");
+            missingDependencyNotice("File Picker", "folder", "Folder picker unavailable", "Install zenity to browse folders, or type the path manually.");
             return;
         }
         if (pathPickerProc.running) return;
@@ -1395,7 +1400,7 @@ Singleton {
         id: depCheckProc
         command: [
             "sh", "-c",
-            "printf '%s|%s|%s|%s|%s|%s|%s|%s\\n' " +
+            "printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' " +
             "\"$(command -v swayidle >/dev/null 2>&1 && echo 1 || echo 0)\" " +
             "\"$([ -x /usr/lib/goa-daemon ] && (command -v gnome-online-accounts-gtk >/dev/null 2>&1 || command -v gnome-control-center >/dev/null 2>&1) && echo 1 || echo 0)\" " +
             "\"$(command -v grim >/dev/null 2>&1 && echo 1 || echo 0)\" " +
@@ -1403,13 +1408,14 @@ Singleton {
             "\"$(command -v wf-recorder >/dev/null 2>&1 && echo 1 || echo 0)\" " +
             "\"$(command -v wl-copy >/dev/null 2>&1 && echo 1 || echo 0)\" " +
             "\"$(command -v zenity >/dev/null 2>&1 && echo 1 || echo 0)\" " +
-            "\"$(command -v pactl >/dev/null 2>&1 && echo 1 || echo 0)\""
+            "\"$(command -v pactl >/dev/null 2>&1 && echo 1 || echo 0)\" " +
+            "\"$(command -v pkexec >/dev/null 2>&1 && command -v pacman >/dev/null 2>&1 && echo 1 || echo 0)\""
         ]
         running: true
         stdout: SplitParser {
             onRead: line => {
                 const parts = line.trim().split("|");
-                if (parts.length >= 8) {
+                if (parts.length >= 9) {
                     root.hasSwayidle = parts[0] === "1";
                     root.hasGoaCalendar = parts[1] === "1";
                     root.hasGrim = parts[2] === "1";
@@ -1418,7 +1424,92 @@ Singleton {
                     root.hasWlCopy = parts[5] === "1";
                     root.hasZenity = parts[6] === "1";
                     root.hasPactl = parts[7] === "1";
+                    root.hasPkexecPacman = parts[8] === "1";
                 }
+            }
+        }
+    }
+
+    readonly property var _allowedInstallPackages: [
+        "wf-recorder", "grim", "wl-clipboard", "cliphist", "swayidle",
+        "gammastep", "awww", "zenity", "libpulse", "wtype",
+        "gnome-online-accounts", "gnome-online-accounts-gtk",
+        "power-profiles-daemon", "fprintd", "matugen"
+    ]
+
+    function isInstallingPackage(pkg) {
+        return installingDep && installingDepPackages.indexOf(pkg) !== -1;
+    }
+
+    function installDependencies(packages, label) {
+        if (installingDep || depInstallProc.running) return;
+        const list = Array.isArray(packages) ? packages : [String(packages || "")];
+        const valid = [];
+        for (let i = 0; i < list.length; i++) {
+            const p = String(list[i] || "").trim();
+            if (p && _allowedInstallPackages.indexOf(p) !== -1 && valid.indexOf(p) === -1) {
+                valid.push(p);
+            }
+        }
+        if (valid.length === 0) return;
+        const pretty = (label && String(label).trim().length > 0) ? String(label).trim() : valid.join(", ");
+        if (!hasPkexecPacman) {
+            missingDependencyNotice(
+                "Package Installer",
+                "system-software-install",
+                "Install " + pretty,
+                "Run: sudo pacman -S " + valid.join(" ")
+            );
+            return;
+        }
+        // Close fullscreen overlays (and shades when external Polkit is in use) so auth dialog is unobstructed
+        if (screenshotOpen || recordPickerOpen || activeOverlay === "colorpicker" || !polkitEnabled) {
+            closeOverlay();
+        }
+        depInstallProc.stderrBuf = "";
+        installingDepPackages = valid;
+        installingDepLabel = pretty;
+        installingDep = true;
+        depInstallProc.command = ["pkexec", "pacman", "-S", "--noconfirm", "--needed"].concat(valid);
+        depInstallProc.running = true;
+    }
+
+    Process {
+        id: depInstallProc
+        property string stderrBuf: ""
+        stderr: SplitParser {
+            onRead: line => {
+                const t = (line || "").trim();
+                if (t.length > 0) depInstallProc.stderrBuf = t;
+            }
+        }
+        onExited: (exitCode, exitStatus) => {
+            const installedPkgs = root.installingDepPackages.slice();
+            const label = root.installingDepLabel || installedPkgs.join(", ");
+            const errLine = depInstallProc.stderrBuf;
+            depInstallProc.stderrBuf = "";
+            root.installingDep = false;
+            root.installingDepLabel = "";
+            root.installingDepPackages = [];
+
+            root.refreshDeps();
+            if (!nightLightDetectProc.running) nightLightDetectProc.running = true;
+
+            if (exitCode === 0) {
+                root.dependencyInstalled(installedPkgs);
+                root.missingDependencyNotice(
+                    "Package Installer",
+                    "system-software-install",
+                    "Installed " + label,
+                    installedPkgs.join(", ") + " is now ready to use."
+                );
+            } else if (exitCode !== 126 && exitCode !== 127) {
+                root.missingDependencyNotice(
+                    "Package Installer",
+                    "dialog-error",
+                    "Failed to install " + label,
+                    errLine || ("pacman exited with code " + exitCode)
+                );
             }
         }
     }
@@ -1555,7 +1646,7 @@ Singleton {
     function toggleOverlay(name, outputName) {
         if (name === "screenshot") {
             if (!screenshotOpen && !hasGrim) {
-                missingDependencyNotice("Screenshot", "applets-screenshooter", "Screenshot unavailable", "Install `grim` & `wl-clipboard` to use this tool.");
+                missingDependencyNotice("Screenshot", "applets-screenshooter", "Screenshot unavailable", "Install grim & wl-clipboard to use this tool.");
                 return;
             }
             screenshotOpen = !screenshotOpen;
@@ -1563,7 +1654,7 @@ Singleton {
         }
         if (name === "colorpicker") {
             if (activeOverlay !== "colorpicker" && !hasGrim) {
-                missingDependencyNotice("Color Picker", "color-picker", "Color Picker unavailable", "Install `grim` & `wl-clipboard` to use this tool.");
+                missingDependencyNotice("Color Picker", "color-picker", "Color Picker unavailable", "Install grim & wl-clipboard to use this tool.");
                 return;
             }
         }
@@ -1572,7 +1663,7 @@ Singleton {
                 isRecording = false;
             } else {
                 if (!recordPickerOpen && !hasWfRecorder) {
-                    missingDependencyNotice("Screen Recorder", "media-record", "Screen Recorder unavailable", "Install `wf-recorder` to use screen recording.");
+                    missingDependencyNotice("Screen Recorder", "media-record", "Screen Recorder unavailable", "Install wf-recorder to use screen recording.");
                     return;
                 }
                 recordPickerOpen = !recordPickerOpen;

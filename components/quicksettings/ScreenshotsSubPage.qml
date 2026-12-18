@@ -7,6 +7,14 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: 10
 
+    // Missing grim hint banner
+    InstallDepBanner {
+        visible: !ShellState.hasGrim
+        message: "Install `grim` & `wl-clipboard` to capture screenshots"
+        packages: ["grim", "wl-clipboard"]
+        label: "grim & wl-clipboard"
+    }
+
     // Instant screenshot on release + action selector (Copy / Save / Both)
     Rectangle {
         Layout.fillWidth: true
@@ -337,36 +345,12 @@ ColumnLayout {
         }
     }
 
-    // Missing wf-recorder hint banner
-    Rectangle {
+    // Missing wf-recorder hint banner with one-click install
+    InstallDepBanner {
         visible: !ShellState.hasWfRecorder
-        Layout.fillWidth: true
-        Layout.preferredHeight: wfMissingRow.implicitHeight + 14
-        radius: 14
-        color: Theme.alpha(Theme.error, 0.14)
-        border.width: 1
-        border.color: Theme.alpha(Theme.error, 0.35)
-
-        RowLayout {
-            id: wfMissingRow
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
-            spacing: 8
-
-            Text { text: "󰀨"; color: Theme.error; font.family: Theme.fontMono; font.pixelSize: 14 }
-            Text {
-                Layout.fillWidth: true
-                text: "Install `wf-recorder` to enable screen recording"
-                color: Theme.fgSurface
-                font.family: Theme.fontSans
-                font.pixelSize: 11
-                font.weight: Font.Medium
-                wrapMode: Text.WordWrap
-            }
-        }
+        message: "Install `wf-recorder` to enable screen recording"
+        packages: ["wf-recorder"]
+        label: "wf-recorder"
     }
 
     // Videos folder

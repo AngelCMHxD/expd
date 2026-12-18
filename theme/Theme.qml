@@ -36,6 +36,16 @@ Singleton {
         return Qt.rgba(q.r, q.g, q.b, a);
     }
 
+    // Renders inline `pkg` spans in StyledText as bold monospace with an accent color
+    function formatCode(str, accent) {
+        const esc = String(str || "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+        const col = String(accent !== undefined ? accent : root.primary);
+        return esc.replace(/`([^`]+)`/g, "<b><font face=\"" + root.fontMono + "\" color=\"" + col + "\">$1</font></b>");
+    }
+
     readonly property int themeAnimMs: 320
 
     // Material 3 Expressive color roles (smoothly animated on Dark<->Light & wallpaper changes)

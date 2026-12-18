@@ -75,6 +75,14 @@ ColumnLayout {
         }
     }
 
+    // Missing awww banner with one-click install
+    InstallDepBanner {
+        visible: !ShellState.hasAwww
+        message: "Install `awww` to enable animated wallpapers"
+        packages: ["awww"]
+        label: "awww"
+    }
+
     // Engine & Auto-rotate toggles
     Column {
         Layout.fillWidth: true
@@ -105,7 +113,8 @@ ColumnLayout {
                 Text {
                     id: awwwTipTxt
                     anchors.centerIn: parent
-                    text: "Install `awww` to enable animated wallpapers"
+                    textFormat: Text.StyledText
+                    text: Theme.formatCode("Install `awww` to enable animated wallpapers")
                     color: Theme.fgSurface
                     font.family: Theme.fontSans
                     font.pixelSize: 10

@@ -9,36 +9,12 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: 8
 
-    // Missing Night Light backend hint banner
-    Rectangle {
+    // Missing Night Light backend hint banner with one-click install
+    InstallDepBanner {
         visible: !ShellState.nightLightBackend
-        Layout.fillWidth: true
-        Layout.preferredHeight: nlMissingRow.implicitHeight + 14
-        radius: 14
-        color: Theme.alpha(Theme.error, 0.14)
-        border.width: 1
-        border.color: Theme.alpha(Theme.error, 0.35)
-
-        RowLayout {
-            id: nlMissingRow
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
-            spacing: 8
-
-            Text { text: "󰀨"; color: Theme.error; font.family: Theme.fontMono; font.pixelSize: 14 }
-            Text {
-                Layout.fillWidth: true
-                text: "Install `wl-gammarelay-rs` or `gammastep` to enable Night Light"
-                color: Theme.fgSurface
-                font.family: Theme.fontSans
-                font.pixelSize: 11
-                font.weight: Font.Medium
-                wrapMode: Text.WordWrap
-            }
-        }
+        message: "Install `wl-gammarelay-rs` or `gammastep` to enable Night Light"
+        packages: ["gammastep"]
+        label: "gammastep"
     }
 
     // Master toggle + live Kelvin readout

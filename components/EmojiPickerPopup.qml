@@ -43,6 +43,13 @@ PanelWindow {
         }
     }
 
+    Connections {
+        target: ShellState
+        function onDependencyInstalled(pkgs) {
+            if (!wtypeCheckProc.running) wtypeCheckProc.running = true;
+        }
+    }
+
     Timer {
         id: typeSendTimer
         interval: 40
@@ -230,7 +237,7 @@ PanelWindow {
         }
         if (!ShellState.hasWlCopy) {
             sessionBuffer = sessionBuffer + ch;
-            ShellState.missingDependencyNotice("Emoji Picker", "face-smile", "Clipboard unavailable", "Install `wl-clipboard` to copy and paste emojis.");
+            ShellState.missingDependencyNotice("Emoji Picker", "face-smile", "Clipboard unavailable", "Install wl-clipboard to copy and paste emojis.");
             return;
         }
         if (hasWtype) {
@@ -509,14 +516,48 @@ PanelWindow {
                         font.pixelSize: 15
                         elide: Text.ElideLeft
                     }
-                    Text {
-                        text: !ShellState.hasWlCopy
-                            ? "Install wl-clipboard"
-                            : (emojiWin.hasWtype ? "Typed" : "Ctrl+V (install wtype)")
-                        color: Theme.primary
-                        font.family: Theme.fontMono
-                        font.pixelSize: 10
-                        font.weight: Font.Bold
+                    Rectangle {
+                        readonly property string missingPkg: !ShellState.hasWlCopy ? "wl-clipboard" : "wtype"
+                        readonly property bool isInst: ShellState.isInstallingPackage(missingPkg)
+                        readonly property bool canInstall: ShellState.hasPkexecPacman && !ShellState.installingDep
+                        Layout.preferredHeight: 22
+                        Layout.preferredWidth: emInstRow.implicitWidth + 14
+                        radius: 11
+                        color: (canInstall && emInstM.containsMouse) ? Theme.primary : Theme.alpha(Theme.primary, 0.16)
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        RowLayout {
+                            id: emInstRow
+                            anchors.centerIn: parent
+                            spacing: 4
+                            Text {
+                                visible: ShellState.hasPkexecPacman
+                                text: parent.parent.isInst ? "󰑐" : "󰇚"
+                                color: (parent.parent.canInstall && emInstM.containsMouse) ? Theme.fgPrimary : Theme.primary
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                            }
+                            Text {
+                                text: parent.parent.isInst
+                                    ? "Installing…"
+                                    : (!ShellState.hasWlCopy
+                                        ? "Install wl-clipboard"
+                                        : (ShellState.hasPkexecPacman ? "Install wtype" : "Ctrl+V (install wtype)"))
+                                color: (parent.parent.canInstall && emInstM.containsMouse) ? Theme.fgPrimary : Theme.primary
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                            }
+                        }
+
+                        MouseArea {
+                            id: emInstM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: parent.canInstall
+                            cursorShape: parent.canInstall ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: ShellState.installDependencies([parent.missingPkg], parent.missingPkg)
+                        }
                     }
                 }
             }

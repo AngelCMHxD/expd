@@ -212,13 +212,17 @@ PanelWindow {
 
                 Item { Layout.fillWidth: true }
 
-                // Static (Battery Saver) vs Animated (awww) toggle pill — greys out with tooltip if awww is not installed
+                // Static (Battery Saver) vs Animated (awww) toggle pill — offers one-click install if awww is missing
                 Rectangle {
+                    readonly property bool canInstall: !ShellState.hasAwww && ShellState.hasPkexecPacman
+                    readonly property bool isInst: ShellState.isInstallingPackage("awww")
                     Layout.preferredHeight: 30
                     Layout.preferredWidth: awwwRow.implicitWidth + 20
                     radius: (ShellState.hasAwww && Wallpaper.useAwww) ? 15 : 9
-                    color: (ShellState.hasAwww && Wallpaper.useAwww) ? Theme.primaryContainer : Theme.surfaceContainerHigh
-                    opacity: ShellState.hasAwww ? 1.0 : 0.48
+                    color: (ShellState.hasAwww && Wallpaper.useAwww)
+                        ? Theme.primaryContainer
+                        : (canInstall && awwwM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    opacity: (ShellState.hasAwww || canInstall) ? 1.0 : 0.48
 
                     Behavior on radius { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                     Behavior on color { ColorAnimation { duration: Motion.fast } }
@@ -239,7 +243,8 @@ PanelWindow {
                         Text {
                             id: awwwTipTxt
                             anchors.centerIn: parent
-                            text: "Install `awww` for animated wallpapers"
+                            textFormat: Text.StyledText
+                            text: Theme.formatCode("Install `awww` for animated wallpapers")
                             color: Theme.fgSurface
                             font.family: Theme.fontSans
                             font.pixelSize: 10
@@ -253,13 +258,19 @@ PanelWindow {
                         spacing: 6
 
                         Text {
-                            text: (ShellState.hasAwww && Wallpaper.useAwww) ? "󰐊" : "󰏤"
-                            color: (ShellState.hasAwww && Wallpaper.useAwww) ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                            text: ShellState.hasAwww
+                                ? (Wallpaper.useAwww ? "󰐊" : "󰏤")
+                                : (parent.parent.canInstall ? "󰇚" : "󰏤")
+                            color: (ShellState.hasAwww && Wallpaper.useAwww)
+                                ? Theme.fgPrimaryContainer
+                                : (parent.parent.canInstall ? Theme.primary : Theme.fgSurfaceVariant)
                             font.family: Theme.fontMono
                             font.pixelSize: 13
                         }
                         Text {
-                            text: (ShellState.hasAwww && Wallpaper.useAwww) ? "Animated (awww)" : "Static (1st frame)"
+                            text: ShellState.hasAwww
+                                ? (Wallpaper.useAwww ? "Animated (awww)" : "Static (1st frame)")
+                                : (parent.parent.isInst ? "Installing…" : (parent.parent.canInstall ? "Install awww" : "Static (1st frame)"))
                             color: (ShellState.hasAwww && Wallpaper.useAwww) ? Theme.fgPrimaryContainer : Theme.fgSurface
                             font.family: Theme.fontSans
                             font.pixelSize: 11
@@ -271,9 +282,10 @@ PanelWindow {
                         id: awwwM
                         anchors.fill: parent
                         hoverEnabled: true
-                        cursorShape: ShellState.hasAwww ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        cursorShape: (ShellState.hasAwww || (parent.canInstall && !ShellState.installingDep)) ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: {
                             if (ShellState.hasAwww) Wallpaper.toggleAwww();
+                            else if (parent.canInstall && !ShellState.installingDep) ShellState.installDependencies(["awww"], "awww");
                         }
                     }
                 }

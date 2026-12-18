@@ -370,7 +370,7 @@ PanelWindow {
     function startRecording() {
         if (!ShellState.hasWfRecorder) {
             ShellState.recordPickerOpen = false;
-            ShellState.missingDependencyNotice("Screen Recorder", "media-record", "Screen Recorder unavailable", "Install `wf-recorder` to use screen recording.");
+            ShellState.missingDependencyNotice("Screen Recorder", "media-record", "Screen Recorder unavailable", "Install wf-recorder to use screen recording.");
             return;
         }
         if (!hasSelection || selW < 4 || selH < 4) return;
@@ -1015,21 +1015,52 @@ PanelWindow {
             anchors.top: annoBar.bottom
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.topMargin: 10
-            height: 32
-            width: errTxt.implicitWidth + 24
-            radius: 16
+            height: 36
+            width: errRow.implicitWidth + 24
+            radius: 18
             color: Theme.alpha(Theme.error, 0.22)
             border.width: 1
             border.color: Theme.error
 
-            Text {
-                id: errTxt
+            RowLayout {
+                id: errRow
                 anchors.centerIn: parent
-                text: shotWin.errorMsg
-                color: Theme.error
-                font.family: Theme.fontSans
-                font.pixelSize: 12
-                font.weight: Font.Medium
+                spacing: 10
+
+                Text {
+                    id: errTxt
+                    textFormat: Text.StyledText
+                    text: Theme.formatCode(shotWin.errorMsg, Theme.error)
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                }
+
+                Rectangle {
+                    visible: !ShellState.hasGrim && ShellState.hasPkexecPacman
+                    Layout.preferredHeight: 24
+                    Layout.preferredWidth: shotInstTxt.implicitWidth + 16
+                    radius: 12
+                    color: shotInstM.containsMouse ? Qt.lighter(Theme.error, 1.06) : Theme.error
+                    Text {
+                        id: shotInstTxt
+                        anchors.centerIn: parent
+                        text: ShellState.isInstallingPackage("grim") ? "Installing…" : "󰇚 Install"
+                        color: Theme.fgError
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        id: shotInstM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: !ShellState.installingDep
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: ShellState.installDependencies(["grim", "wl-clipboard"], "grim & wl-clipboard")
+                    }
+                }
             }
         }
 
