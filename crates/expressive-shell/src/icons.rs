@@ -515,10 +515,34 @@ fn draw_moon_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
     cr.set_line_join(cairo::LineJoin::Round);
     cr.set_line_width(1.35);
 
+    // Exact circle-circle intersection for a symmetrical crescent cupped toward upper-right:
+    let (c1x, c1y, r1) = (-0.25_f64, 0.25_f64, 5.15_f64);
+    let (c2x, c2y, r2) = (2.25_f64, -1.50_f64, 4.65_f64);
+
+    let dx = c2x - c1x;
+    let dy = c2y - c1y;
+    let d = dx.hypot(dy);
+    let phi = dy.atan2(dx);
+    let a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+    let h = (r1 * r1 - a * a).max(0.0).sqrt();
+    let alpha1 = h.atan2(a);
+
+    // Exact horn intersections on C1: lower-right (theta1) and upper (theta2)
+    let theta1 = phi + alpha1;
+    let theta2 = phi - alpha1;
+    let (h1x, h1y) = (c1x + r1 * theta1.cos(), c1y + r1 * theta1.sin());
+    let (h2x, h2y) = (c1x + r1 * theta2.cos(), c1y + r1 * theta2.sin());
+
+    // Exact same horn angles as seen from cutout circle C2
+    let psi1 = (h1y - c2y).atan2(h1x - c2x);
+    let psi2 = (h2y - c2y).atan2(h2x - c2x);
+
     let trace_moon = |cr: &cairo::Context| {
         cr.new_sub_path();
-        cr.arc(0.2, 0.2, 5.1, -PI * 0.44, PI * 0.92);
-        cr.arc_negative(2.4, -2.0, 4.0, PI * 0.72, -PI * 0.24);
+        // Outer belly: CW from lower-right horn through South/West to upper horn
+        cr.arc(c1x, c1y, r1, theta1, theta2 + 2.0 * PI);
+        // Inner cutout: CCW from upper horn inward back to lower-right horn
+        cr.arc_negative(c2x, c2y, r2, psi2, psi1);
         cr.close_path();
     };
 
@@ -530,10 +554,21 @@ fn draw_moon_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
     cr.set_source_rgba(fg.r, fg.g, fg.b, 0.92 * alpha);
     let _ = cr.stroke();
 
-    // Small star sparkle near upper-right
-    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.88 * alpha);
+    // Small 4-point sparkle tucked cleanly inside the upper-right hollow
+    let (sx, sy) = (2.75, -2.35);
+    let outer = 1.55;
+    let inner = 0.42;
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.90 * alpha);
     cr.new_sub_path();
-    cr.arc(3.8, -3.5, 0.85, 0.0, 2.0 * PI);
+    cr.move_to(sx, sy - outer);
+    cr.line_to(sx + inner, sy - inner);
+    cr.line_to(sx + outer, sy);
+    cr.line_to(sx + inner, sy + inner);
+    cr.line_to(sx, sy + outer);
+    cr.line_to(sx - inner, sy + inner);
+    cr.line_to(sx - outer, sy);
+    cr.line_to(sx - inner, sy - inner);
+    cr.close_path();
     let _ = cr.fill();
 }
 
@@ -782,13 +817,16 @@ fn draw_refresh_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
     cr.set_line_width(1.42);
     cr.set_source_rgba(fg.r, fg.g, fg.b, 0.92 * alpha);
 
+    let r = 4.6;
+    let end_ang = -PI * 0.22;
     cr.new_sub_path();
-    cr.arc(0.0, 0.0, 4.6, -PI * 0.72, PI * 0.86);
+    cr.arc(0.0, 0.0, r, PI * 0.22, end_ang + 2.0 * PI);
     let _ = cr.stroke();
 
-    cr.move_to(3.8, -4.6);
-    cr.line_to(4.2, -1.6);
-    cr.line_to(1.2, -2.0);
+    let (tx, ty) = (r * end_ang.cos(), r * end_ang.sin());
+    cr.move_to(tx + 0.1, ty - 2.6);
+    cr.line_to(tx, ty);
+    cr.line_to(tx - 2.6, ty + 0.1);
     let _ = cr.stroke();
 }
 
