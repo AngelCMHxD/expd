@@ -86,7 +86,7 @@ ColumnLayout {
             Text { text: "󰩭"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 15 }
             Text {
                 Layout.fillWidth: true
-                text: "Screenshot Ctrl 1:1 lock"
+                text: "1:1 aspect ratio lock"
                 color: Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 12
@@ -128,7 +128,7 @@ ColumnLayout {
             Text { text: "󰆾"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 15 }
             Text {
                 Layout.fillWidth: true
-                text: "Screenshot Shift drag move"
+                text: "Drag move selection"
                 color: Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 12
