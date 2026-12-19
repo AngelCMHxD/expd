@@ -2,9 +2,7 @@
 resolver = "2"
 members = [
     "crates/expressive-core",
-    "crates/expressive-shell",
-    "crates/expressive-settings",
-    "crates/expressive-capture",
+    "crates/expressive-ffi",
 ]
 
 [workspace.package]
@@ -25,9 +23,6 @@ pipewire = "0.10"
 libpulse-binding = "2.30"
 rustfft = "6"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
-gtk4 = { version = "0.11", features = ["v4_16"] }
-libadwaita = { version = "0.9", features = ["v1_6"] }
-gtk4-layer-shell = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dirs = "6"
