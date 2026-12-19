@@ -309,7 +309,7 @@ impl OsdWindow {
     }
 
     fn apply_pill_transform(&self, scale: f64, ty: f64, opacity: f64) {
-        let sc = scale.clamp(0.6, 1.2) as f32;
+        let sc = crate::cairo_helpers::quantize_gpu_scale(scale, 0.75, 1.10);
         let w = PILL_W as f32;
         let h = PILL_H as f32;
         // Origin = Bottom-Center (matches `transformOrigin: Item.Bottom` in `OsdPopup.qml`)

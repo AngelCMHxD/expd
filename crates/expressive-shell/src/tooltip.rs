@@ -305,7 +305,7 @@ impl FloatingTooltip {
         let w = s.w.val.max(20.0);
         let x = s.x.val;
         let y = s.y.val;
-        let sc = s.scale.val.clamp(0.5, 1.25);
+        let sc = crate::cairo_helpers::quantize_gpu_scale(s.scale.val, 0.75, 1.10);
         let sy = s.slide_y.val;
         let op = s.opacity.clamp(0.0, 1.0);
         drop(s);
@@ -320,7 +320,7 @@ impl FloatingTooltip {
         } else {
             gtk4::gsk::Transform::new()
                 .translate(&Point::new((x + w * 0.5) as f32, (y + sy) as f32))
-                .scale(sc as f32, sc as f32)
+                .scale(sc, sc)
                 .translate(&Point::new(-(w * 0.5) as f32, 0.0))
         };
         self.fixed.set_child_transform(&self.pill, Some(&transform));

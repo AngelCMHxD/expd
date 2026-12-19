@@ -697,7 +697,7 @@ impl ContextMenuWindow {
         self.card
             .set_size_request(w.round().max(120.0) as i32, h.round().max(32.0) as i32);
 
-        let sc = scale.clamp(0.7, 1.15) as f32;
+        let sc = crate::cairo_helpers::quantize_gpu_scale(scale, 0.75, 1.10);
         let wf = w as f32;
         let hf = h as f32;
         let (ox, oy) = match self.st.borrow().origin {

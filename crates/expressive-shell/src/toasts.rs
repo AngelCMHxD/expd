@@ -722,7 +722,7 @@ fn apply_transforms(fixed: &gtk4::Fixed, s: &ToastStackState) {
             item.opacity.val.clamp(0.0, 1.0)
         };
 
-        let sc = item.scale.val.clamp(0.6, 1.15) as f32;
+        let sc = crate::cairo_helpers::quantize_gpu_scale(item.scale.val, 0.75, 1.08);
         let w = CARD_WIDTH as f32;
         let h = item.card_h as f32;
         let tx = (OVERSHOOT_PAD + close_x) as f32;
@@ -737,7 +737,8 @@ fn apply_transforms(fixed: &gtk4::Fixed, s: &ToastStackState) {
         fixed.set_child_transform(&item.card, Some(&xf));
         item.card.set_opacity(op);
         item.card.set_visible(op > 0.01 || !item.closing);
-        item.content_box
-            .set_opacity(item.content_opacity.val.clamp(0.0, 1.0));
+        let content_op = item.content_opacity.val.clamp(0.0, 1.0);
+        item.content_box.set_opacity(content_op);
+        item.content_box.set_visible(content_op > 0.01);
     }
 }

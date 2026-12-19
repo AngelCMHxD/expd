@@ -698,14 +698,16 @@ fn main() -> anyhow::Result<()> {
             let tw = Rc::clone(&toasts_win);
             let sh = Rc::clone(&shade_win);
             glib::spawn_future_local(async move {
-                while let Ok(ev) = ev_rx.recv().await {
-                    match ev {
-                        NotificationEvent::Added(entry) => {
+                loop {
+                    match ev_rx.recv().await {
+                        Ok(NotificationEvent::Added(entry)) => {
                             if sh.active() != ActiveShade::Notifications {
                                 tw.push_toast(&entry);
                             }
                         }
-                        NotificationEvent::Closed(id) => tw.remove_toast(id),
+                        Ok(NotificationEvent::Closed(id)) => tw.remove_toast(id),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
             });

@@ -1224,7 +1224,7 @@ impl CalendarShadeView {
     fn apply_today_pill_transform(&self, scale: f64, opacity: f64) {
         let w = 58.0f32;
         let h = 26.0f32;
-        let sc = scale.clamp(0.4, 1.3) as f32;
+        let sc = crate::cairo_helpers::quantize_gpu_scale(scale, 0.50, 1.15);
         let xf = gtk4::gsk::Transform::new()
             .translate(&gtk4::graphene::Point::new(2.0 + w * 0.5, 2.0 + h * 0.5))
             .scale(sc, sc)
@@ -1237,7 +1237,7 @@ impl CalendarShadeView {
     }
 
     fn apply_nav_scale(fixed: &gtk4::Fixed, btn: &gtk4::Button, scale: f64) {
-        let sc = scale.clamp(0.6, 1.2) as f32;
+        let sc = crate::cairo_helpers::quantize_gpu_scale(scale, 0.75, 1.10);
         let xf = gtk4::gsk::Transform::new()
             .translate(&gtk4::graphene::Point::new(14.0, 14.0))
             .scale(sc, sc)

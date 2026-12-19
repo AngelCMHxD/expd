@@ -1025,7 +1025,7 @@ impl MediaShadeView {
     }
 
     fn apply_dropdown_transform(&self, scale: f64, ty: f64, opacity: f64) {
-        let sc = scale.clamp(0.7, 1.15) as f32;
+        let sc = crate::cairo_helpers::quantize_gpu_scale(scale, 0.75, 1.10);
         // Origin = TopLeft (0, 6.0 headroom) matching `transformOrigin: Item.TopLeft`
         let xf = gtk4::gsk::Transform::new()
             .translate(&gtk4::graphene::Point::new(0.0, 6.0 + ty as f32))
