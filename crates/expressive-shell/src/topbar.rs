@@ -98,6 +98,9 @@ impl TopBarWindow {
 
         let bar = gtk4::CenterBox::new();
         bar.add_css_class("topbar-root");
+        if side_by_side_bottom {
+            bar.add_css_class("bottom-bar");
+        }
         bar.set_hexpand(true);
         bar.set_height_request(34);
 

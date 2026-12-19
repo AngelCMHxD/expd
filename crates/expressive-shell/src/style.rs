@@ -17,10 +17,14 @@ window.background {{
     font-family: "{font_mono}", monospace;
 }}
 
-/* TopBar Android-style top-to-bottom contrast scrim */
+/* TopBar Android-style top-to-bottom contrast scrim (flipped to bottom-to-top in side-by-side mode) */
 .topbar-root {{
     background-image: linear-gradient(to bottom, @topbar_top 0%, @topbar_mid 58%, transparent 100%);
     padding: 0 14px;
+}}
+
+.topbar-root.bottom-bar {{
+    background-image: linear-gradient(to top, @topbar_top 0%, @topbar_mid 58%, transparent 100%);
 }}
 
 button.topbar-pill {{
