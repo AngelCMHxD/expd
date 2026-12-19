@@ -1,0 +1,1315 @@
+import QtQuick
+import QtQuick.Layouts
+import ".."
+import "../../theme"
+
+// Android 17 / M3E Quick Settings Control Center + Inline Subpages (Wi-Fi, Bluetooth, Audio)
+// using the unified GTK4 rounded-stroke + soft-inner-fill VectorIcon language.
+Item {
+    id: qsRoot
+
+    property string initialPage: ""
+    property string activePage: ""
+    property int pageSlideDir: 1
+
+    signal requestClose()
+    signal openOverlay(string name)
+    signal tooltipRequested(var target, string text)
+    signal tooltipDismissed(var target, bool immediate)
+
+    readonly property real preferredHeight: (activePage === "" ? mainCol.implicitHeight : subPageCol.implicitHeight) + 32
+
+    readonly property bool isDark: Boolean(Core.config && Core.config.darkMode)
+    readonly property bool isDnd: Boolean(Core.notifications && Core.notifications.dnd)
+    readonly property bool vizOn: Boolean(Core.config && Core.config.visualizerEnabled)
+    readonly property string dockMode: (Core.config && Core.config.dockMode) ? Core.config.dockMode : "popup"
+
+    readonly property bool hasWifi: Boolean(Core.network && Core.network.hasWifi)
+    readonly property bool wifiEnabled: Boolean(Core.network && Core.network.wifiEnabled)
+    readonly property bool wifiConnected: Boolean(Core.network && Core.network.wifiConnected)
+    readonly property string activeSsid: (Core.network && Core.network.activeSsid) ? Core.network.activeSsid : ""
+    readonly property int wifiStrength: (Core.network && Core.network.wifiStrength !== undefined) ? Core.network.wifiStrength : 0
+    readonly property bool ethConnected: Boolean(Core.network && Core.network.ethernetConnected)
+    readonly property bool wifiScanning: Boolean(Core.network && Core.network.scanning)
+
+    readonly property bool btAvailable: Boolean(Core.bluetooth && Core.bluetooth.available)
+    readonly property bool btPowered: Boolean(Core.bluetooth && Core.bluetooth.powered)
+    readonly property bool btDiscovering: Boolean(Core.bluetooth && Core.bluetooth.discovering)
+    readonly property string btConnectedName: (Core.bluetooth && Core.bluetooth.connectedName) ? Core.bluetooth.connectedName : ""
+
+    readonly property real volume: (Core.audio && Core.audio.volume !== undefined) ? Core.audio.volume : 0
+    readonly property bool muted: Boolean(Core.audio && Core.audio.muted)
+    readonly property bool micMuted: Boolean(Core.audio && Core.audio.micMuted)
+
+    readonly property bool hasBrightness: Boolean(Core.backlight && Core.backlight.available)
+    readonly property real brightness: (Core.backlight && Core.backlight.brightness !== undefined) ? Core.backlight.brightness : 1.0
+
+    readonly property bool hasBattery: Boolean(Core.battery && Core.battery.hasBattery)
+    readonly property int batteryPercent: (Core.battery && Core.battery.percent !== undefined) ? Core.battery.percent : 100
+    readonly property bool batteryCharging: Boolean(Core.battery && Core.battery.charging)
+
+    readonly property bool hasPowerProfiles: Boolean(Core.power && Core.power.available)
+    readonly property string powerProfile: (Core.power && Core.power.active) ? Core.power.active : "balanced"
+    readonly property string powerProfileLabel: {
+        if (powerProfile === "performance") return "Performance";
+        if (powerProfile === "power-saver") return "Power Saver";
+        return "Balanced";
+    }
+
+    function cycleDockMode() {
+        const next = dockMode === "popup" ? "always" : (dockMode === "always" ? "off" : "popup");
+        Core.dispatch("dock.setMode", { mode: next });
+    }
+
+    function openSubPage(page) {
+        tooltipDismissed(null, true);
+        pageSlideDir = 1;
+        activePage = page;
+        if (page === "wifi") {
+            pwTargetSsid = "";
+            pwTargetAp = "";
+            syncWifiModel();
+            if (wifiEnabled) Core.dispatch("network.scan", {});
+        } else if (page === "bluetooth") {
+            syncBtModel();
+        } else if (page === "audio") {
+            syncAudioAppsModel();
+        }
+        subPageSlideAnim.restart();
+    }
+
+    function goBackPage() {
+        tooltipDismissed(null, true);
+        if (activePage === "bluetooth" && btDiscovering) {
+            Core.dispatch("bluetooth.setDiscovery", { on: false });
+        }
+        pageSlideDir = -1;
+        activePage = "";
+        mainPageSlideAnim.restart();
+    }
+
+    onInitialPageChanged: {
+        if (initialPage && initialPage.length > 0) {
+            openSubPage(initialPage);
+        }
+    }
+
+    Component.onCompleted: {
+        syncWifiModel();
+        syncBtModel();
+        syncAudioAppsModel();
+        if (initialPage && initialPage.length > 0) {
+            activePage = initialPage;
+        }
+    }
+
+    // ── Incremental Models for Subpages ──
+    ListModel { id: wifiModel }
+    ListModel { id: btModel }
+    ListModel { id: audioAppsModel }
+
+    property string pwTargetSsid: ""
+    property string pwTargetAp: ""
+
+    function syncWifiModel() {
+        const raw = (Core.network && Core.network.networks) ? Core.network.networks : [];
+        const list = wifiEnabled ? raw.slice(0, 7) : [];
+        const nextKeys = {};
+        for (let i = 0; i < list.length; i++) nextKeys[list[i].ssid] = true;
+        for (let i = wifiModel.count - 1; i >= 0; i--) {
+            if (!nextKeys[wifiModel.get(i).ssid]) wifiModel.remove(i);
+        }
+        for (let target = 0; target < list.length; target++) {
+            const n = list[target];
+            let cur = -1;
+            for (let j = 0; j < wifiModel.count; j++) {
+                if (wifiModel.get(j).ssid === n.ssid) { cur = j; break; }
+            }
+            if (cur === -1) {
+                wifiModel.insert(target, {
+                    ssid: n.ssid || "",
+                    apPath: n.apPath || "",
+                    active: Boolean(n.active),
+                    strength: Math.round(n.strength || 0),
+                    secured: Boolean(n.secured)
+                });
+            } else {
+                if (cur !== target) wifiModel.move(cur, target, 1);
+                wifiModel.setProperty(target, "apPath", n.apPath || "");
+                wifiModel.setProperty(target, "active", Boolean(n.active));
+                wifiModel.setProperty(target, "strength", Math.round(n.strength || 0));
+                wifiModel.setProperty(target, "secured", Boolean(n.secured));
+            }
+        }
+    }
+
+    function syncBtModel() {
+        const raw = (Core.bluetooth && Core.bluetooth.devices) ? Core.bluetooth.devices : [];
+        const list = (btAvailable && btPowered) ? raw.slice(0, 7) : [];
+        const nextKeys = {};
+        for (let i = 0; i < list.length; i++) nextKeys[list[i].path] = true;
+        for (let i = btModel.count - 1; i >= 0; i--) {
+            if (!nextKeys[btModel.get(i).path]) btModel.remove(i);
+        }
+        for (let target = 0; target < list.length; target++) {
+            const d = list[target];
+            let cur = -1;
+            for (let j = 0; j < btModel.count; j++) {
+                if (btModel.get(j).path === d.path) { cur = j; break; }
+            }
+            if (cur === -1) {
+                btModel.insert(target, {
+                    path: d.path || "",
+                    name: d.name || d.address || "Device",
+                    connected: Boolean(d.connected),
+                    paired: Boolean(d.paired)
+                });
+            } else {
+                if (cur !== target) btModel.move(cur, target, 1);
+                btModel.setProperty(target, "name", d.name || d.address || "Device");
+                btModel.setProperty(target, "connected", Boolean(d.connected));
+                btModel.setProperty(target, "paired", Boolean(d.paired));
+            }
+        }
+    }
+
+    function syncAudioAppsModel() {
+        const raw = (Core.audio && Core.audio.appStreams) ? Core.audio.appStreams : [];
+        const list = raw.slice(0, 6);
+        const nextIds = {};
+        for (let i = 0; i < list.length; i++) nextIds[list[i].index] = true;
+        for (let i = audioAppsModel.count - 1; i >= 0; i--) {
+            if (!nextIds[audioAppsModel.get(i).streamIndex]) audioAppsModel.remove(i);
+        }
+        for (let target = 0; target < list.length; target++) {
+            const a = list[target];
+            let cur = -1;
+            for (let j = target; j < audioAppsModel.count; j++) {
+                if (audioAppsModel.get(j).streamIndex === a.index) { cur = j; break; }
+            }
+            if (cur === -1) {
+                audioAppsModel.insert(target, {
+                    streamIndex: a.index,
+                    name: a.name || "Audio stream",
+                    muted: Boolean(a.muted),
+                    volume: Number(a.volume || 0)
+                });
+            } else {
+                if (cur !== target) audioAppsModel.move(cur, target, 1);
+                const row = audioAppsModel.get(target);
+                if (row.name !== (a.name || "Audio stream")) audioAppsModel.setProperty(target, "name", a.name || "Audio stream");
+                if (row.muted !== Boolean(a.muted)) audioAppsModel.setProperty(target, "muted", Boolean(a.muted));
+                if (Math.abs(row.volume - Number(a.volume || 0)) > 0.002) {
+                    audioAppsModel.setProperty(target, "volume", Number(a.volume || 0));
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: Core
+        function onNetworkChanged() { qsRoot.syncWifiModel(); }
+        function onBluetoothChanged() { qsRoot.syncBtModel(); }
+        function onAudioChanged() { qsRoot.syncAudioAppsModel(); }
+    }
+
+    ParallelAnimation {
+        id: mainPageSlideAnim
+        NumberAnimation { target: mainPageSlide; property: "x"; from: qsRoot.pageSlideDir * 28; to: 0; duration: 210; easing.type: Easing.OutCubic }
+        NumberAnimation { target: mainCol; property: "opacity"; from: 0.0; to: 1.0; duration: 170; easing.type: Easing.OutQuad }
+    }
+
+    ParallelAnimation {
+        id: subPageSlideAnim
+        NumberAnimation { target: subPageSlide; property: "x"; from: qsRoot.pageSlideDir * 28; to: 0; duration: 210; easing.type: Easing.OutCubic }
+        NumberAnimation { target: subPageCol; property: "opacity"; from: 0.0; to: 1.0; duration: 170; easing.type: Easing.OutQuad }
+    }
+
+    // Reusable header icon button with matching VectorIcon & floating tooltip
+    component HeaderIconBtn: Rectangle {
+        id: hBtn
+        property string iconName: ""
+        property string tip: ""
+        signal triggered()
+        Layout.preferredWidth: 32
+        Layout.preferredHeight: 32
+        radius: 16
+        color: hM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+        scale: hM.pressed ? 0.90 : 1.0
+        Behavior on color { ColorAnimation { duration: Motion.fast } }
+        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+        onVisibleChanged: if (!visible) qsRoot.tooltipDismissed(hBtn, false)
+
+        VectorIcon {
+            anchors.centerIn: parent
+            name: hBtn.iconName
+            iconSize: 17
+            color: Theme.fgSurface
+        }
+        MouseArea {
+            id: hM
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onContainsMouseChanged: {
+                if (containsMouse && hBtn.tip.length > 0) qsRoot.tooltipRequested(hBtn, hBtn.tip);
+                else qsRoot.tooltipDismissed(hBtn, false);
+            }
+            onClicked: {
+                qsRoot.tooltipDismissed(hBtn, true);
+                hBtn.triggered();
+            }
+        }
+    }
+
+    // =========================================================================
+    // PAGE 1: Main Quick Settings Control Center
+    // =========================================================================
+    ColumnLayout {
+        id: mainCol
+        visible: qsRoot.activePage === ""
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 16
+        spacing: 11
+        transform: Translate { id: mainPageSlide; x: 0 }
+
+        // Top action header (exact GTK4 icon row: Wallpapers, Settings, Customize/Taskbar, SysMon, Lock | Power)
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            z: 20
+
+            HeaderIconBtn {
+                iconName: "wallpaper"
+                tip: "Wallpapers"
+                onTriggered: qsRoot.openOverlay("wallpapers")
+            }
+            HeaderIconBtn {
+                iconName: "settings"
+                tip: "Sound & mixer"
+                onTriggered: qsRoot.openSubPage("audio")
+            }
+            HeaderIconBtn {
+                iconName: "customize"
+                tip: "Taskbar: " + (qsRoot.dockMode === "always" ? "Fixed" : (qsRoot.dockMode === "popup" ? "Pop-up" : "Off"))
+                onTriggered: qsRoot.cycleDockMode()
+            }
+            HeaderIconBtn {
+                iconName: "sysmon"
+                tip: "Live PSS " + ((Core.stats && Core.stats.pss) ? Number(Core.stats.pss).toFixed(1) + " MiB" : "")
+                onTriggered: {}
+            }
+            HeaderIconBtn {
+                iconName: "lock"
+                tip: "Lock screen"
+                onTriggered: {
+                    qsRoot.requestClose();
+                    Core.dispatch("session.lock", {});
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Rectangle {
+                id: pwrHdrBtn
+                Layout.preferredHeight: 32
+                Layout.preferredWidth: pwrHdrRow.implicitWidth + 14
+                radius: 16
+                color: pwrHdrM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                scale: pwrHdrM.pressed ? 0.92 : 1.0
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                RowLayout {
+                    id: pwrHdrRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    VectorIcon { name: "power"; iconSize: 16; color: Theme.fgSurface }
+                    VectorIcon { name: "chevronDown"; iconSize: 11; color: Theme.fgSurfaceVariant }
+                }
+
+                MouseArea {
+                    id: pwrHdrM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onContainsMouseChanged: {
+                        if (containsMouse) qsRoot.tooltipRequested(pwrHdrBtn, "Power menu");
+                        else qsRoot.tooltipDismissed(pwrHdrBtn, false);
+                    }
+                    onClicked: {
+                        qsRoot.tooltipDismissed(pwrHdrBtn, true);
+                        qsRoot.openOverlay("session");
+                    }
+                }
+            }
+        }
+
+        // Brightness slider + Dark/Light crescent moon companion button
+        RowLayout {
+            visible: qsRoot.hasBrightness
+            Layout.fillWidth: true
+            spacing: 8
+
+            A17Slider {
+                iconName: "brightness"
+                value: qsRoot.brightness
+                onValueEdited: v => Core.dispatch("backlight.set", { value: v })
+            }
+
+            Rectangle {
+                id: darkCircleBtn
+                Layout.preferredWidth: 34
+                Layout.preferredHeight: 34
+                radius: 17
+                color: qsRoot.isDark ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                scale: nightM.pressed ? 0.90 : 1.0
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                VectorIcon {
+                    anchors.centerIn: parent
+                    name: "themeSwitch"
+                    iconSize: 16
+                    stateDark: qsRoot.isDark
+                    color: qsRoot.isDark ? Theme.fgPrimaryContainer : Theme.fgSurface
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                }
+
+                MouseArea {
+                    id: nightM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onContainsMouseChanged: {
+                        if (containsMouse) qsRoot.tooltipRequested(darkCircleBtn, qsRoot.isDark ? "Switch to light mode" : "Switch to dark mode");
+                        else qsRoot.tooltipDismissed(darkCircleBtn, false);
+                    }
+                    onClicked: Core.dispatch("theme.toggleDark", {})
+                }
+            }
+        }
+
+        // Volume slider + Audio mixer companion button
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            A17Slider {
+                iconName: "volume"
+                value: qsRoot.volume
+                muted: qsRoot.muted
+                onValueEdited: v => Core.dispatch("audio.setVolume", { value: v })
+            }
+
+            Rectangle {
+                id: mixCircleBtn
+                Layout.preferredWidth: 34
+                Layout.preferredHeight: 34
+                radius: 17
+                color: mixM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                scale: mixM.pressed ? 0.90 : 1.0
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                VectorIcon {
+                    anchors.centerIn: parent
+                    name: "settings"
+                    iconSize: 16
+                    color: Theme.fgSurface
+                }
+
+                MouseArea {
+                    id: mixM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onContainsMouseChanged: {
+                        if (containsMouse) qsRoot.tooltipRequested(mixCircleBtn, "Audio mixer");
+                        else qsRoot.tooltipDismissed(mixCircleBtn, false);
+                    }
+                    onClicked: qsRoot.openSubPage("audio")
+                }
+            }
+        }
+
+        // 2-Column Expressive Control Center Tile Grid
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 2
+            columnSpacing: 10
+            rowSpacing: 10
+
+            // Wi-Fi / Ethernet SplitTile
+            SplitTile {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 62
+                iconName: qsRoot.hasWifi ? "wifi" : "ethernet"
+                iconEnabled: qsRoot.wifiEnabled
+                iconConnected: qsRoot.wifiConnected
+                iconStrength: qsRoot.wifiStrength
+                label: qsRoot.hasWifi ? "Wi-Fi" : "Ethernet"
+                sublabel: qsRoot.hasWifi
+                    ? (qsRoot.wifiConnected
+                        ? qsRoot.activeSsid
+                        : (qsRoot.wifiEnabled ? "Networks available" : "Off"))
+                    : (qsRoot.ethConnected ? "Connected" : "Disconnected")
+                active: qsRoot.hasWifi ? qsRoot.wifiEnabled : qsRoot.ethConnected
+                onToggleClicked: if (qsRoot.hasWifi) Core.dispatch("network.toggleWifi", {})
+                onMenuClicked: qsRoot.openSubPage("wifi")
+            }
+
+            // Bluetooth SplitTile
+            SplitTile {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 62
+                iconName: "bluetooth"
+                iconPowered: qsRoot.btPowered
+                iconConnected: qsRoot.btConnectedName.length > 0
+                label: "Bluetooth"
+                sublabel: !qsRoot.btAvailable
+                    ? "Unavailable"
+                    : (qsRoot.btPowered
+                        ? (qsRoot.btConnectedName || "On")
+                        : "Off")
+                active: qsRoot.btPowered
+                onToggleClicked: Core.dispatch("bluetooth.togglePower", {})
+                onMenuClicked: qsRoot.openSubPage("bluetooth")
+            }
+
+            // Microphone WideTile
+            WideTile {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 58
+                iconName: "mic"
+                iconMuted: qsRoot.micMuted
+                label: "Microphone"
+                sublabel: qsRoot.micMuted ? "Muted" : "Active"
+                active: !qsRoot.micMuted
+                onClicked: Core.dispatch("audio.toggleMicMute", {})
+            }
+
+            // Dark / Light Theme WideTile
+            WideTile {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 58
+                iconName: "themeSwitch"
+                iconDark: qsRoot.isDark
+                label: qsRoot.isDark ? "Dark theme" : "Light theme"
+                active: qsRoot.isDark
+                onClicked: Core.dispatch("theme.toggleDark", {})
+            }
+
+            // Do Not Disturb WideTile
+            WideTile {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 58
+                iconName: "bell"
+                iconDnd: qsRoot.isDnd
+                label: "Do Not Disturb"
+                sublabel: qsRoot.isDnd ? "Notifications muted" : "Notifications on"
+                active: qsRoot.isDnd
+                onClicked: Core.dispatch("notifications.toggleDnd", {})
+            }
+
+            // Power Profile WideTile
+            WideTile {
+                visible: qsRoot.hasPowerProfiles
+                Layout.fillWidth: true
+                Layout.preferredHeight: 58
+                iconName: "powerProfile"
+                iconMode: qsRoot.powerProfile
+                label: "Power"
+                sublabel: qsRoot.powerProfileLabel
+                active: qsRoot.powerProfile !== "balanced"
+                onClicked: Core.dispatch("power.cycle", {})
+            }
+
+            // Sound SplitTile
+            SplitTile {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 58
+                iconName: "volume"
+                iconVolume: qsRoot.volume
+                iconMuted: qsRoot.muted
+                label: "Sound"
+                sublabel: qsRoot.muted ? "Muted" : (Math.round(qsRoot.volume * 100) + "%")
+                active: !qsRoot.muted
+                onToggleClicked: Core.dispatch("audio.toggleMute", {})
+                onMenuClicked: qsRoot.openSubPage("audio")
+            }
+
+            // Visualizer WideTile
+            WideTile {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 58
+                iconName: "visualizer"
+                label: "Visualizer"
+                sublabel: qsRoot.vizOn ? "Top bar bars" : "Off"
+                active: qsRoot.vizOn
+                onClicked: Core.dispatch("media.setVisualizer", { enabled: !qsRoot.vizOn })
+            }
+        }
+
+        // Subtle footer readout (Umbriel · Battery + live PSS)
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 2
+
+            Text {
+                text: "Umbriel · " + (qsRoot.hasBattery
+                    ? ((qsRoot.batteryCharging ? "Charging " : "Battery ") + qsRoot.batteryPercent + "%")
+                    : "Desktop")
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontSans
+                font.pixelSize: 10
+                font.weight: Font.Medium
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Text {
+                text: {
+                    const p = (Core.stats && Core.stats.pss) ? Core.stats.pss : 0;
+                    return p > 0 ? ("PSS " + p.toFixed(1) + " MiB") : "Expressive v2";
+                }
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontMono
+                font.pixelSize: 10
+            }
+        }
+    }
+
+    // =========================================================================
+    // PAGE 2: Inline Subpages (Wi-Fi, Bluetooth, Audio)
+    // =========================================================================
+    ColumnLayout {
+        id: subPageCol
+        visible: qsRoot.activePage !== ""
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 16
+        spacing: 12
+        transform: Translate { id: subPageSlide; x: 0 }
+
+        // Subpage Header: [ <- ]  Title   [ Scan ] [ Power Toggle ]
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Rectangle {
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
+                radius: 16
+                color: backM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                scale: backM.pressed ? 0.90 : 1.0
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                VectorIcon {
+                    anchors.centerIn: parent
+                    name: "arrowLeft"
+                    iconSize: 16
+                    color: Theme.fgSurface
+                }
+
+                MouseArea {
+                    id: backM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: qsRoot.goBackPage()
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: qsRoot.activePage === "wifi"
+                    ? (qsRoot.hasWifi ? "Wi-Fi" : "Ethernet")
+                    : (qsRoot.activePage === "bluetooth" ? "Bluetooth" : "Sound & Mixer")
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+            }
+
+            // Scan button for Wi-Fi / Bluetooth
+            Rectangle {
+                visible: (qsRoot.activePage === "wifi" && qsRoot.hasWifi && qsRoot.wifiEnabled)
+                    || (qsRoot.activePage === "bluetooth" && qsRoot.btAvailable && qsRoot.btPowered)
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
+                radius: 16
+                color: scanM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                scale: scanM.pressed ? 0.90 : 1.0
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                VectorIcon {
+                    anchors.centerIn: parent
+                    name: "refresh"
+                    iconSize: 15
+                    color: (qsRoot.wifiScanning || qsRoot.btDiscovering) ? Theme.primary : Theme.fgSurface
+
+                    RotationAnimation on rotation {
+                        from: 0; to: 360
+                        duration: 900
+                        loops: Animation.Infinite
+                        running: (qsRoot.activePage === "wifi" && qsRoot.wifiScanning)
+                            || (qsRoot.activePage === "bluetooth" && qsRoot.btDiscovering)
+                    }
+                }
+
+                MouseArea {
+                    id: scanM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (qsRoot.activePage === "wifi") Core.dispatch("network.scan", {});
+                        else Core.dispatch("bluetooth.setDiscovery", { on: !qsRoot.btDiscovering });
+                    }
+                }
+            }
+
+            // Power toggle pill for Wi-Fi / Bluetooth
+            Rectangle {
+                visible: (qsRoot.activePage === "wifi" && qsRoot.hasWifi)
+                    || (qsRoot.activePage === "bluetooth" && qsRoot.btAvailable)
+                readonly property bool isOn: qsRoot.activePage === "wifi" ? qsRoot.wifiEnabled : qsRoot.btPowered
+                Layout.preferredWidth: 46
+                Layout.preferredHeight: 26
+                radius: 13
+                color: isOn ? Theme.primary : Theme.surfaceContainerHighest
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                Rectangle {
+                    width: 20
+                    height: 20
+                    radius: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: parent.isOn ? (parent.width - width - 3) : 3
+                    color: parent.isOn ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                    Behavior on x { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (qsRoot.activePage === "wifi") Core.dispatch("network.toggleWifi", {});
+                        else Core.dispatch("bluetooth.togglePower", {});
+                    }
+                }
+            }
+        }
+
+        // ── Wi-Fi Subpage ──
+        ColumnLayout {
+            visible: qsRoot.activePage === "wifi"
+            Layout.fillWidth: true
+            spacing: 6
+
+            Rectangle {
+                id: pwPromptBox
+                readonly property bool shown: qsRoot.pwTargetSsid.length > 0
+                visible: opacity > 0.01
+                opacity: shown ? 1.0 : 0.0
+                Layout.fillWidth: true
+                Layout.preferredHeight: shown ? (pwCol.implicitHeight + 20) : 0
+                clip: true
+                radius: 18
+                color: Theme.surfaceContainerHigh
+                border.width: 1.5
+                border.color: Theme.primary
+
+                Behavior on Layout.preferredHeight { SpringAnimation { spring: Motion.morphSpring; damping: 0.78; epsilon: 0.5 } }
+                Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+
+                ColumnLayout {
+                    id: pwCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 10
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            text: "Connect to " + qsRoot.pwTargetSsid
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+                        Rectangle {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                            radius: 11
+                            color: pwCloseM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                            VectorIcon { anchors.centerIn: parent; name: "close"; iconSize: 12; color: Theme.fgSurfaceVariant }
+                            MouseArea {
+                                id: pwCloseM
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: qsRoot.pwTargetSsid = ""
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 32
+                            radius: 16
+                            color: Theme.surfaceContainer
+
+                            TextInput {
+                                id: wifiPwInput
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                verticalAlignment: TextInput.AlignVCenter
+                                echoMode: TextInput.Password
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                clip: true
+                                Keys.onReturnPressed: {
+                                    Core.dispatch("network.connect", {
+                                        apPath: qsRoot.pwTargetAp,
+                                        ssid: qsRoot.pwTargetSsid,
+                                        password: wifiPwInput.text
+                                    });
+                                    qsRoot.pwTargetSsid = "";
+                                    wifiPwInput.text = "";
+                                }
+
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: wifiPwInput.text.length === 0
+                                    text: "Wi-Fi password"
+                                    color: Theme.fgSurfaceVariant
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.preferredHeight: 32
+                            Layout.preferredWidth: joinTxt.implicitWidth + 20
+                            radius: 16
+                            color: Theme.primary
+
+                            Text {
+                                id: joinTxt
+                                anchors.centerIn: parent
+                                text: "Join"
+                                color: Theme.fgPrimary
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    Core.dispatch("network.connect", {
+                                        apPath: qsRoot.pwTargetAp,
+                                        ssid: qsRoot.pwTargetSsid,
+                                        password: wifiPwInput.text
+                                    });
+                                    qsRoot.pwTargetSsid = "";
+                                    wifiPwInput.text = "";
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                visible: !qsRoot.hasWifi || !qsRoot.wifiEnabled || wifiModel.count === 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: 68
+                radius: Theme.radiusLarge
+                color: Theme.surfaceContainerHigh
+
+                Text {
+                    anchors.centerIn: parent
+                    text: !qsRoot.hasWifi
+                        ? (qsRoot.ethConnected ? "Ethernet connected" : "No Wi-Fi adapter detected")
+                        : (!qsRoot.wifiEnabled
+                            ? "Wi-Fi is turned off"
+                            : (qsRoot.wifiScanning ? "Scanning for networks..." : "No networks found"))
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                }
+            }
+
+            ListView {
+                id: wifiListView
+                Layout.fillWidth: true
+                Layout.preferredHeight: contentHeight
+                visible: qsRoot.hasWifi && qsRoot.wifiEnabled && wifiModel.count > 0
+                interactive: false
+                clip: true
+                spacing: 6
+                model: wifiModel
+
+                add: Transition {
+                    ParallelAnimation {
+                        NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Motion.medium; easing.type: Easing.OutCubic }
+                        NumberAnimation { property: "scale"; from: 0.92; to: 1.0; duration: Motion.medium; easing.type: Easing.OutBack }
+                    }
+                }
+                displaced: Transition {
+                    SpringAnimation { properties: "x,y"; spring: 10.0; damping: 0.72; epsilon: 0.4 }
+                }
+
+                delegate: Rectangle {
+                    id: netTile
+                    required property string ssid
+                    required property string apPath
+                    required property bool active
+                    required property int strength
+                    required property bool secured
+
+                    width: wifiListView.width
+                    height: 46
+                    radius: active ? 18 : 14
+                    color: active
+                        ? Theme.primaryContainer
+                        : (netM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    scale: netM.pressed ? 0.97 : 1.0
+
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                    Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        spacing: 10
+
+                        VectorIcon {
+                            name: "wifi"
+                            iconSize: 16
+                            color: netTile.active ? Theme.fgPrimaryContainer : Theme.fgSurface
+                            stateEnabled: true
+                            stateConnected: true
+                            stateStrength: netTile.strength
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: netTile.ssid
+                                color: netTile.active ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                font.weight: netTile.active ? Font.DemiBold : Font.Medium
+                            }
+                            Text {
+                                visible: netTile.active
+                                text: "Connected · Click to disconnect"
+                                color: Theme.alpha(Theme.fgPrimaryContainer, 0.78)
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                            }
+                        }
+
+                        VectorIcon {
+                            visible: netTile.secured && !netTile.active
+                            name: "lock"
+                            iconSize: 13
+                            color: Theme.fgSurfaceVariant
+                        }
+                    }
+
+                    MouseArea {
+                        id: netM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (netTile.active) {
+                                Core.dispatch("network.disconnect", {});
+                            } else if (netTile.secured) {
+                                qsRoot.pwTargetSsid = netTile.ssid;
+                                qsRoot.pwTargetAp = netTile.apPath;
+                                wifiPwInput.text = "";
+                                wifiPwInput.forceActiveFocus();
+                            } else {
+                                Core.dispatch("network.connect", { apPath: netTile.apPath, ssid: netTile.ssid });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Bluetooth Subpage ──
+        ColumnLayout {
+            visible: qsRoot.activePage === "bluetooth"
+            Layout.fillWidth: true
+            spacing: 6
+
+            Rectangle {
+                visible: !qsRoot.btAvailable || !qsRoot.btPowered || btModel.count === 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: 68
+                radius: Theme.radiusLarge
+                color: Theme.surfaceContainerHigh
+
+                Text {
+                    anchors.centerIn: parent
+                    text: !qsRoot.btAvailable
+                        ? "No Bluetooth adapter detected"
+                        : (!qsRoot.btPowered
+                            ? "Bluetooth is turned off"
+                            : (qsRoot.btDiscovering ? "Scanning for devices..." : "No paired devices — press scan"))
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                }
+            }
+
+            ListView {
+                id: btListView
+                Layout.fillWidth: true
+                Layout.preferredHeight: contentHeight
+                visible: qsRoot.btAvailable && qsRoot.btPowered && btModel.count > 0
+                interactive: false
+                clip: true
+                spacing: 6
+                model: btModel
+
+                add: Transition {
+                    ParallelAnimation {
+                        NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Motion.medium; easing.type: Easing.OutCubic }
+                        NumberAnimation { property: "scale"; from: 0.92; to: 1.0; duration: Motion.medium; easing.type: Easing.OutBack }
+                    }
+                }
+                displaced: Transition {
+                    SpringAnimation { properties: "x,y"; spring: 10.0; damping: 0.72; epsilon: 0.4 }
+                }
+
+                delegate: Rectangle {
+                    id: btTile
+                    required property string path
+                    required property string name
+                    required property bool connected
+                    required property bool paired
+
+                    width: btListView.width
+                    height: 46
+                    radius: connected ? 18 : 14
+                    color: connected
+                        ? Theme.primaryContainer
+                        : (bm.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    scale: bm.pressed ? 0.97 : 1.0
+
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                    Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        spacing: 10
+
+                        VectorIcon {
+                            name: "bluetooth"
+                            iconSize: 16
+                            color: btTile.connected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                            accentColor: btTile.connected ? Theme.fgPrimaryContainer : Theme.primary
+                            statePowered: true
+                            stateConnected: btTile.connected
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: btTile.name
+                                color: btTile.connected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                font.weight: btTile.connected ? Font.DemiBold : Font.Medium
+                            }
+                            Text {
+                                text: btTile.connected ? "Connected" : (btTile.paired ? "Paired" : "Available")
+                                color: btTile.connected ? Theme.alpha(Theme.fgPrimaryContainer, 0.78) : Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                            }
+                        }
+                    }
+
+                    MouseArea {
+                        id: bm
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (btTile.connected) Core.dispatch("bluetooth.disconnect", { path: btTile.path });
+                            else Core.dispatch("bluetooth.connect", { path: btTile.path });
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Audio / Sound Subpage ──
+        ColumnLayout {
+            visible: qsRoot.activePage === "audio"
+            Layout.fillWidth: true
+            spacing: 12
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: "Output volume"
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                    Item { Layout.fillWidth: true }
+                    Text {
+                        text: qsRoot.muted ? "Muted" : (Math.round(qsRoot.volume * 100) + "%")
+                        color: qsRoot.muted ? Theme.error : Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    A17Slider {
+                        iconName: "volume"
+                        value: qsRoot.volume
+                        muted: qsRoot.muted
+                        onValueEdited: v => Core.dispatch("audio.setVolume", { value: v })
+                    }
+
+                    Rectangle {
+                        Layout.preferredWidth: 34
+                        Layout.preferredHeight: 34
+                        radius: 17
+                        color: qsRoot.muted
+                            ? Theme.error
+                            : (outMuteM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                        scale: outMuteM.pressed ? 0.90 : 1.0
+                        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        VectorIcon {
+                            anchors.centerIn: parent
+                            name: "volume"
+                            iconSize: 16
+                            color: qsRoot.muted ? Theme.fgError : Theme.fgSurface
+                            errorColor: color
+                            stateVolume: qsRoot.volume
+                            stateMuted: qsRoot.muted
+                        }
+
+                        MouseArea {
+                            id: outMuteM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Core.dispatch("audio.toggleMute", {})
+                        }
+                    }
+                }
+            }
+
+            // Output Sinks Selector
+            ColumnLayout {
+                readonly property var sinks: (Core.audio && Core.audio.sinks) ? Core.audio.sinks : []
+                visible: sinks.length > 0
+                Layout.fillWidth: true
+                spacing: 6
+
+                Text {
+                    text: "Output device"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+
+                Repeater {
+                    model: parent.sinks
+
+                    delegate: Rectangle {
+                        id: sinkTile
+                        required property var modelData
+                        readonly property bool isDef: Boolean(modelData.isDefault)
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
+                        radius: isDef ? 16 : 12
+                        color: isDef
+                            ? Theme.primaryContainer
+                            : (sinkM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            spacing: 8
+
+                            VectorIcon {
+                                name: sinkTile.isDef ? "check" : "volume"
+                                iconSize: 14
+                                color: sinkTile.isDef ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                stateVolume: 0.7
+                                stateMuted: false
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: sinkTile.modelData.description || sinkTile.modelData.name || "Output"
+                                color: sinkTile.isDef ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: sinkTile.isDef ? Font.DemiBold : Font.Medium
+                            }
+                        }
+
+                        MouseArea {
+                            id: sinkM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Core.dispatch("audio.setDefaultSink", { name: sinkTile.modelData.name })
+                        }
+                    }
+                }
+            }
+
+            // Per-App Audio Streams
+            ColumnLayout {
+                visible: audioAppsModel.count > 0
+                Layout.fillWidth: true
+                spacing: 8
+
+                Text {
+                    text: "Apps"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+
+                Repeater {
+                    model: audioAppsModel
+
+                    delegate: ColumnLayout {
+                        id: appRow
+                        required property int streamIndex
+                        required property string name
+                        required property bool muted
+                        required property real volume
+
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: appRow.name
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                            }
+                            Text {
+                                text: appRow.muted ? "Muted" : (Math.round(appRow.volume * 100) + "%")
+                                color: appRow.muted ? Theme.error : Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            A17Slider {
+                                iconName: "volume"
+                                value: Math.min(1.0, appRow.volume)
+                                muted: appRow.muted
+                                onValueEdited: v => Core.dispatch("audio.setAppVolume", { index: appRow.streamIndex, value: v })
+                            }
+
+                            Rectangle {
+                                Layout.preferredWidth: 34
+                                Layout.preferredHeight: 34
+                                radius: 17
+                                color: appRow.muted
+                                    ? Theme.error
+                                    : (appMuteM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                                scale: appMuteM.pressed ? 0.90 : 1.0
+                                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                                VectorIcon {
+                                    anchors.centerIn: parent
+                                    name: "volume"
+                                    iconSize: 15
+                                    color: appRow.muted ? Theme.fgError : Theme.fgSurface
+                                    errorColor: color
+                                    stateVolume: appRow.volume
+                                    stateMuted: appRow.muted
+                                }
+
+                                MouseArea {
+                                    id: appMuteM
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: Core.dispatch("audio.toggleAppMute", { index: appRow.streamIndex })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

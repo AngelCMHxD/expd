@@ -1,0 +1,549 @@
+import QtQuick
+import QtQuick.Layouts
+import "../../theme"
+
+Item {
+    id: root
+    property bool active: false
+    readonly property real preferredHeight: calCol.implicitHeight + 32
+
+    readonly property var nowDate: new Date()
+    property int currentYear: nowDate.getFullYear()
+    property int currentMonth: nowDate.getMonth()
+    property int currentDay: nowDate.getDate()
+
+    property int viewYear: currentYear
+    property int viewMonth: currentMonth
+    property int selectedDay: -1
+    property int slideDir: 1
+    property int daySlideDir: 1
+
+    property int agendaYear: viewYear
+    property int agendaMonth: viewMonth
+    property int agendaDay: effectiveDay
+
+    readonly property bool isViewingCurrentMonth: viewYear === currentYear && viewMonth === currentMonth
+    readonly property int effectiveDay: selectedDay > 0 ? selectedDay : (isViewingCurrentMonth ? currentDay : -1)
+
+    readonly property var monthNames: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    readonly property var monthShort: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    readonly property var dayNames: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    readonly property var dayShort: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+    readonly property string weekdayFull: dayNames[new Date(currentYear, currentMonth, currentDay).getDay()]
+    readonly property string monthDay: monthNames[currentMonth] + " " + currentDay
+    readonly property string monthLabel: monthNames[viewMonth] + " " + viewYear
+
+    readonly property bool calConnected: Boolean(Core.calendar && Core.calendar.connected)
+    readonly property bool calSyncing: Boolean(Core.calendar && Core.calendar.syncing)
+
+    function dateKey(y, m, d) {
+        return y + "-" + String(m + 1).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+    }
+
+    function eventsForDate(y, m, d) {
+        const list = (Core.calendar && Core.calendar.events) ? Core.calendar.events : [];
+        const key = dateKey(y, m, d);
+        const out = [];
+        for (let i = 0; i < list.length; i++) {
+            if (list[i].date === key) out.push(list[i]);
+        }
+        return out;
+    }
+
+    readonly property var activeDayEvents: agendaDay > 0 ? eventsForDate(agendaYear, agendaMonth, agendaDay) : []
+    readonly property string activeDayLabel: {
+        if (agendaDay <= 0) return "";
+        if (agendaYear === currentYear && agendaMonth === currentMonth && agendaDay === currentDay) return "Today";
+        const dt = new Date(agendaYear, agendaMonth, agendaDay);
+        return dayShort[dt.getDay()] + ", " + monthShort[agendaMonth] + " " + agendaDay;
+    }
+
+    readonly property var calendarCells: {
+        const first = new Date(viewYear, viewMonth, 1);
+        const startDay = first.getDay();
+        const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+        const prevDays = new Date(viewYear, viewMonth, 0).getDate();
+        const isCur = (currentYear === viewYear && currentMonth === viewMonth);
+        const cells = [];
+        for (let i = startDay - 1; i >= 0; i--) {
+            cells.push({ day: prevDays - i, inMonth: false, isToday: false, col: cells.length % 7 });
+        }
+        for (let d = 1; d <= daysInMonth; d++) {
+            cells.push({ day: d, inMonth: true, isToday: isCur && d === currentDay, col: cells.length % 7 });
+        }
+        while (cells.length % 7 !== 0) {
+            cells.push({ day: cells.length - (startDay + daysInMonth) + 1, inMonth: false, isToday: false, col: cells.length % 7 });
+        }
+        return cells;
+    }
+
+    onActiveChanged: {
+        if (active) {
+            const d = new Date();
+            currentYear = d.getFullYear();
+            currentMonth = d.getMonth();
+            currentDay = d.getDate();
+            viewYear = currentYear;
+            viewMonth = currentMonth;
+            selectedDay = -1;
+            agendaYear = viewYear;
+            agendaMonth = viewMonth;
+            agendaDay = effectiveDay;
+            agendaCol.opacity = 1.0;
+            agendaSlide.x = 0;
+            Core.dispatch("calendar.refresh");
+        }
+    }
+
+    function stepMonth(delta) {
+        slideDir = delta >= 0 ? 1 : -1;
+        daySlideDir = slideDir;
+        let m = viewMonth + delta;
+        let y = viewYear;
+        if (m < 0) { m = 11; y -= 1; }
+        else if (m > 11) { m = 0; y += 1; }
+        selectedDay = -1;
+        viewYear = y;
+        viewMonth = m;
+        monthSlideAnim.restart();
+        agendaSlideAnim.restart();
+    }
+
+    function jumpToToday() {
+        const curVal = viewYear * 12 + viewMonth;
+        const nowVal = currentYear * 12 + currentMonth;
+        slideDir = nowVal >= curVal ? 1 : -1;
+        daySlideDir = slideDir;
+        selectedDay = -1;
+        viewYear = currentYear;
+        viewMonth = currentMonth;
+        monthSlideAnim.restart();
+        agendaSlideAnim.restart();
+    }
+
+    function selectDay(day) {
+        const prev = effectiveDay;
+        const next = (selectedDay === day) ? -1 : day;
+        const target = next > 0 ? next : (isViewingCurrentMonth ? currentDay : -1);
+        daySlideDir = (prev > 0 && target > 0 && target !== prev) ? (target > prev ? 1 : -1) : 1;
+        selectedDay = next;
+        agendaSlideAnim.restart();
+    }
+
+    WheelHandler {
+        onWheel: event => {
+            if (event.angleDelta.y > 0) root.stepMonth(-1);
+            else if (event.angleDelta.y < 0) root.stepMonth(1);
+        }
+    }
+
+    ColumnLayout {
+        id: calCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 16
+        spacing: 10
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            ColumnLayout {
+                spacing: 1
+                Text {
+                    text: root.weekdayFull
+                    color: Theme.primary
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    text: root.monthDay
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 17
+                    font.weight: Font.Bold
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Rectangle {
+                readonly property bool shown: !root.isViewingCurrentMonth
+                visible: opacity > 0.01
+                opacity: shown ? 1.0 : 0.0
+                Layout.preferredHeight: 26
+                Layout.preferredWidth: todayTxt.implicitWidth + 18
+                radius: 13
+                color: todayBtnM.containsMouse ? Theme.primary : Theme.primaryContainer
+                scale: shown ? (todayBtnM.pressed ? 0.92 : 1.0) : 0.72
+                Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutQuad } }
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                Text {
+                    id: todayTxt
+                    anchors.centerIn: parent
+                    text: "Today"
+                    color: todayBtnM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+
+                MouseArea {
+                    id: todayBtnM
+                    anchors.fill: parent
+                    enabled: parent.shown
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.jumpToToday()
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+
+            Text {
+                text: root.monthLabel
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Rectangle {
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
+                radius: 14
+                color: prevM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                scale: prevM.pressed ? 0.88 : 1.0
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                Text { anchors.centerIn: parent; text: "󰅁"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 15 }
+                MouseArea { id: prevM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.stepMonth(-1) }
+            }
+
+            Rectangle {
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
+                radius: 14
+                color: nextM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                scale: nextM.pressed ? 0.88 : 1.0
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                Text { anchors.centerIn: parent; text: "󰅂"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 15 }
+                MouseArea { id: nextM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.stepMonth(1) }
+            }
+        }
+
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 7
+            columnSpacing: 2
+            Repeater {
+                model: ["S", "M", "T", "W", "T", "F", "S"]
+                delegate: Text {
+                    required property string modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: modelData
+                    color: (index === 0 || index === 6) ? Theme.alpha(Theme.primary, 0.8) : Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                }
+            }
+        }
+
+        Item {
+            id: gridHost
+            Layout.fillWidth: true
+            Layout.preferredHeight: dayGrid.implicitHeight
+            clip: true
+
+            ParallelAnimation {
+                id: monthSlideAnim
+                NumberAnimation { target: gridSlide; property: "x"; from: root.slideDir * 28; to: 0; duration: 210; easing.type: Easing.OutCubic }
+                NumberAnimation { target: dayGrid; property: "opacity"; from: 0.0; to: 1.0; duration: 180; easing.type: Easing.OutQuad }
+            }
+
+            // Gliding selection pill
+            Rectangle {
+                id: selectionPill
+                z: 0
+                readonly property int targetDay: root.effectiveDay
+                readonly property int targetIdx: {
+                    if (targetDay <= 0) return -1;
+                    const cells = root.calendarCells;
+                    for (let i = 0; i < cells.length; i++) {
+                        if (cells[i].inMonth && cells[i].day === targetDay) return i;
+                    }
+                    return -1;
+                }
+                readonly property var targetCell: targetIdx >= 0 ? dayRepeater.itemAt(targetIdx) : null
+                readonly property bool isTodayTarget: targetIdx >= 0 && root.calendarCells[targetIdx].isToday
+
+                visible: targetCell !== null && root.selectedDay > 0 && !isTodayTarget
+                width: 32
+                height: 32
+                radius: 11
+                color: Theme.primaryContainer
+                opacity: visible ? 1.0 : 0.0
+                x: targetCell ? (targetCell.x + (targetCell.width - width) / 2) : 0
+                y: targetCell ? (targetCell.y + (targetCell.height - height) / 2) : 0
+
+                Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.3 } }
+                Behavior on y { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.3 } }
+                Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+            }
+
+            GridLayout {
+                id: dayGrid
+                z: 1
+                anchors.left: parent.left
+                anchors.right: parent.right
+                columns: 7
+                columnSpacing: 2
+                rowSpacing: 3
+                transform: Translate { id: gridSlide; x: 0 }
+
+                Repeater {
+                    id: dayRepeater
+                    model: root.calendarCells
+
+                    delegate: Item {
+                        id: dayCell
+                        required property var modelData
+                        readonly property bool isSelected: modelData.inMonth && root.selectedDay === modelData.day && !modelData.isToday
+                        readonly property var dayEvents: modelData.inMonth
+                            ? root.eventsForDate(root.viewYear, root.viewMonth, modelData.day)
+                            : []
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 34
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 32
+                            height: 32
+                            radius: 16
+                            color: modelData.isToday
+                                ? Theme.primary
+                                : (dayM.containsMouse && !dayCell.isSelected ? Theme.surfaceContainerHighest : "transparent")
+                            scale: dayM.pressed ? 0.88 : (dayM.containsMouse ? 1.08 : 1.0)
+                            Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                            Text {
+                                anchors.centerIn: parent
+                                anchors.verticalCenterOffset: dayCell.dayEvents.length > 0 ? -2 : 0
+                                text: modelData.day
+                                color: modelData.isToday
+                                    ? Theme.fgPrimary
+                                    : (dayCell.isSelected
+                                        ? Theme.fgPrimaryContainer
+                                        : (modelData.inMonth
+                                            ? ((modelData.col === 0 || modelData.col === 6) ? Theme.alpha(Theme.fgSurface, 0.82) : Theme.fgSurface)
+                                            : Theme.alpha(Theme.fgSurfaceVariant, 0.34)))
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: (modelData.isToday || dayCell.isSelected) ? Font.Bold : Font.Normal
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            }
+
+                            Row {
+                                visible: dayCell.dayEvents.length > 0
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 3
+                                spacing: 2
+
+                                Repeater {
+                                    model: Math.min(3, dayCell.dayEvents.length)
+                                    delegate: Rectangle {
+                                        required property int index
+                                        width: 4
+                                        height: 4
+                                        radius: 2
+                                        color: modelData.isToday ? Theme.fgPrimary : (dayCell.dayEvents[index].color || Theme.primary)
+                                    }
+                                }
+                            }
+
+                            MouseArea {
+                                id: dayM
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (modelData.inMonth) root.selectDay(modelData.day);
+                                    else root.stepMonth(modelData.day > 15 ? -1 : 1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Google Calendar Agenda
+        Rectangle {
+            visible: root.calConnected
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            Layout.topMargin: 2
+            color: Theme.glassBorder
+        }
+
+        RowLayout {
+            visible: root.calConnected
+            Layout.fillWidth: true
+            spacing: 6
+
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: agendaDateTxt.implicitHeight
+                clip: true
+
+                Text {
+                    id: agendaDateTxt
+                    width: parent.width
+                    text: root.activeDayLabel ? (root.activeDayLabel + " · Agenda") : "Agenda"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                    opacity: agendaCol.opacity
+                    transform: Translate { x: agendaSlide.x }
+                }
+            }
+
+            Rectangle {
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
+                radius: 12
+                color: syncM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                Text {
+                    anchors.centerIn: parent
+                    text: "󰑐"
+                    color: root.calSyncing ? Theme.primary : Theme.fgSurfaceVariant
+                    font.family: Theme.fontMono
+                    font.pixelSize: 13
+                }
+                MouseArea {
+                    id: syncM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: Core.dispatch("calendar.refresh")
+                }
+            }
+        }
+
+        Item {
+            visible: root.calConnected
+            Layout.fillWidth: true
+            Layout.preferredHeight: agendaCol.implicitHeight
+            clip: true
+
+            SequentialAnimation {
+                id: agendaSlideAnim
+                ParallelAnimation {
+                    NumberAnimation { target: agendaSlide; property: "x"; to: -root.daySlideDir * 24; duration: 110; easing.type: Easing.InCubic }
+                    NumberAnimation { target: agendaCol; property: "opacity"; to: 0.0; duration: 100; easing.type: Easing.InQuad }
+                }
+                ScriptAction {
+                    script: {
+                        root.agendaYear = root.viewYear;
+                        root.agendaMonth = root.viewMonth;
+                        root.agendaDay = root.effectiveDay;
+                        agendaSlide.x = root.daySlideDir * 24;
+                    }
+                }
+                ParallelAnimation {
+                    NumberAnimation { target: agendaSlide; property: "x"; to: 0; duration: 170; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: agendaCol; property: "opacity"; to: 1.0; duration: 160; easing.type: Easing.OutQuad }
+                }
+            }
+
+            ColumnLayout {
+                id: agendaCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                spacing: 8
+                transform: Translate { id: agendaSlide; x: 0 }
+
+                Text {
+                    visible: root.activeDayEvents.length === 0
+                    Layout.fillWidth: true
+                    text: "No events scheduled"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+
+                ColumnLayout {
+                    visible: root.activeDayEvents.length > 0
+                    Layout.fillWidth: true
+                    spacing: 5
+
+                    Repeater {
+                        model: root.activeDayEvents.slice(0, 5)
+                        delegate: Rectangle {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: evCol.implicitHeight + 12
+                            radius: 12
+                            color: Theme.surfaceContainerHigh
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                spacing: 8
+
+                                Rectangle {
+                                    Layout.preferredWidth: 3
+                                    Layout.fillHeight: true
+                                    radius: 2
+                                    color: modelData.color || Theme.primary
+                                }
+
+                                ColumnLayout {
+                                    id: evCol
+                                    Layout.fillWidth: true
+                                    spacing: 1
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        text: modelData.summary || ""
+                                        color: Theme.fgSurface
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        text: (modelData.all_day ? "All day" : (modelData.time || "")) + (modelData.location ? (" · " + modelData.location) : "")
+                                        color: Theme.fgSurfaceVariant
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 10
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
