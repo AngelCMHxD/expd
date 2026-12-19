@@ -51,6 +51,18 @@ pub enum VectorIcon {
     ChevronDown,
     ChevronUp,
     Close,
+    Search,
+    Bolt,
+    Calculator,
+    Terminal,
+    Globe,
+    Grid,
+    List,
+    Shuffle,
+    Check,
+    Apps,
+    Play,
+    Pause,
 }
 
 /// Draw a [`VectorIcon`] centered at `(cx, cy)` scaled to `size` logical pixels
@@ -107,6 +119,18 @@ pub fn draw_icon(
         VectorIcon::ChevronDown => draw_chevron_down_centered(cr, fg, alpha),
         VectorIcon::ChevronUp => draw_chevron_up_centered(cr, fg, alpha),
         VectorIcon::Close => draw_close_centered(cr, fg, alpha),
+        VectorIcon::Search => draw_search_centered(cr, fg, alpha),
+        VectorIcon::Bolt => draw_bolt_centered(cr, fg, alpha),
+        VectorIcon::Calculator => draw_calc_centered(cr, fg, alpha),
+        VectorIcon::Terminal => draw_terminal_centered(cr, fg, alpha),
+        VectorIcon::Globe => draw_globe_centered(cr, fg, alpha),
+        VectorIcon::Grid => draw_grid_centered(cr, fg, alpha),
+        VectorIcon::List => draw_list_centered(cr, fg, alpha),
+        VectorIcon::Shuffle => draw_shuffle_centered(cr, fg, alpha),
+        VectorIcon::Check => draw_check_centered(cr, fg, alpha),
+        VectorIcon::Apps => draw_apps_centered(cr, fg, alpha),
+        VectorIcon::Play => draw_play_centered(cr, fg, alpha),
+        VectorIcon::Pause => draw_pause_centered(cr, fg, alpha),
     }
     let _ = cr.restore();
 }
@@ -883,5 +907,194 @@ fn draw_close_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
     cr.line_to(3.5, 3.5);
     cr.move_to(3.5, -3.5);
     cr.line_to(-3.5, 3.5);
+    let _ = cr.stroke();
+}
+
+/// Magnifying glass for Launcher search bar.
+fn draw_search_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_width(1.42);
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.20 * alpha);
+    cr.new_sub_path();
+    cr.arc(-1.1, -1.1, 3.8, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.92 * alpha);
+    cr.new_sub_path();
+    cr.arc(-1.1, -1.1, 3.8, 0.0, 2.0 * PI);
+    let _ = cr.stroke();
+    cr.move_to(1.8, 1.8);
+    cr.line_to(5.1, 5.1);
+    let _ = cr.stroke();
+}
+
+/// Lightning bolt for `!bang` mode.
+fn draw_bolt_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    draw_power_profile_centered(cr, fg, "performance", alpha);
+}
+
+/// Rounded calculator icon for inline math mode.
+fn draw_calc_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_width(1.32);
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.18 * alpha);
+    cairo_helpers::rounded_rect(cr, -4.6, -5.4, 9.2, 10.8, 2.0);
+    let _ = cr.fill();
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.92 * alpha);
+    cairo_helpers::rounded_rect(cr, -4.6, -5.4, 9.2, 10.8, 2.0);
+    let _ = cr.stroke();
+    // Display bar
+    cairo_helpers::rounded_rect(cr, -2.8, -3.5, 5.6, 2.1, 0.6);
+    let _ = cr.fill();
+    // 2x2 keypad dots
+    for &(dx, dy) in &[(-1.6, 1.0), (1.6, 1.0), (-1.6, 3.3), (1.6, 3.3)] {
+        cr.new_sub_path();
+        cr.arc(dx, dy, 0.72, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    }
+}
+
+/// Rounded terminal prompt `>_` for run mode.
+fn draw_terminal_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.set_line_width(1.35);
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.16 * alpha);
+    cairo_helpers::rounded_rect(cr, -5.5, -4.6, 11.0, 9.2, 2.2);
+    let _ = cr.fill();
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.92 * alpha);
+    cairo_helpers::rounded_rect(cr, -5.5, -4.6, 11.0, 9.2, 2.2);
+    let _ = cr.stroke();
+    cr.move_to(-3.1, -1.7);
+    cr.line_to(-0.9, 0.2);
+    cr.line_to(-3.1, 2.1);
+    cr.move_to(0.4, 2.1);
+    cr.line_to(3.2, 2.1);
+    let _ = cr.stroke();
+}
+
+/// Globe icon for web search mode.
+fn draw_globe_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_width(1.28);
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.16 * alpha);
+    cr.new_sub_path();
+    cr.arc(0.0, 0.0, 5.2, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.92 * alpha);
+    cr.new_sub_path();
+    cr.arc(0.0, 0.0, 5.2, 0.0, 2.0 * PI);
+    let _ = cr.stroke();
+    cr.move_to(-5.0, 0.0);
+    cr.line_to(5.0, 0.0);
+    let _ = cr.stroke();
+    let _ = cr.save();
+    cr.scale(0.5, 1.0);
+    cr.new_sub_path();
+    cr.arc(0.0, 0.0, 5.2, 0.0, 2.0 * PI);
+    let _ = cr.restore();
+    let _ = cr.stroke();
+}
+
+/// 2x2 uniform grid icon for Launcher browse grid toggle.
+fn draw_grid_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_line_width(1.25);
+    for &(x, y) in &[(-4.8, -4.8), (0.8, -4.8), (-4.8, 0.8), (0.8, 0.8)] {
+        cr.set_source_rgba(fg.r, fg.g, fg.b, 0.24 * alpha);
+        cairo_helpers::rounded_rect(cr, x, y, 4.0, 4.0, 1.2);
+        let _ = cr.fill();
+        cr.set_source_rgba(fg.r, fg.g, fg.b, 0.92 * alpha);
+        cairo_helpers::rounded_rect(cr, x, y, 4.0, 4.0, 1.2);
+        let _ = cr.stroke();
+    }
+}
+
+/// 3-row list icon for Launcher browse list toggle.
+fn draw_list_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_width(1.45);
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.92 * alpha);
+    for &y in &[-3.6, 0.0, 3.6] {
+        cr.new_sub_path();
+        cr.arc(-4.2, y, 0.85, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+        cr.move_to(-1.8, y);
+        cr.line_to(4.8, y);
+        let _ = cr.stroke();
+    }
+}
+
+/// Crossing shuffle arrows for Wallpaper Picker.
+fn draw_shuffle_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.set_line_width(1.38);
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.92 * alpha);
+
+    cr.move_to(-5.0, -3.2);
+    cr.line_to(-2.2, -3.2);
+    cr.line_to(2.0, 3.2);
+    cr.line_to(4.8, 3.2);
+    cr.move_to(-5.0, 3.2);
+    cr.line_to(-2.2, 3.2);
+    cr.line_to(2.0, -3.2);
+    cr.line_to(4.8, -3.2);
+    // Arrowheads
+    cr.move_to(3.1, -4.9);
+    cr.line_to(4.9, -3.2);
+    cr.line_to(3.1, -1.5);
+    cr.move_to(3.1, 1.5);
+    cr.line_to(4.9, 3.2);
+    cr.line_to(3.1, 4.9);
+    let _ = cr.stroke();
+}
+
+/// Crisp rounded checkmark.
+fn draw_check_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.set_line_width(1.7);
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.95 * alpha);
+    cr.move_to(-3.8, 0.3);
+    cr.line_to(-1.1, 3.1);
+    cr.line_to(4.1, -2.9);
+    let _ = cr.stroke();
+}
+
+/// 3x3 expressive dots grid for Dock Launcher button.
+fn draw_apps_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.95 * alpha);
+    for &dy in &[-3.8, 0.0, 3.8] {
+        for &dx in &[-3.8, 0.0, 3.8] {
+            cr.new_sub_path();
+            cr.arc(dx, dy, 1.15, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+    }
+}
+
+/// Rounded play triangle.
+fn draw_play_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.set_line_width(1.35);
+    cr.move_to(-3.0, -4.4);
+    cr.line_to(4.2, 0.0);
+    cr.line_to(-3.0, 4.4);
+    cr.close_path();
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.30 * alpha);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.94 * alpha);
+    let _ = cr.stroke();
+}
+
+/// Rounded pause bars.
+fn draw_pause_centered(cr: &cairo::Context, fg: Rgb, alpha: f64) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_width(2.0);
+    cr.set_source_rgba(fg.r, fg.g, fg.b, 0.94 * alpha);
+    cr.move_to(-2.2, -4.0);
+    cr.line_to(-2.2, 4.0);
+    cr.move_to(2.2, -4.0);
+    cr.line_to(2.2, 4.0);
     let _ = cr.stroke();
 }
