@@ -242,3 +242,151 @@ fn parse_desktop_file(path: &Path, id: &str) -> Option<DesktopApp> {
         no_display,
     })
 }
+
+/// Split a desktop `Exec=` string into argv tokens, stripping XDG field codes (`%u`, `%U`, `%f`, `%F`, etc.)
+/// and optionally inserting dropped file paths.
+pub fn parse_exec_argv(exec: &str, files: &[String]) -> Vec<String> {
+    let mut raw_tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escape = false;
+
+    for ch in exec.chars() {
+        if escape {
+            cur.push(ch);
+            escape = false;
+            continue;
+        }
+        match ch {
+            '\\' if !in_single => escape = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            c if c.is_whitespace() && !in_single && !in_double => {
+                if !cur.is_empty() {
+                    raw_tokens.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        raw_tokens.push(cur);
+    }
+
+    let mut out = Vec::new();
+    let mut inserted_files = false;
+    for tok in raw_tokens {
+        match tok.as_str() {
+            "%f" | "%u" => {
+                if let Some(first) = files.first() {
+                    out.push(first.clone());
+                    inserted_files = true;
+                }
+            }
+            "%F" | "%U" => {
+                for f in files {
+                    out.push(f.clone());
+                }
+                if !files.is_empty() {
+                    inserted_files = true;
+                }
+            }
+            "%i" | "%c" | "%k" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {}
+            other => {
+                if other.contains('%') {
+                    let cleaned = other
+                        .replace("%%", "%")
+                        .replace("%u", "")
+                        .replace("%U", "")
+                        .replace("%f", "")
+                        .replace("%F", "");
+                    if !cleaned.is_empty() {
+                        out.push(cleaned);
+                    }
+                } else {
+                    out.push(other.to_string());
+                }
+            }
+        }
+    }
+    if !inserted_files && !files.is_empty() {
+        for f in files {
+            out.push(f.clone());
+        }
+    }
+    out
+}
+
+/// Launch a `.desktop` application cleanly inside its own transient systemd user scope
+/// (with detached fallback) so launched apps never live inside the shell's cgroup.
+pub fn launch_desktop_app(app: &DesktopApp, files: &[String]) {
+    let argv = parse_exec_argv(&app.exec, files);
+    if argv.is_empty() {
+        return;
+    }
+    let unit = format!(
+        "expressive-app-{}",
+        app.id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+    );
+    let spawned = std::process::Command::new("systemd-run")
+        .args(["--user", "--scope", "--unit", &unit, "--"])
+        .args(&argv)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if spawned.is_err() {
+        let _ = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
+pub fn launch_shell_command(cmd: &str) {
+    let _ = std::process::Command::new("sh")
+        .args(["-c", cmd])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+pub fn launch_in_terminal(cmd: &str) {
+    let wrapped = format!("{cmd}; echo; read -p 'Press Enter to close...' _");
+    for term in [
+        "ghostty",
+        "foot",
+        "kitty",
+        "alacritty",
+        "wezterm",
+        "konsole",
+        "gnome-terminal",
+    ] {
+        if std::process::Command::new(term)
+            .args(["-e", "sh", "-c", &wrapped])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+pub fn open_url(url: &str) {
+    let _ = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}

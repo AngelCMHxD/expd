@@ -1,0 +1,409 @@
+use crate::config::{ShellConfig, WallpaperConfig};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WallpaperState {
+    pub dir: String,
+    pub wallpapers: Vec<String>,
+    pub current: String,
+    pub use_awww: bool,
+    pub has_awww: bool,
+    pub auto_rotate: bool,
+    pub rotate_interval_sec: u64,
+    pub rotate_order: String,
+}
+
+impl WallpaperState {
+    pub fn is_animated_file(path: &str) -> bool {
+        let low = path.to_lowercase();
+        low.ends_with(".gif") || low.ends_with(".webp")
+    }
+
+    pub fn display_name(path: &str) -> String {
+        Path::new(path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.to_string())
+    }
+}
+
+pub struct WallpaperHandle {
+    state: Mutex<WallpaperState>,
+    tx: watch::Sender<WallpaperState>,
+    pub state_rx: watch::Receiver<WallpaperState>,
+    rt: tokio::runtime::Handle,
+}
+
+impl WallpaperHandle {
+    pub fn spawn(cfg: &WallpaperConfig, rt: &tokio::runtime::Handle) -> Arc<Self> {
+        let has_awww = find_in_path("awww");
+        let dir = expand_tilde(&cfg.dir);
+        let wallpapers = scan_wallpapers_dir(&dir);
+
+        let mut current = if cfg.current.is_empty() {
+            String::new()
+        } else {
+            expand_tilde(&cfg.current).to_string_lossy().to_string()
+        };
+        if current.is_empty() {
+            // Try reading wallpaper from existing colors.json
+            if let Ok(raw) = std::fs::read_to_string(ShellConfig::colors_path())
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+                && let Some(wp) = val.get("wallpaper").and_then(|v| v.as_str())
+            {
+                current = wp.to_string();
+            }
+        }
+        if current.is_empty()
+            && let Some(first) = wallpapers.first()
+        {
+            current = first.clone();
+        }
+
+        let initial = WallpaperState {
+            dir: dir.to_string_lossy().to_string(),
+            wallpapers,
+            current,
+            use_awww: cfg.use_awww && has_awww,
+            has_awww,
+            auto_rotate: cfg.auto_rotate,
+            rotate_interval_sec: cfg.rotate_interval_sec.max(30),
+            rotate_order: cfg.rotate_order.clone(),
+        };
+
+        let (tx, state_rx) = watch::channel(initial.clone());
+        let handle = Arc::new(Self {
+            state: Mutex::new(initial),
+            tx,
+            state_rx,
+            rt: rt.clone(),
+        });
+
+        // Background auto-rotation task (checks every 15s, triggers when elapsed >= interval)
+        let h_rot = Arc::clone(&handle);
+        rt.spawn(async move {
+            let mut elapsed = 0u64;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                let (enabled, interval, count) = {
+                    let s = h_rot.state.lock().unwrap();
+                    (s.auto_rotate, s.rotate_interval_sec.max(30), s.wallpapers.len())
+                };
+                if !enabled || count <= 1 {
+                    elapsed = 0;
+                    continue;
+                }
+                elapsed += 15;
+                if elapsed >= interval {
+                    elapsed = 0;
+                    let dark = ShellConfig::load_or_default().appearance.dark_mode;
+                    h_rot.next_wallpaper(dark);
+                }
+            }
+        });
+
+        handle
+    }
+
+    pub fn snapshot(&self) -> WallpaperState {
+        self.state.lock().unwrap().clone()
+    }
+
+    pub fn refresh_list(&self) {
+        let dir = {
+            let s = self.state.lock().unwrap();
+            PathBuf::from(&s.dir)
+        };
+        let list = scan_wallpapers_dir(&dir);
+        let mut s = self.state.lock().unwrap();
+        s.wallpapers = list;
+        if s.current.is_empty()
+            && let Some(first) = s.wallpapers.first()
+        {
+            s.current = first.clone();
+        }
+        let _ = self.tx.send(s.clone());
+    }
+
+    pub fn toggle_awww(&self) {
+        let (use_awww, current) = {
+            let mut s = self.state.lock().unwrap();
+            if !s.has_awww {
+                return;
+            }
+            s.use_awww = !s.use_awww;
+            let _ = self.tx.send(s.clone());
+            (s.use_awww, s.current.clone())
+        };
+        if use_awww && !current.is_empty() {
+            self.rt.spawn(async move {
+                run_awww(&current, true).await;
+            });
+        } else if !use_awww {
+            self.rt.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(260)).await;
+                let _ = Command::new("pkill").args(["-x", "awww-daemon"]).status();
+            });
+        }
+    }
+
+    pub fn toggle_auto_rotate(&self) -> bool {
+        let mut s = self.state.lock().unwrap();
+        s.auto_rotate = !s.auto_rotate;
+        let next = s.auto_rotate;
+        let _ = self.tx.send(s.clone());
+        next
+    }
+
+    pub fn apply_wallpaper(&self, path: &str, dark_mode: bool, update_colors: bool) {
+        if path.is_empty() {
+            return;
+        }
+        let (use_awww, path_owned) = {
+            let mut s = self.state.lock().unwrap();
+            s.current = path.to_string();
+            let _ = self.tx.send(s.clone());
+            (s.use_awww && s.has_awww, path.to_string())
+        };
+
+        if use_awww {
+            let p = path_owned.clone();
+            self.rt.spawn(async move {
+                run_awww(&p, false).await;
+            });
+        }
+
+        if update_colors {
+            let p = path_owned;
+            self.rt.spawn(async move {
+                apply_matugen_colors(&p, dark_mode).await;
+            });
+        }
+    }
+
+    pub fn random_next(&self, dark_mode: bool) {
+        let pick = {
+            let s = self.state.lock().unwrap();
+            if s.wallpapers.is_empty() {
+                return;
+            }
+            if s.wallpapers.len() == 1 {
+                s.wallpapers[0].clone()
+            } else {
+                let candidates: Vec<&String> = s
+                    .wallpapers
+                    .iter()
+                    .filter(|w| w.as_str() != s.current.as_str())
+                    .collect();
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as usize)
+                    .unwrap_or(0);
+                candidates[nanos % candidates.len()].clone()
+            }
+        };
+        self.apply_wallpaper(&pick, dark_mode, true);
+    }
+
+    pub fn next_wallpaper(&self, dark_mode: bool) {
+        let (order, pick_alpha) = {
+            let s = self.state.lock().unwrap();
+            if s.wallpapers.is_empty() {
+                return;
+            }
+            if s.rotate_order == "alphabetical" {
+                let idx = s
+                    .wallpapers
+                    .iter()
+                    .position(|w| w == &s.current)
+                    .map(|i| (i + 1) % s.wallpapers.len())
+                    .unwrap_or(0);
+                ("alphabetical", Some(s.wallpapers[idx].clone()))
+            } else {
+                ("random", None)
+            }
+        };
+        if order == "alphabetical"
+            && let Some(p) = pick_alpha
+        {
+            self.apply_wallpaper(&p, dark_mode, true);
+        } else {
+            self.random_next(dark_mode);
+        }
+    }
+}
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+fn find_in_path(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
+}
+
+fn is_supported_ext(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "jxl"
+    )
+}
+
+fn scan_wallpapers_dir(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() && is_supported_ext(&p) {
+            out.push(p.to_string_lossy().to_string());
+        } else if p.is_dir()
+            && let Ok(sub) = std::fs::read_dir(&p)
+        {
+            for sub_e in sub.flatten() {
+                let sp = sub_e.path();
+                if sp.is_file() && is_supported_ext(&sp) {
+                    out.push(sp.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+async fn run_awww(path: &str, instant: bool) {
+    let is_gif = path.to_lowercase().ends_with(".gif");
+    let filter = if is_gif { "Nearest" } else { "Lanczos3" };
+
+    // Ensure awww-daemon is running
+    let query_ok = tokio::process::Command::new("awww")
+        .arg("query")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|s| s.success());
+
+    if !query_ok {
+        let _ = Command::new("awww-daemon")
+            .args(["--no-cache", "-q"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        for _ in 0..15 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if tokio::process::Command::new("awww")
+                .arg("query")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .await
+                .is_ok_and(|s| s.success())
+            {
+                break;
+            }
+        }
+    }
+
+    let mut cmd = tokio::process::Command::new("awww");
+    cmd.args(["img", path, "--filter", filter]);
+    if instant {
+        cmd.args(["--transition-type", "none"]);
+    } else {
+        cmd.args([
+            "--transition-type",
+            "grow",
+            "--transition-fps",
+            "60",
+            "--transition-duration",
+            "0.55",
+        ]);
+    }
+    let _ = cmd
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await;
+}
+
+/// Generate Material 3 Expressive colors directly with `matugen` (zero Python glue!)
+/// and write `~/.config/expressive-shell/colors.json` atomically so our `inotify` watcher reloads live.
+async fn apply_matugen_colors(wallpaper_path: &str, dark_mode: bool) {
+    if !find_in_path("matugen") {
+        return;
+    }
+    let mode = if dark_mode { "dark" } else { "light" };
+    let Ok(output) = tokio::process::Command::new("matugen")
+        .args([
+            "image",
+            wallpaper_path,
+            "--mode",
+            mode,
+            "--type",
+            "scheme-vibrant",
+            "--json",
+            "hex",
+            "--dry-run",
+        ])
+        .output()
+        .await
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+        return;
+    };
+    let Some(colors_obj) = parsed.get("colors").and_then(|v| v.as_object()) else {
+        return;
+    };
+
+    let extract_mode = |m: &str| -> serde_json::Map<String, serde_json::Value> {
+        let mut out = serde_json::Map::new();
+        for (k, v) in colors_obj {
+            let hex = v
+                .get(m)
+                .or_else(|| v.get("default"))
+                .and_then(|sub| sub.get("color").and_then(|c| c.as_str()).or_else(|| sub.as_str()));
+            if let Some(h) = hex {
+                out.insert(k.clone(), serde_json::Value::String(h.to_string()));
+            }
+        }
+        out
+    };
+
+    let payload = serde_json::json!({
+        "wallpaper": wallpaper_path,
+        "mode": mode,
+        "dark": extract_mode("dark"),
+        "light": extract_mode("light"),
+    });
+
+    let colors_path = ShellConfig::colors_path();
+    if let Some(parent) = colors_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = colors_path.with_extension("json.tmp");
+    if let Ok(json_str) = serde_json::to_string_pretty(&payload)
+        && std::fs::write(&tmp, json_str).is_ok()
+    {
+        let _ = std::fs::rename(&tmp, &colors_path);
+    }
+}

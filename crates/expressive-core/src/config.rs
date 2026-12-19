@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// Clean typed configuration for Expressive Shell v2 (`~/.config/expressive-shell/config.toml`).
@@ -8,6 +9,35 @@ pub struct ShellConfig {
     pub appearance: AppearanceConfig,
     pub motion: MotionConfig,
     pub media: MediaConfig,
+    pub dock: DockConfig,
+    pub wallpaper: WallpaperConfig,
+    pub launcher: LauncherConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockConfig {
+    /// `"popup"`, `"always"`, or `"off"`
+    pub mode: String,
+    pub pinned_apps: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WallpaperConfig {
+    pub dir: String,
+    pub current: String,
+    pub use_awww: bool,
+    pub auto_rotate: bool,
+    pub rotate_interval_sec: u64,
+    pub rotate_order: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherConfig {
+    pub sort_by_usage: bool,
+    pub launch_counts: HashMap<String, u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +74,45 @@ impl Default for ShellConfig {
             appearance: AppearanceConfig::default(),
             motion: MotionConfig::default(),
             media: MediaConfig::default(),
+            dock: DockConfig::default(),
+            wallpaper: WallpaperConfig::default(),
+            launcher: LauncherConfig::default(),
+        }
+    }
+}
+
+impl Default for DockConfig {
+    fn default() -> Self {
+        Self {
+            mode: "popup".to_string(),
+            pinned_apps: vec![
+                "helium".to_string(),
+                "dev.zed.Zed".to_string(),
+                "md.obsidian.Obsidian".to_string(),
+                "spotify".to_string(),
+            ],
+        }
+    }
+}
+
+impl Default for WallpaperConfig {
+    fn default() -> Self {
+        Self {
+            dir: "~/Pictures/Wallpapers".to_string(),
+            current: String::new(),
+            use_awww: true,
+            auto_rotate: false,
+            rotate_interval_sec: 300,
+            rotate_order: "random".to_string(),
+        }
+    }
+}
+
+impl Default for LauncherConfig {
+    fn default() -> Self {
+        Self {
+            sort_by_usage: true,
+            launch_counts: HashMap::new(),
         }
     }
 }
@@ -95,7 +164,7 @@ impl ShellConfig {
 
     pub fn load_or_default() -> Self {
         let path = Self::config_path();
-        match std::fs::read_to_string(&path) {
+        let mut cfg = match std::fs::read_to_string(&path) {
             Ok(raw) => match toml::from_str(&raw) {
                 Ok(cfg) => cfg,
                 Err(err) => {
@@ -104,9 +173,62 @@ impl ShellConfig {
                 }
             },
             Err(_) => {
-                let cfg = Self::default();
+                let mut cfg = Self::default();
+                cfg.seed_from_legacy_settings();
                 let _ = cfg.save();
                 cfg
+            }
+        };
+        // Also seed wallpaper/pins/frecency from v1 settings.json if still unset in v2 config
+        if cfg.wallpaper.current.is_empty() && cfg.launcher.launch_counts.is_empty() {
+            cfg.seed_from_legacy_settings();
+        }
+        cfg
+    }
+
+    /// Read-only migration helper: imports pinned apps, wallpapers dir, and frecency from
+    /// existing `~/.config/expressive-shell/settings.json` without ever modifying it.
+    fn seed_from_legacy_settings(&mut self) {
+        let legacy = Self::config_dir().join("settings.json");
+        let Ok(raw) = std::fs::read_to_string(&legacy) else {
+            return;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return;
+        };
+        if let Some(wp_dir) = val.get("wallpapersDir").and_then(|v| v.as_str())
+            && !wp_dir.is_empty()
+        {
+            self.wallpaper.dir = wp_dir.to_string();
+        }
+        if let Some(cur) = val.get("currentWallpaper").and_then(|v| v.as_str())
+            && !cur.is_empty()
+        {
+            self.wallpaper.current = cur.to_string();
+        }
+        if let Some(awww) = val.get("useAwww").and_then(|v| v.as_bool()) {
+            self.wallpaper.use_awww = awww;
+        }
+        if let Some(rot) = val.get("autoRotate").and_then(|v| v.as_bool()) {
+            self.wallpaper.auto_rotate = rot;
+        }
+        if let Some(sec) = val.get("rotateIntervalSec").and_then(|v| v.as_u64()) {
+            self.wallpaper.rotate_interval_sec = sec.max(30);
+        }
+        if let Some(pins) = val.get("pinnedApps").and_then(|v| v.as_array()) {
+            let list: Vec<String> = pins
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect();
+            if !list.is_empty() {
+                self.dock.pinned_apps = list;
+            }
+        }
+        if let Some(counts) = val.get("appLaunchCounts").and_then(|v| v.as_object()) {
+            for (k, v) in counts {
+                if let Some(n) = v.as_u64() {
+                    self.launcher.launch_counts.insert(k.clone(), n as u32);
+                }
             }
         }
     }

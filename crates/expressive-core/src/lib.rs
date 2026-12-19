@@ -1,10 +1,12 @@
 pub mod audio;
 pub mod audio_viz;
 pub mod backlight;
+pub mod bangs;
 pub mod bluetooth;
 pub mod calendar;
 pub mod config;
 pub mod desktop;
+pub mod logind;
 pub mod mpris;
 pub mod network;
 pub mod notifications;
@@ -13,6 +15,7 @@ pub mod theme;
 pub mod tray;
 pub mod umbriel;
 pub mod upower;
+pub mod wallpaper;
 
 /// Read live PSS and RSS (in MiB) for the current process from `/proc/self/smaps_rollup`.
 pub fn read_self_memory_mib() -> (f64, f64) {

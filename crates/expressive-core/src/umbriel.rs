@@ -324,6 +324,15 @@ pub async fn focus_window(window_id: &str) -> anyhow::Result<()> {
     .await
 }
 
+pub async fn close_window(window_id: &str) -> anyhow::Result<()> {
+    send_action_payload(serde_json::json!({
+        "cmd": "action",
+        "action": "window-close",
+        "window": window_id,
+    }))
+    .await
+}
+
 pub async fn toggle_scratchpad(name: &str) -> anyhow::Result<()> {
     send_action_payload(serde_json::json!({
         "cmd": "action",
