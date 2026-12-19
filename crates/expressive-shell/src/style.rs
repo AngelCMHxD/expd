@@ -766,14 +766,12 @@ button.list-row.active,
 
 .notif-stack-clip {{
     border-radius: 22px;
-    overflow: hidden;
 }}
 
 .notif-card {{
     background-color: @surface_container_high;
     border: none;
     border-radius: 6px;
-    overflow: hidden;
     transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1),
                 border-radius 180ms cubic-bezier(0.2, 0, 0, 1);
 }}
@@ -813,7 +811,6 @@ button.list-row.active,
     background-color: @primary_container;
     color: @on_primary_container;
     border-radius: 18px;
-    overflow: hidden;
     min-width: 36px;
     min-height: 36px;
 }}
@@ -958,7 +955,6 @@ button.notif-count-pill:hover {{
 
 .notif-big-img {{
     border-radius: 14px;
-    overflow: hidden;
     background-color: @surface_container_highest;
 }}
 

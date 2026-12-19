@@ -10,8 +10,20 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    fn malloc_trim(pad: usize) -> i32;
+}
+
+fn trim_heap() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
 
 const MAX_LIST_HEIGHT: f64 = 520.0;
 const BOTTOM_BAR_AND_CHROME_H: f64 = 14.0 + 12.0 + 38.0 + 14.0; // 78px
@@ -161,6 +173,7 @@ fn make_app_circle(icon: Option<&ResolvedIcon>) -> gtk4::Box {
         .css_classes(["notif-app-circle"])
         .halign(gtk4::Align::Center)
         .valign(gtk4::Align::Start)
+        .overflow(gtk4::Overflow::Hidden)
         .build();
     circle.set_size_request(36, 36);
     if let Some(ic) = icon {
@@ -237,16 +250,16 @@ fn make_single_avatar(entry: &NotificationEntry, app_icon: Option<&ResolvedIcon>
     }
 }
 
-/// Optional BigPicture attachment preview + M3 text actions shown inside an expanded notification.
-fn build_extra_section(
+/// Populate optional BigPicture attachment preview + M3 text actions lazily on expand.
+fn populate_extra_section(
+    col: &gtk4::Box,
     entry: &NotificationEntry,
     handle: &Arc<NotificationHandle>,
     rt: &tokio::runtime::Handle,
-) -> (gtk4::Box, f64) {
-    let col = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(4)
-        .build();
+) -> f64 {
+    while let Some(ch) = col.first_child() {
+        col.remove(&ch);
+    }
     let mut est_h = 0.0;
 
     if let Some((tex, only_if_large)) = resolve_attachment_texture(entry) {
@@ -272,6 +285,7 @@ fn build_extra_section(
                 .max_content_height(target_h)
                 .margin_top(6)
                 .css_classes(["notif-big-img"])
+                .overflow(gtk4::Overflow::Hidden)
                 .child(&pic)
                 .build();
             col.append(&clip);
@@ -308,7 +322,7 @@ fn build_extra_section(
         est_h += 28.0;
     }
 
-    (col, est_h)
+    est_h
 }
 
 struct ChildRowSlot {
@@ -316,7 +330,7 @@ struct ChildRowSlot {
     revealer: gtk4::Revealer,
     expanded: Cell<bool>,
     removing: Cell<bool>,
-    extra_est_h: f64,
+    extra_est_h: Cell<f64>,
 }
 
 struct GroupSlot {
@@ -374,7 +388,7 @@ impl GroupSlot {
                     } else {
                         0.0
                     };
-                    h += 23.0 + 20.0 + body_lines * 16.0 + r.extra_est_h + 4.0;
+                    h += 23.0 + 20.0 + body_lines * 16.0 + r.extra_est_h.get() + 4.0;
                 } else {
                     h += 23.0 + if has_body { 38.0 } else { 36.0 };
                 }
@@ -515,6 +529,7 @@ impl NotificationsShadeView {
 
         let stack_clip = gtk4::Overlay::new();
         stack_clip.add_css_class("notif-stack-clip");
+        stack_clip.set_overflow(gtk4::Overflow::Hidden);
         stack_clip.set_vexpand(true);
         stack_clip.set_visible(false);
         stack_clip.set_child(Some(&scroll));
@@ -920,6 +935,7 @@ impl NotificationsShadeView {
         let next_keys: HashSet<&String> = order.iter().collect();
 
         // 1. Remove departed groups
+        let mut removed_any = false;
         {
             let mut groups = self.groups.borrow_mut();
             let mut i = 0;
@@ -927,6 +943,7 @@ impl NotificationsShadeView {
                 if !next_keys.contains(&groups[i].app_key) {
                     let removed = groups.remove(i);
                     self.list_box.remove(&removed.revealer);
+                    removed_any = true;
                 } else {
                     i += 1;
                 }
@@ -989,6 +1006,9 @@ impl NotificationsShadeView {
         *self.groups.borrow_mut() = next_groups;
         self.refresh_segment_classes();
         self.notify_height_if_changed();
+        if removed_any || entries.is_empty() {
+            glib::idle_add_local_once(trim_heap);
+        }
     }
 
     fn create_group_slot(
@@ -1004,6 +1024,7 @@ impl NotificationsShadeView {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(0)
             .css_classes(["notif-card"])
+            .overflow(gtk4::Overflow::Hidden)
             .opacity(if animate_in { 0.0 } else { 1.0 })
             .build();
 
@@ -1145,11 +1166,13 @@ impl NotificationsShadeView {
         dismiss_btn.set_size_request(24, 24);
         dismiss_btn.set_cursor_from_name(Some("pointer"));
         {
-            let v = Rc::clone(self);
-            let s = Rc::clone(slot);
+            let v: Weak<Self> = Rc::downgrade(self);
+            let s: Weak<GroupSlot> = Rc::downgrade(slot);
             let name = entry.app_name.clone();
             dismiss_btn.connect_clicked(move |_| {
-                v.animate_dismiss_group(name.clone(), Rc::clone(&s));
+                if let (Some(v), Some(s)) = (v.upgrade(), s.upgrade()) {
+                    v.animate_dismiss_group(name.clone(), s);
+                }
             });
         }
 
@@ -1192,8 +1215,17 @@ impl NotificationsShadeView {
             None
         };
 
-        let (extra_box, extra_est_h) = build_extra_section(entry, &self.handle, &self.rt);
-        slot.single_extra_est_h.set(extra_est_h);
+        // Lazy extra section (BigPicture + Actions only built when expanded!)
+        let extra_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(4)
+            .build();
+        if expanded {
+            let est = populate_extra_section(&extra_box, entry, &self.handle, &self.rt);
+            slot.single_extra_est_h.set(est);
+        } else {
+            slot.single_extra_est_h.set(0.0);
+        }
         let extra_rev = gtk4::Revealer::builder()
             .transition_type(gtk4::RevealerTransitionType::SlideDown)
             .transition_duration(220)
@@ -1205,20 +1237,41 @@ impl NotificationsShadeView {
         outer.append(&text_col);
         slot.body_container.append(&outer);
 
-        // Wire expand chevron toggle (smoothly expands/collapses in place!)
+        // Wire expand chevron toggle (smoothly expands/collapses in place, weak refs!)
         {
-            let v = Rc::clone(self);
-            let s = Rc::clone(slot);
+            let v: Weak<Self> = Rc::downgrade(self);
+            let s: Weak<GroupSlot> = Rc::downgrade(slot);
+            let entry_c = entry.clone();
             let same_title = entry.summary == entry.app_name;
             let app_hdr_c = app_hdr_lbl.clone();
             let time_in_c = time_inline.clone();
             let body_c = body_lbl.clone();
+            let extra_box_c = extra_box.clone();
             let extra_c = extra_rev.clone();
             let chev_st = Rc::clone(&chev_state);
             let chev_ar = chev_area.clone();
             exp_btn.connect_clicked(move |_| {
+                let (Some(v), Some(s)) = (v.upgrade(), s.upgrade()) else {
+                    return;
+                };
                 let next = !s.expanded.get();
                 s.expanded.set(next);
+                if next {
+                    let est = populate_extra_section(&extra_box_c, &entry_c, &v.handle, &v.rt);
+                    s.single_extra_est_h.set(est);
+                } else {
+                    s.single_extra_est_h.set(0.0);
+                    let s_w = Rc::downgrade(&s);
+                    let eb = extra_box_c.clone();
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(230), move || {
+                        if s_w.upgrade().is_some_and(|st| !st.expanded.get()) {
+                            while let Some(ch) = eb.first_child() {
+                                eb.remove(&ch);
+                            }
+                            trim_heap();
+                        }
+                    });
+                }
                 app_hdr_c.set_visible(next && !same_title);
                 time_in_c.set_visible(!next || same_title);
                 if let Some(b) = body_c.as_ref() {
@@ -1247,12 +1300,14 @@ impl NotificationsShadeView {
             outer.add_controller(lclick);
         }
         {
-            let v = Rc::clone(self);
-            let s = Rc::clone(slot);
+            let v: Weak<Self> = Rc::downgrade(self);
+            let s: Weak<GroupSlot> = Rc::downgrade(slot);
             let name = entry.app_name.clone();
             let rclick = gtk4::GestureClick::builder().button(3).build();
             rclick.connect_released(move |_, _, _, _| {
-                v.animate_dismiss_group(name.clone(), Rc::clone(&s));
+                if let (Some(v), Some(s)) = (v.upgrade(), s.upgrade()) {
+                    v.animate_dismiss_group(name.clone(), s);
+                }
             });
             outer.add_controller(rclick);
         }
@@ -1314,11 +1369,13 @@ impl NotificationsShadeView {
         dismiss_grp.set_size_request(22, 22);
         dismiss_grp.set_cursor_from_name(Some("pointer"));
         {
-            let v = Rc::clone(self);
-            let s = Rc::clone(slot);
+            let v: Weak<Self> = Rc::downgrade(self);
+            let s: Weak<GroupSlot> = Rc::downgrade(slot);
             let name = app_name.clone();
             dismiss_grp.connect_clicked(move |_| {
-                v.animate_dismiss_group(name.clone(), Rc::clone(&s));
+                if let (Some(v), Some(s)) = (v.upgrade(), s.upgrade()) {
+                    v.animate_dismiss_group(name.clone(), s);
+                }
             });
         }
 
@@ -1409,19 +1466,15 @@ impl NotificationsShadeView {
         hdr.append(&right_col);
         slot.body_container.append(&hdr);
 
-        // Expanded hairline-divided child notification list
+        // Lazy expanded hairline-divided child list (empty until actually expanded!)
         let children_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(0)
             .build();
 
-        let mut child_slots = Vec::with_capacity(items.len());
-        for item in items.iter().take(20) {
-            let child_rc = self.build_child_row(slot, item);
-            children_box.append(&child_rc.revealer);
-            child_slots.push(child_rc);
+        if expanded {
+            self.populate_group_children(slot, &children_box);
         }
-        *slot.child_rows.borrow_mut() = child_slots;
 
         let children_rev = gtk4::Revealer::builder()
             .transition_type(gtk4::RevealerTransitionType::SlideDown)
@@ -1431,21 +1484,41 @@ impl NotificationsShadeView {
             .build();
         slot.body_container.append(&children_rev);
 
-        // Shared expand/collapse toggle closure
+        // Shared expand/collapse toggle closure (weak refs — zero cycles!)
         let toggle_expand: Rc<dyn Fn()> = {
-            let v = Rc::clone(self);
-            let s = Rc::clone(slot);
+            let v: Weak<Self> = Rc::downgrade(self);
+            let s: Weak<GroupSlot> = Rc::downgrade(slot);
             let p_rev = previews_rev.clone();
+            let c_box = children_box.clone();
             let c_rev = children_rev.clone();
             let chev_st = Rc::clone(&pill_chev_state);
             let chev_ar = pill_chev_area.clone();
             Rc::new(move || {
+                let (Some(v), Some(s)) = (v.upgrade(), s.upgrade()) else {
+                    return;
+                };
                 let next = !s.expanded.get();
                 s.expanded.set(next);
                 if next {
                     s.card.add_css_class("expanded");
+                    if c_box.first_child().is_none() {
+                        v.populate_group_children(&s, &c_box);
+                    }
                 } else {
                     s.card.remove_css_class("expanded");
+                    let s_w = Rc::downgrade(&s);
+                    let cb = c_box.clone();
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(245), move || {
+                        if let Some(st) = s_w.upgrade()
+                            && !st.expanded.get()
+                        {
+                            while let Some(ch) = cb.first_child() {
+                                cb.remove(&ch);
+                            }
+                            st.child_rows.borrow_mut().clear();
+                            trim_heap();
+                        }
+                    });
                 }
                 p_rev.set_reveal_child(!next);
                 c_rev.set_reveal_child(next);
@@ -1470,15 +1543,31 @@ impl NotificationsShadeView {
             hdr.add_controller(lclick);
         }
         {
-            let v = Rc::clone(self);
-            let s = Rc::clone(slot);
+            let v: Weak<Self> = Rc::downgrade(self);
+            let s: Weak<GroupSlot> = Rc::downgrade(slot);
             let name = app_name;
             let rclick = gtk4::GestureClick::builder().button(3).build();
             rclick.connect_released(move |_, _, _, _| {
-                v.animate_dismiss_group(name.clone(), Rc::clone(&s));
+                if let (Some(v), Some(s)) = (v.upgrade(), s.upgrade()) {
+                    v.animate_dismiss_group(name.clone(), s);
+                }
             });
             hdr.add_controller(rclick);
         }
+    }
+
+    fn populate_group_children(self: &Rc<Self>, slot: &Rc<GroupSlot>, children_box: &gtk4::Box) {
+        while let Some(ch) = children_box.first_child() {
+            children_box.remove(&ch);
+        }
+        let items = slot.items_snapshot.borrow().clone();
+        let mut child_slots = Vec::with_capacity(items.len().min(20));
+        for item in items.iter().take(20) {
+            let child_rc = self.build_child_row(slot, item);
+            children_box.append(&child_rc.revealer);
+            child_slots.push(child_rc);
+        }
+        *slot.child_rows.borrow_mut() = child_slots;
     }
 
     /// Individual hairline-divided child row inside an expanded app group (`ExpandedGroupView.qml`)
@@ -1562,7 +1651,11 @@ impl NotificationsShadeView {
             None
         };
 
-        let (extra_box, extra_est_h) = build_extra_section(entry, &self.handle, &self.rt);
+        // Lazy extra section (BigPicture + Actions only built when row expands!)
+        let extra_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(4)
+            .build();
         let extra_rev = gtk4::Revealer::builder()
             .transition_type(gtk4::RevealerTransitionType::SlideDown)
             .transition_duration(220)
@@ -1608,20 +1701,40 @@ impl NotificationsShadeView {
             revealer,
             expanded: Cell::new(false),
             removing: Cell::new(false),
-            extra_est_h,
+            extra_est_h: Cell::new(0.0),
         });
 
-        // Wire expand toggle
+        // Wire expand toggle (weak refs — zero cycles!)
         {
-            let v = Rc::clone(self);
-            let cs = Rc::clone(&child_slot);
+            let v: Weak<Self> = Rc::downgrade(self);
+            let cs: Weak<ChildRowSlot> = Rc::downgrade(&child_slot);
             let body_c = body_lbl.clone();
+            let extra_box_c = extra_box.clone();
             let extra_c = extra_rev.clone();
             let chev_st = Rc::clone(&chev_state);
             let chev_ar = chev_area.clone();
             exp_btn.connect_clicked(move |_| {
+                let (Some(v), Some(cs)) = (v.upgrade(), cs.upgrade()) else {
+                    return;
+                };
                 let next = !cs.expanded.get();
                 cs.expanded.set(next);
+                if next {
+                    let est = populate_extra_section(&extra_box_c, &cs.entry, &v.handle, &v.rt);
+                    cs.extra_est_h.set(est);
+                } else {
+                    cs.extra_est_h.set(0.0);
+                    let cs_w = Rc::downgrade(&cs);
+                    let eb = extra_box_c.clone();
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(230), move || {
+                        if cs_w.upgrade().is_some_and(|r| !r.expanded.get()) {
+                            while let Some(ch) = eb.first_child() {
+                                eb.remove(&ch);
+                            }
+                            trim_heap();
+                        }
+                    });
+                }
                 if let Some(b) = body_c.as_ref() {
                     b.set_wrap(next);
                     b.set_lines(if next { 12 } else { 1 });
@@ -1637,24 +1750,28 @@ impl NotificationsShadeView {
             });
         }
 
-        // Wire dismiss button & right-click
+        // Wire dismiss button & right-click (weak refs — zero cycles!)
         {
-            let v = Rc::clone(self);
-            let cs = Rc::clone(&child_slot);
-            let g = Rc::clone(group);
+            let v: Weak<Self> = Rc::downgrade(self);
+            let cs: Weak<ChildRowSlot> = Rc::downgrade(&child_slot);
+            let g: Weak<GroupSlot> = Rc::downgrade(group);
             let id = entry.id;
             dismiss_btn.connect_clicked(move |_| {
-                v.animate_dismiss_child(id, Rc::clone(&cs), Rc::clone(&g));
+                if let (Some(v), Some(cs), Some(g)) = (v.upgrade(), cs.upgrade(), g.upgrade()) {
+                    v.animate_dismiss_child(id, cs, g);
+                }
             });
         }
         {
-            let v = Rc::clone(self);
-            let cs = Rc::clone(&child_slot);
-            let g = Rc::clone(group);
+            let v: Weak<Self> = Rc::downgrade(self);
+            let cs: Weak<ChildRowSlot> = Rc::downgrade(&child_slot);
+            let g: Weak<GroupSlot> = Rc::downgrade(group);
             let id = entry.id;
             let rclick = gtk4::GestureClick::builder().button(3).build();
             rclick.connect_released(move |_, _, _, _| {
-                v.animate_dismiss_child(id, Rc::clone(&cs), Rc::clone(&g));
+                if let (Some(v), Some(cs), Some(g)) = (v.upgrade(), cs.upgrade(), g.upgrade()) {
+                    v.animate_dismiss_child(id, cs, g);
+                }
             });
             row.add_controller(rclick);
         }
