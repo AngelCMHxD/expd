@@ -8,7 +8,9 @@ LayerWindow {
     id: dock
 
     property bool bottomOverlayOpen: false
+    property bool suppressHover: false
     signal toggleLauncher()
+    signal requestAppMenu(string appId, bool pinned, var wins, real anchorX)
 
     readonly property string dockMode: (Core.config && Core.config.dockMode) ? Core.config.dockMode : "popup"
     readonly property bool isPopupMode: dockMode === "popup"
@@ -17,7 +19,7 @@ LayerWindow {
 
     property bool hovered: false
     readonly property bool revealed: !isOff
-        && (!isPopupMode || (hovered && !isFullscreen) || bottomOverlayOpen)
+        && (!isPopupMode || (hovered && !isFullscreen && !suppressHover) || bottomOverlayOpen)
         && (!isFullscreen || bottomOverlayOpen)
 
     layerVisible: !isOff
@@ -265,12 +267,11 @@ LayerWindow {
                     Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                     Behavior on radius { NumberAnimation { duration: Motion.fast } }
 
-                    Text {
+                    VectorIcon {
                         anchors.centerIn: parent
-                        text: "󰀻"
+                        name: "apps"
+                        iconSize: 16
                         color: Theme.fgPrimary
-                        font.family: Theme.fontMono
-                        font.pixelSize: 18
                     }
 
                     MouseArea {
@@ -383,7 +384,15 @@ LayerWindow {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: Core.dispatch("dock.activateApp", { appId: pinSlot.appId })
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onClicked: mouse => {
+                                if (mouse.button === Qt.RightButton) {
+                                    const pt = pinSlot.mapToItem(null, pinSlot.width / 2, 0);
+                                    dock.requestAppMenu(pinSlot.appId, true, pinSlot.wins, pt.x);
+                                } else {
+                                    Core.dispatch("dock.activateApp", { appId: pinSlot.appId });
+                                }
+                            }
                         }
                     }
                 }
@@ -490,7 +499,15 @@ LayerWindow {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: Core.dispatch("dock.activateApp", { appId: runSlot.appId })
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onClicked: mouse => {
+                                if (mouse.button === Qt.RightButton) {
+                                    const pt = runSlot.mapToItem(null, runSlot.width / 2, 0);
+                                    dock.requestAppMenu(runSlot.appId, false, runSlot.wins, pt.x);
+                                } else {
+                                    Core.dispatch("dock.activateApp", { appId: runSlot.appId });
+                                }
+                            }
                         }
                     }
                 }

@@ -1,0 +1,803 @@
+import QtQuick
+import "../theme"
+
+// Shared rounded-stroke + soft-inner-fill vector icon set ported from expressive-shell's
+// normalized [-8, +8] 16x16 design grid.
+Canvas {
+    id: iconCanvas
+
+    property string name: ""
+    property real iconSize: 16
+    property color color: Theme.fgSurface
+    property color accentColor: Theme.primary
+    property color errorColor: Theme.error
+
+    // Stateful icon properties
+    property bool stateEnabled: true
+    property bool stateConnected: false
+    property int stateStrength: 100
+    property bool statePowered: true
+    property real stateConnT: stateConnected ? 1.0 : 0.0
+    property real stateVolume: 0.5
+    property bool stateMuted: false
+    property bool stateDnd: false
+    property bool stateUnread: false
+    property bool stateDark: true
+    property string stateMode: "balanced"
+
+    width: iconSize
+    height: iconSize
+    antialiasing: true
+
+    onNameChanged: requestPaint()
+    onIconSizeChanged: requestPaint()
+    onColorChanged: requestPaint()
+    onAccentColorChanged: requestPaint()
+    onErrorColorChanged: requestPaint()
+    onStateEnabledChanged: requestPaint()
+    onStateConnectedChanged: requestPaint()
+    onStateStrengthChanged: requestPaint()
+    onStatePoweredChanged: requestPaint()
+    onStateConnTChanged: requestPaint()
+    onStateVolumeChanged: requestPaint()
+    onStateMutedChanged: requestPaint()
+    onStateDndChanged: requestPaint()
+    onStateUnreadChanged: requestPaint()
+    onStateDarkChanged: requestPaint()
+    onStateModeChanged: requestPaint()
+    onWidthChanged: requestPaint()
+    onHeightChanged: requestPaint()
+    Component.onCompleted: requestPaint()
+
+    function rgba(c, a) {
+        return Qt.rgba(c.r, c.g, c.b, a);
+    }
+
+    function mixColor(a, b, t) {
+        const k = Math.max(0, Math.min(1, t));
+        return Qt.rgba(
+            a.r + (b.r - a.r) * k,
+            a.g + (b.g - a.g) * k,
+            a.b + (b.b - a.b) * k,
+            1.0
+        );
+    }
+
+    function roundedRect(ctx, x, y, w, h, r) {
+        const rad = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + rad, y);
+        ctx.lineTo(x + w - rad, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+        ctx.lineTo(x + w, y + h - rad);
+        ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+        ctx.lineTo(x + rad, y + h);
+        ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+        ctx.lineTo(x, y + rad);
+        ctx.quadraticCurveTo(x, y, x + rad, y);
+        ctx.closePath();
+    }
+
+    function drawWifi(ctx, fg, enabled, connected, strength) {
+        const dotY = 4.35;
+        const startAng = -Math.PI * 0.745;
+        const endAng = -Math.PI * 0.255;
+
+        function paintArcs(aMul) {
+            ctx.lineCap = "round";
+            ctx.lineWidth = 1.48;
+            const level = (!enabled || !connected) ? 0
+                : (strength >= 70 ? 3 : (strength >= 35 ? 2 : 1));
+            const radii = [3.75, 6.55, 9.35];
+            for (let i = 0; i < radii.length; i++) {
+                const lit = enabled && connected && level >= (i + 1);
+                ctx.strokeStyle = rgba(fg, (lit ? 0.92 : 0.28) * aMul);
+                ctx.beginPath();
+                ctx.arc(0, dotY, radii[i], startAng, endAng);
+                ctx.stroke();
+            }
+            ctx.fillStyle = rgba(fg, (enabled && connected ? 0.96 : 0.34) * aMul);
+            ctx.beginPath();
+            ctx.arc(0, dotY, 1.25, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        if (enabled) {
+            paintArcs(1.0);
+        } else {
+            paintArcs(0.92);
+            ctx.save();
+            ctx.globalCompositeOperation = "destination-out";
+            ctx.lineCap = "round";
+            ctx.lineWidth = 3.0;
+            ctx.strokeStyle = "rgba(0,0,0,1)";
+            ctx.beginPath();
+            ctx.moveTo(-5.4, -4.7);
+            ctx.lineTo(5.4, 4.9);
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.strokeStyle = rgba(fg, 0.88);
+            ctx.lineCap = "round";
+            ctx.lineWidth = 1.42;
+            ctx.beginPath();
+            ctx.moveTo(-5.4, -4.7);
+            ctx.lineTo(5.4, 4.9);
+            ctx.stroke();
+        }
+    }
+
+    function drawEthernet(ctx, fg, accent) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.3;
+        ctx.strokeStyle = rgba(fg, 0.86);
+        ctx.beginPath();
+        ctx.moveTo(0, -1.5); ctx.lineTo(0, 0.6);
+        ctx.moveTo(-3.6, 0.6); ctx.lineTo(3.6, 0.6);
+        ctx.moveTo(-3.6, 0.6); ctx.lineTo(-3.6, 2.1);
+        ctx.moveTo(3.6, 0.6); ctx.lineTo(3.6, 2.1);
+        ctx.stroke();
+
+        const boxes = [
+            [-2.4, -5.3, 4.8, 3.7],
+            [-5.7, 2.0, 4.2, 3.4],
+            [1.5, 2.0, 4.2, 3.4]
+        ];
+        for (let i = 0; i < boxes.length; i++) {
+            const b = boxes[i];
+            ctx.fillStyle = rgba(accent, 0.42);
+            roundedRect(ctx, b[0] + 0.5, b[1] + 0.5, b[2] - 1.0, b[3] - 1.0, 0.9);
+            ctx.fill();
+            ctx.strokeStyle = rgba(fg, 0.90);
+            roundedRect(ctx, b[0], b[1], b[2], b[3], 1.2);
+            ctx.stroke();
+        }
+    }
+
+    function drawBluetooth(ctx, fg, accent, powered, connT) {
+        const topY = -5.1;
+        const botY = 5.1;
+        const lobeX = 3.5;
+        const lobeY = 2.45;
+        const tailX = -3.2;
+
+        function paintRune(aMul) {
+            const fillCol = mixColor(fg, accent, connT);
+            ctx.fillStyle = rgba(fillCol, (0.14 + 0.34 * connT) * aMul);
+            ctx.beginPath();
+            ctx.moveTo(0, topY);
+            ctx.lineTo(lobeX, -lobeY);
+            ctx.lineTo(0, 0);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(lobeX, lobeY);
+            ctx.lineTo(0, botY);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.strokeStyle = rgba(fg, 0.90 * aMul);
+            ctx.lineWidth = 1.38;
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.beginPath();
+            ctx.moveTo(tailX, -lobeY);
+            ctx.lineTo(lobeX, lobeY);
+            ctx.lineTo(0, botY);
+            ctx.lineTo(0, topY);
+            ctx.lineTo(lobeX, -lobeY);
+            ctx.lineTo(tailX, lobeY);
+            ctx.stroke();
+
+            if (powered && connT > 0.02) {
+                const dotR = 1.1 * connT;
+                ctx.fillStyle = rgba(accent, 0.94 * connT * aMul);
+                ctx.beginPath();
+                ctx.arc(-5.3, 0, dotR, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(5.6, 0, dotR, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        if (powered) {
+            paintRune(1.0);
+        } else {
+            paintRune(0.55);
+            ctx.save();
+            ctx.globalCompositeOperation = "destination-out";
+            ctx.lineCap = "round";
+            ctx.lineWidth = 2.9;
+            ctx.strokeStyle = "rgba(0,0,0,1)";
+            ctx.beginPath();
+            ctx.moveTo(-4.8, -4.7);
+            ctx.lineTo(4.8, 4.7);
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.strokeStyle = rgba(fg, 0.88);
+            ctx.lineCap = "round";
+            ctx.lineWidth = 1.38;
+            ctx.beginPath();
+            ctx.moveTo(-4.8, -4.7);
+            ctx.lineTo(4.8, 4.7);
+            ctx.stroke();
+        }
+    }
+
+    function drawVolume(ctx, fg, err, vol, muted) {
+        const x0 = -7.0;
+        const isMuted = muted || vol <= 0.005;
+        const bodyCol = isMuted ? err : fg;
+
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.35;
+
+        function traceSpeaker() {
+            ctx.beginPath();
+            ctx.moveTo(x0 + 1.1, -2.1);
+            ctx.lineTo(x0 + 3.4, -2.1);
+            ctx.lineTo(x0 + 6.7, -4.75);
+            ctx.lineTo(x0 + 6.7, 4.75);
+            ctx.lineTo(x0 + 3.4, 2.1);
+            ctx.lineTo(x0 + 1.1, 2.1);
+            ctx.closePath();
+        }
+
+        traceSpeaker();
+        ctx.fillStyle = rgba(bodyCol, 0.24);
+        ctx.fill();
+
+        traceSpeaker();
+        ctx.strokeStyle = rgba(bodyCol, 0.92);
+        ctx.stroke();
+
+        if (isMuted) {
+            ctx.strokeStyle = rgba(err, 0.94);
+            ctx.lineWidth = 1.42;
+            ctx.beginPath();
+            ctx.moveTo(x0 + 9.4, -2.1); ctx.lineTo(x0 + 13.2, 2.1);
+            ctx.moveTo(x0 + 13.2, -2.1); ctx.lineTo(x0 + 9.4, 2.1);
+            ctx.stroke();
+        } else {
+            const ox = x0 + 7.2;
+            ctx.lineWidth = 1.42;
+            ctx.strokeStyle = rgba(fg, vol > 0.005 ? 0.92 : 0.25);
+            ctx.beginPath();
+            ctx.arc(ox, 0, 2.85, -0.72, 0.72);
+            ctx.stroke();
+
+            ctx.strokeStyle = rgba(fg, vol >= 0.45 ? 0.92 : 0.25);
+            ctx.beginPath();
+            ctx.arc(ox, 0, 5.45, -0.78, 0.78);
+            ctx.stroke();
+        }
+    }
+
+    function drawMic(ctx, fg, muted) {
+        function paintMic(aMul) {
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.lineWidth = 1.32;
+            ctx.fillStyle = rgba(fg, 0.24 * aMul);
+            roundedRect(ctx, -1.9, -5.2, 3.8, 6.1, 1.9);
+            ctx.fill();
+            ctx.strokeStyle = rgba(fg, 0.92 * aMul);
+            roundedRect(ctx, -1.9, -5.2, 3.8, 6.1, 1.9);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.arc(0, -1.0, 3.7, 0, Math.PI);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(0, 2.7); ctx.lineTo(0, 4.9);
+            ctx.moveTo(-2.1, 4.9); ctx.lineTo(2.1, 4.9);
+            ctx.stroke();
+        }
+
+        if (!muted) {
+            paintMic(1.0);
+        } else {
+            paintMic(0.72);
+            ctx.save();
+            ctx.globalCompositeOperation = "destination-out";
+            ctx.lineCap = "round";
+            ctx.lineWidth = 2.8;
+            ctx.strokeStyle = "rgba(0,0,0,1)";
+            ctx.beginPath();
+            ctx.moveTo(-4.6, -4.5);
+            ctx.lineTo(4.6, 4.5);
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.strokeStyle = rgba(fg, 0.95);
+            ctx.lineCap = "round";
+            ctx.lineWidth = 1.38;
+            ctx.beginPath();
+            ctx.moveTo(-4.6, -4.5);
+            ctx.lineTo(4.6, 4.5);
+            ctx.stroke();
+        }
+    }
+
+    function drawBell(ctx, fg, accent, dnd, unread) {
+        const bellAlpha = dnd ? 0.56 : 0.92;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+
+        function traceBell() {
+            ctx.beginPath();
+            ctx.arc(0, -1.35, 3.65, Math.PI, 0);
+            ctx.bezierCurveTo(3.65, 1.0, 4.35, 2.05, 5.15, 2.95);
+            ctx.lineTo(-5.15, 2.95);
+            ctx.bezierCurveTo(-4.35, 2.05, -3.65, 1.0, -3.65, -1.35);
+            ctx.closePath();
+        }
+
+        traceBell();
+        ctx.fillStyle = rgba(fg, dnd ? 0.14 : 0.24);
+        ctx.fill();
+
+        traceBell();
+        ctx.strokeStyle = rgba(fg, bellAlpha);
+        ctx.lineWidth = 1.32;
+        ctx.stroke();
+
+        ctx.fillStyle = rgba(fg, bellAlpha);
+        ctx.beginPath();
+        ctx.arc(0, -5.35, 0.85, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.lineWidth = 1.32;
+        ctx.beginPath();
+        ctx.arc(0, 3.35, 1.45, 0.15, Math.PI - 0.15);
+        ctx.stroke();
+
+        if (dnd) {
+            ctx.save();
+            ctx.globalCompositeOperation = "destination-out";
+            ctx.lineWidth = 2.8;
+            ctx.strokeStyle = "rgba(0,0,0,1)";
+            ctx.beginPath();
+            ctx.moveTo(-5.2, -4.9);
+            ctx.lineTo(5.2, 4.9);
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.strokeStyle = rgba(fg, 0.90);
+            ctx.lineWidth = 1.38;
+            ctx.beginPath();
+            ctx.moveTo(-5.2, -4.9);
+            ctx.lineTo(5.2, 4.9);
+            ctx.stroke();
+        } else if (unread) {
+            const dx = 4.3;
+            const dy = -4.3;
+            ctx.save();
+            ctx.globalCompositeOperation = "destination-out";
+            ctx.fillStyle = "rgba(0,0,0,1)";
+            ctx.beginPath();
+            ctx.arc(dx, dy, 3.1, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+
+            ctx.fillStyle = rgba(accent, 0.98);
+            ctx.beginPath();
+            ctx.arc(dx, dy, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+
+    function drawBrightness(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineWidth = 1.35;
+        ctx.fillStyle = rgba(fg, 0.24);
+        ctx.beginPath();
+        ctx.arc(0, 0, 2.85, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = rgba(fg, 0.92);
+        ctx.beginPath();
+        ctx.arc(0, 0, 2.85, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+            const ang = i * (Math.PI / 4.0);
+            const c = Math.cos(ang), s = Math.sin(ang);
+            ctx.moveTo(c * 4.75, s * 4.75);
+            ctx.lineTo(c * 5.75, s * 5.75);
+        }
+        ctx.stroke();
+    }
+
+    function drawMoon(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.35;
+
+        const c1x = -0.25, c1y = 0.25, r1 = 5.15;
+        const c2x = 2.25, c2y = -1.50, r2 = 4.65;
+        const dx = c2x - c1x, dy = c2y - c1y;
+        const d = Math.hypot(dx, dy);
+        const phi = Math.atan2(dy, dx);
+        const a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+        const h = Math.sqrt(Math.max(0.0, r1 * r1 - a * a));
+        const alpha1 = Math.atan2(h, a);
+
+        const theta1 = phi + alpha1;
+        const theta2 = phi - alpha1;
+        const h1x = c1x + r1 * Math.cos(theta1), h1y = c1y + r1 * Math.sin(theta1);
+        const h2x = c1x + r1 * Math.cos(theta2), h2y = c1y + r1 * Math.sin(theta2);
+        const psi1 = Math.atan2(h1y - c2y, h1x - c2x);
+        const psi2 = Math.atan2(h2y - c2y, h2x - c2x);
+
+        function traceMoon() {
+            ctx.beginPath();
+            ctx.arc(c1x, c1y, r1, theta1, theta2 + Math.PI * 2, false);
+            ctx.arc(c2x, c2y, r2, psi2, psi1, true);
+            ctx.closePath();
+        }
+
+        traceMoon();
+        ctx.fillStyle = rgba(fg, 0.24);
+        ctx.fill();
+
+        traceMoon();
+        ctx.strokeStyle = rgba(fg, 0.92);
+        ctx.stroke();
+
+        // 4-point sparkle in upper-right hollow
+        const sx = 2.75, sy = -2.35, outer = 1.55, inner = 0.42;
+        ctx.fillStyle = rgba(fg, 0.90);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - outer);
+        ctx.lineTo(sx + inner, sy - inner);
+        ctx.lineTo(sx + outer, sy);
+        ctx.lineTo(sx + inner, sy + inner);
+        ctx.lineTo(sx, sy + outer);
+        ctx.lineTo(sx - inner, sy + inner);
+        ctx.lineTo(sx - outer, sy);
+        ctx.lineTo(sx - inner, sy - inner);
+        ctx.closePath();
+        ctx.fill();
+    }
+
+    function drawPowerProfile(ctx, fg, mode) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.35;
+
+        if (mode === "performance") {
+            function traceBolt() {
+                ctx.beginPath();
+                ctx.moveTo(1.2, -5.5);
+                ctx.lineTo(-4.0, 0.8);
+                ctx.lineTo(-0.2, 0.8);
+                ctx.lineTo(-1.2, 5.5);
+                ctx.lineTo(4.0, -0.8);
+                ctx.lineTo(0.2, -0.8);
+                ctx.closePath();
+            }
+            traceBolt();
+            ctx.fillStyle = rgba(fg, 0.26);
+            ctx.fill();
+            traceBolt();
+            ctx.strokeStyle = rgba(fg, 0.92);
+            ctx.stroke();
+        } else if (mode === "power-saver") {
+            function traceLeaf() {
+                ctx.beginPath();
+                ctx.moveTo(-4.2, 4.4);
+                ctx.bezierCurveTo(-5.2, -1.5, -1.0, -5.2, 4.8, -4.8);
+                ctx.bezierCurveTo(5.0, 1.0, 1.2, 5.0, -4.2, 4.4);
+                ctx.closePath();
+            }
+            traceLeaf();
+            ctx.fillStyle = rgba(fg, 0.24);
+            ctx.fill();
+            traceLeaf();
+            ctx.strokeStyle = rgba(fg, 0.92);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(-4.6, 4.8);
+            ctx.lineTo(1.6, -1.4);
+            ctx.stroke();
+        } else {
+            ctx.strokeStyle = rgba(fg, 0.90);
+            ctx.beginPath();
+            ctx.arc(0, 1.6, 5.2, Math.PI * 0.88, Math.PI * 2.12);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(0, 1.6);
+            ctx.lineTo(2.3, -2.0);
+            ctx.stroke();
+
+            ctx.fillStyle = rgba(fg, 0.90);
+            ctx.beginPath();
+            ctx.arc(0, 1.6, 1.15, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+
+    function drawVisualizer(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineWidth = 1.75;
+        ctx.strokeStyle = rgba(fg, 0.92);
+        const bars = [[-4.2, 2.2], [-1.4, 5.0], [1.4, 3.6], [4.2, 2.8]];
+        ctx.beginPath();
+        for (let i = 0; i < bars.length; i++) {
+            ctx.moveTo(bars[i][0], -bars[i][1]);
+            ctx.lineTo(bars[i][0], bars[i][1]);
+        }
+        ctx.stroke();
+    }
+
+    function drawSettings(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.35;
+
+        ctx.fillStyle = rgba(fg, 0.22);
+        ctx.beginPath();
+        ctx.arc(0, 0, 4.1, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = rgba(fg, 0.92);
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.9, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(0, 0, 1.6, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+            const ang = i * (Math.PI / 3.0);
+            const c = Math.cos(ang), s = Math.sin(ang);
+            ctx.moveTo(c * 4.3, s * 4.3);
+            ctx.lineTo(c * 5.5, s * 5.5);
+        }
+        ctx.stroke();
+    }
+
+    function drawWallpaper(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.32;
+
+        ctx.fillStyle = rgba(fg, 0.16);
+        roundedRect(ctx, -5.5, -4.7, 11.0, 9.4, 2.2);
+        ctx.fill();
+
+        ctx.strokeStyle = rgba(fg, 0.90);
+        roundedRect(ctx, -5.5, -4.7, 11.0, 9.4, 2.2);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(-4.3, 3.4);
+        ctx.lineTo(-1.4, -0.3);
+        ctx.lineTo(1.0, 2.2);
+        ctx.lineTo(2.8, 0.6);
+        ctx.lineTo(4.6, 3.4);
+        ctx.stroke();
+
+        ctx.fillStyle = rgba(fg, 0.90);
+        ctx.beginPath();
+        ctx.arc(2.5, -2.0, 0.95, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    function drawCustomize(ctx, fg) {
+        ctx.lineWidth = 1.28;
+        const rects = [
+            [-5.2, -5.0, 4.3, 5.2, 1.3],
+            [0.9, -5.0, 4.3, 3.4, 1.3],
+            [-5.2, 1.6, 4.3, 3.4, 1.3],
+            [0.9, -0.2, 4.3, 5.2, 1.3]
+        ];
+        for (let i = 0; i < rects.length; i++) {
+            const r = rects[i];
+            ctx.fillStyle = rgba(fg, 0.22);
+            roundedRect(ctx, r[0], r[1], r[2], r[3], r[4]);
+            ctx.fill();
+            ctx.strokeStyle = rgba(fg, 0.90);
+            roundedRect(ctx, r[0], r[1], r[2], r[3], r[4]);
+            ctx.stroke();
+        }
+    }
+
+    function drawSysmon(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineWidth = 1.28;
+        ctx.fillStyle = rgba(fg, 0.22);
+        roundedRect(ctx, -3.5, -3.5, 7.0, 7.0, 1.6);
+        ctx.fill();
+        ctx.strokeStyle = rgba(fg, 0.90);
+        roundedRect(ctx, -3.5, -3.5, 7.0, 7.0, 1.6);
+        ctx.stroke();
+
+        ctx.fillStyle = rgba(fg, 0.90);
+        roundedRect(ctx, -1.3, -1.3, 2.6, 2.6, 0.6);
+        ctx.fill();
+
+        const offsets = [-1.5, 1.5];
+        ctx.beginPath();
+        for (let i = 0; i < offsets.length; i++) {
+            const o = offsets[i];
+            ctx.moveTo(o, -5.4); ctx.lineTo(o, -3.9);
+            ctx.moveTo(o, 3.9); ctx.lineTo(o, 5.4);
+            ctx.moveTo(-5.4, o); ctx.lineTo(-3.9, o);
+            ctx.moveTo(3.9, o); ctx.lineTo(5.4, o);
+        }
+        ctx.stroke();
+    }
+
+    function drawLock(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.32;
+
+        ctx.strokeStyle = rgba(fg, 0.90);
+        ctx.beginPath();
+        ctx.arc(0, -2.5, 2.6, Math.PI, 0);
+        ctx.moveTo(-2.6, -2.5); ctx.lineTo(-2.6, -0.7);
+        ctx.moveTo(2.6, -2.5); ctx.lineTo(2.6, -0.7);
+        ctx.stroke();
+
+        ctx.fillStyle = rgba(fg, 0.24);
+        roundedRect(ctx, -4.3, -0.7, 8.6, 6.1, 2.0);
+        ctx.fill();
+        ctx.strokeStyle = rgba(fg, 0.92);
+        roundedRect(ctx, -4.3, -0.7, 8.6, 6.1, 2.0);
+        ctx.stroke();
+
+        ctx.fillStyle = rgba(fg, 0.92);
+        ctx.beginPath();
+        ctx.arc(0, 2.3, 0.95, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    function drawPower(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineWidth = 1.42;
+        ctx.strokeStyle = rgba(fg, 0.92);
+        ctx.beginPath();
+        ctx.arc(0, 0.5, 4.7, -Math.PI * 0.26, Math.PI * 1.26);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, -5.3);
+        ctx.lineTo(0, -0.4);
+        ctx.stroke();
+    }
+
+    function drawArrowLeft(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = rgba(fg, 0.92);
+        ctx.beginPath();
+        ctx.moveTo(4.6, 0); ctx.lineTo(-4.4, 0);
+        ctx.moveTo(-0.6, -3.9); ctx.lineTo(-4.5, 0); ctx.lineTo(-0.6, 3.9);
+        ctx.stroke();
+    }
+
+    function drawRefresh(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.42;
+        ctx.strokeStyle = rgba(fg, 0.92);
+        const r = 4.6;
+        const endAng = -Math.PI * 0.22;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, Math.PI * 0.22, endAng + Math.PI * 2);
+        ctx.stroke();
+        const tx = r * Math.cos(endAng), ty = r * Math.sin(endAng);
+        ctx.beginPath();
+        ctx.moveTo(tx + 0.1, ty - 2.6);
+        ctx.lineTo(tx, ty);
+        ctx.lineTo(tx - 2.6, ty + 0.1);
+        ctx.stroke();
+    }
+
+    function drawChevronRight(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.55;
+        ctx.strokeStyle = rgba(fg, 0.85);
+        ctx.beginPath();
+        ctx.moveTo(-2.0, -4.0); ctx.lineTo(2.2, 0); ctx.lineTo(-2.0, 4.0);
+        ctx.stroke();
+    }
+
+    function drawChevronDown(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.55;
+        ctx.strokeStyle = rgba(fg, 0.85);
+        ctx.beginPath();
+        ctx.moveTo(-3.6, -1.6); ctx.lineTo(0, 2.2); ctx.lineTo(3.6, -1.6);
+        ctx.stroke();
+    }
+
+    function drawClose(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineWidth = 1.55;
+        ctx.strokeStyle = rgba(fg, 0.90);
+        ctx.beginPath();
+        ctx.moveTo(-3.6, -3.6); ctx.lineTo(3.6, 3.6);
+        ctx.moveTo(3.6, -3.6); ctx.lineTo(-3.6, 3.6);
+        ctx.stroke();
+    }
+
+    function drawCheck(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.7;
+        ctx.strokeStyle = rgba(fg, 0.95);
+        ctx.beginPath();
+        ctx.moveTo(-3.8, 0.3); ctx.lineTo(-1.1, 3.1); ctx.lineTo(4.1, -2.9);
+        ctx.stroke();
+    }
+
+    function drawApps(ctx, fg) {
+        ctx.fillStyle = rgba(fg, 0.95);
+        const pts = [-3.8, 0.0, 3.8];
+        for (let i = 0; i < pts.length; i++) {
+            for (let j = 0; j < pts.length; j++) {
+                ctx.beginPath();
+                ctx.arc(pts[j], pts[i], 1.15, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+    }
+
+    onPaint: {
+        const ctx = getContext("2d");
+        ctx.clearRect(0, 0, width, height);
+        if (!name || width <= 0 || height <= 0) return;
+
+        ctx.save();
+        ctx.translate(width / 2, height / 2);
+        const sc = Math.min(width, height) / 16.0;
+        ctx.scale(sc, sc);
+
+        if (name === "wifi") drawWifi(ctx, color, stateEnabled, stateConnected, stateStrength);
+        else if (name === "ethernet") drawEthernet(ctx, color, accentColor);
+        else if (name === "bluetooth") drawBluetooth(ctx, color, accentColor, statePowered, stateConnT);
+        else if (name === "volume") drawVolume(ctx, color, errorColor, stateVolume, stateMuted);
+        else if (name === "mic") drawMic(ctx, color, stateMuted);
+        else if (name === "bell") drawBell(ctx, color, accentColor, stateDnd, stateUnread);
+        else if (name === "brightness") drawBrightness(ctx, color);
+        else if (name === "moon") drawMoon(ctx, color);
+        else if (name === "themeSwitch") {
+            if (stateDark) drawMoon(ctx, color);
+            else drawBrightness(ctx, color);
+        }
+        else if (name === "powerProfile") drawPowerProfile(ctx, color, stateMode);
+        else if (name === "visualizer") drawVisualizer(ctx, color);
+        else if (name === "settings") drawSettings(ctx, color);
+        else if (name === "wallpaper") drawWallpaper(ctx, color);
+        else if (name === "customize") drawCustomize(ctx, color);
+        else if (name === "sysmon") drawSysmon(ctx, color);
+        else if (name === "lock") drawLock(ctx, color);
+        else if (name === "power") drawPower(ctx, color);
+        else if (name === "arrowLeft") drawArrowLeft(ctx, color);
+        else if (name === "refresh") drawRefresh(ctx, color);
+        else if (name === "chevronRight") drawChevronRight(ctx, color);
+        else if (name === "chevronDown") drawChevronDown(ctx, color);
+        else if (name === "close") drawClose(ctx, color);
+        else if (name === "check") drawCheck(ctx, color);
+        else if (name === "apps") drawApps(ctx, color);
+
+        ctx.restore();
+    }
+}

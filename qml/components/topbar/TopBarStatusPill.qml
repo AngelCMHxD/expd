@@ -1,7 +1,10 @@
 import QtQuick
 import QtQuick.Layouts
+import ".."
 import "../../theme"
 
+// TopBar status cluster using the GTK4 rounded-stroke + soft-inner-fill vector icon set
+// and rounded-shell proportional inner-fill Battery capsule, with smooth spring slots.
 Rectangle {
     id: statusPill
     required property var barWin
@@ -12,7 +15,13 @@ Rectangle {
     readonly property var bat: Core.battery || ({})
 
     readonly property bool qsOpen: barWin.activeOverlay === "qs"
-    readonly property color iconFg: qsOpen ? Theme.fgPrimary : Theme.fgSurface
+    property color iconFg: qsOpen ? Theme.fgPrimary : Theme.fgSurface
+    property color iconAccent: qsOpen ? Theme.fgPrimary : Theme.primary
+    property color iconErr: qsOpen ? Theme.fgPrimary : Theme.error
+
+    Behavior on iconFg { ColorAnimation { duration: Motion.fast } }
+    Behavior on iconAccent { ColorAnimation { duration: Motion.fast } }
+    Behavior on iconErr { ColorAnimation { duration: Motion.fast } }
 
     Layout.preferredHeight: 24
     Layout.preferredWidth: statusRow.implicitWidth + 14
@@ -24,17 +33,6 @@ Rectangle {
     Behavior on Layout.preferredWidth { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.5 } }
     Behavior on color { ColorAnimation { duration: Motion.fast } }
 
-    function wifiIconFor(netObj) {
-        if (netObj.ethernetConnected) return "󰈀";
-        if (!netObj.wifiEnabled) return "󰤭";
-        if (!netObj.wifiConnected) return "󰤯";
-        const s = Number(netObj.wifiStrength || 0);
-        if (s >= 75) return "󰤨";
-        if (s >= 50) return "󰤥";
-        if (s >= 25) return "󰤢";
-        return "󰤟";
-    }
-
     Row {
         id: statusRow
         anchors.centerIn: parent
@@ -43,7 +41,7 @@ Rectangle {
         component StatusIconSlot: Item {
             id: slot
             property bool shown: true
-            property real contentW: 14
+            property real contentW: 16
             property real gapAfter: 7
             property real gapBefore: 0
             default property alias content: inner.data
@@ -67,214 +65,198 @@ Rectangle {
             }
         }
 
-        // Speaker muted indicator
-        StatusIconSlot {
-            shown: Boolean(statusPill.aud.muted)
-            contentW: mutedTxt.implicitWidth
-            Text {
-                id: mutedTxt
-                anchors.centerIn: parent
-                text: "󰖁"
-                color: statusPill.qsOpen ? Theme.fgPrimary : Theme.error
-                font.family: Theme.fontMono
-                font.pixelSize: 13
-                Behavior on color { ColorAnimation { duration: Motion.fast } }
-            }
-        }
-
-        // Mic muted indicator
+        // 1. Optional Mic Muted icon
         StatusIconSlot {
             shown: Boolean(statusPill.aud.micMuted)
-            contentW: micMutedTxt.implicitWidth
-            Text {
-                id: micMutedTxt
+            contentW: 14
+            gapAfter: 7
+            VectorIcon {
                 anchors.centerIn: parent
-                text: "󰍭"
-                color: statusPill.qsOpen ? Theme.fgPrimary : Theme.error
-                font.family: Theme.fontMono
-                font.pixelSize: 13
-                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                name: "mic"
+                iconSize: 15
+                color: statusPill.iconErr
+                stateMuted: true
             }
         }
 
-        // Bluetooth vector icon
+        // 2. Network icon (Wi-Fi or Ethernet)
         StatusIconSlot {
-            shown: Boolean(statusPill.bt.powered)
-            contentW: 13
-            Canvas {
+            shown: true
+            contentW: 16
+            gapAfter: 0
+            VectorIcon {
                 anchors.centerIn: parent
-                width: 13
-                height: 14
-                property color col: statusPill.iconFg
-                Behavior on col { ColorAnimation { duration: Motion.fast } }
-                onColChanged: requestPaint()
-                Component.onCompleted: requestPaint()
-                onPaint: {
-                    const ctx = getContext("2d");
-                    ctx.clearRect(0, 0, width, height);
-                    ctx.strokeStyle = col;
-                    ctx.lineWidth = 1.45;
-                    ctx.lineCap = "round";
-                    ctx.lineJoin = "round";
-                    ctx.beginPath();
-                    ctx.moveTo(3.2, 4.2);
-                    ctx.lineTo(9.8, 9.8);
-                    ctx.lineTo(6.5, 12.6);
-                    ctx.lineTo(6.5, 1.4);
-                    ctx.lineTo(9.8, 4.2);
-                    ctx.lineTo(3.2, 9.8);
-                    ctx.stroke();
-                }
+                name: Boolean(statusPill.net.ethernetConnected) ? "ethernet" : "wifi"
+                iconSize: 16
+                color: statusPill.iconFg
+                accentColor: statusPill.iconAccent
+                stateEnabled: Boolean(statusPill.net.wifiEnabled)
+                stateConnected: Boolean(statusPill.net.wifiConnected)
+                stateStrength: Number(statusPill.net.wifiStrength || 0)
             }
         }
 
-        // Wi-Fi Signal Icon
-        Text {
-            anchors.verticalCenter: parent.verticalCenter
-            text: statusPill.wifiIconFor(statusPill.net)
-            color: (statusPill.net.wifiConnected || statusPill.net.ethernetConnected)
-                ? statusPill.iconFg
-                : Theme.alpha(statusPill.iconFg, 0.45)
-            font.family: Theme.fontMono
-            font.pixelSize: 15
-            Behavior on color { ColorAnimation { duration: Motion.fast } }
+        // 3. Optional Bluetooth icon (with animated accent dots when connected)
+        StatusIconSlot {
+            id: btSlot
+            readonly property bool btConn: Boolean(statusPill.bt.connectedName && String(statusPill.bt.connectedName).length > 0)
+            property real connAnim: btConn ? 1.0 : 0.0
+            Behavior on connAnim { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.01 } }
+
+            shown: Boolean(statusPill.bt.available && statusPill.bt.powered)
+            contentW: 10 + 5 * connAnim
+            gapBefore: 7
+            gapAfter: 0
+
+            VectorIcon {
+                anchors.centerIn: parent
+                name: "bluetooth"
+                iconSize: 15
+                color: statusPill.iconFg
+                accentColor: statusPill.iconAccent
+                statePowered: true
+                stateConnT: btSlot.connAnim
+            }
         }
 
-        // Android 17 Proportional-Fill Battery Capsule (`[ 85 ]`)
+        // 4. Speaker / Volume icon
+        StatusIconSlot {
+            shown: true
+            contentW: 15
+            gapBefore: 7
+            gapAfter: 0
+            VectorIcon {
+                anchors.centerIn: parent
+                name: "volume"
+                iconSize: 15
+                color: statusPill.iconFg
+                errorColor: statusPill.iconErr
+                stateVolume: Number(statusPill.aud.volume || 0)
+                stateMuted: Boolean(statusPill.aud.muted)
+            }
+        }
+
+        // 5. Optional Rounded-Shell Proportional Inner-Fill Battery icon (exact GTK4 style)
         StatusIconSlot {
             shown: Boolean(statusPill.bat.hasBattery)
-            contentW: 31
-            gapBefore: 7
+            contentW: 27
+            gapBefore: 8
             gapAfter: 0
 
             Canvas {
                 id: batCanvas
                 anchors.centerIn: parent
-                width: 31
-                height: 15
-                property int pct: Number(statusPill.bat.percent || 0)
+                width: 27
+                height: 16
+                antialiasing: true
+
+                property int pct: Math.max(0, Math.min(100, Number(statusPill.bat.percent || 0)))
+                property real fillFrac: pct / 100.0
                 property bool charging: Boolean(statusPill.bat.charging)
-                property bool qsOpen: statusPill.qsOpen
-                readonly property real fillW: Math.max(0, Math.min(27, 27 * (pct / 100.0)))
-                property color fillCol: qsOpen
-                    ? Theme.fgPrimary
-                    : (charging ? Theme.primary : (pct <= 15 ? Theme.error : Theme.fgSurface))
-                property color emptyCol: Theme.alpha(statusPill.iconFg, 0.28)
-                property color strokeCol: Theme.alpha(statusPill.iconFg, 0.55)
-                Behavior on fillCol { ColorAnimation { duration: Motion.fast } }
-                Behavior on emptyCol { ColorAnimation { duration: Motion.fast } }
-                Behavior on strokeCol { ColorAnimation { duration: Motion.fast } }
+                property real boltT: charging ? 1.0 : 0.0
+                property color fgCol: statusPill.iconFg
+                property color accCol: statusPill.iconAccent
+                property bool activePill: statusPill.qsOpen
 
-                onPctChanged: requestPaint()
+                Behavior on fillFrac { SpringAnimation { spring: Motion.morphSpring; damping: 0.92; epsilon: 0.004 } }
+                Behavior on boltT { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.01 } }
+
+                onFillFracChanged: requestPaint()
                 onChargingChanged: requestPaint()
-                onFillColChanged: requestPaint()
-                onStrokeColChanged: requestPaint()
+                onBoltTChanged: requestPaint()
+                onFgColChanged: requestPaint()
+                onAccColChanged: requestPaint()
+                onActivePillChanged: requestPaint()
                 Component.onCompleted: requestPaint()
 
-                onPaint: {
-                    const ctx = getContext("2d");
-                    ctx.clearRect(0, 0, width, height);
-
-                    const bodyW = 27;
-                    const bodyH = 14;
-                    const y0 = 0.5;
-                    const r = 4.2;
-
-                    ctx.fillStyle = emptyCol;
+                function roundedRect(ctx, x, y, w, h, r) {
+                    const rad = Math.min(r, w / 2, h / 2);
                     ctx.beginPath();
-                    ctx.roundedRect(bodyW + 1.2, (height - 5.5) / 2, 2.2, 5.5, 1.1, 1.1);
-                    ctx.fill();
-
-                    ctx.save();
-                    ctx.beginPath();
-                    ctx.roundedRect(0.5, y0, bodyW, bodyH, r, r);
-                    ctx.clip();
-
-                    ctx.fillStyle = emptyCol;
-                    ctx.fillRect(0.5, y0, bodyW, bodyH);
-
-                    ctx.fillStyle = fillCol;
-                    ctx.fillRect(0.5, y0, fillW, bodyH);
-                    ctx.restore();
-
-                    ctx.strokeStyle = strokeCol;
-                    ctx.lineWidth = 0.9;
-                    ctx.beginPath();
-                    ctx.roundedRect(0.5, y0, bodyW, bodyH, r, r);
-                    ctx.stroke();
-                }
-            }
-
-            // Dual-color clipped percentage inside capsule
-            Item {
-                anchors.top: batCanvas.top
-                anchors.bottom: batCanvas.bottom
-                x: batCanvas.x + 0.5
-                width: batCanvas.fillW
-                clip: true
-
-                Text {
-                    x: 13.5 - width / 2
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: batCanvas.pct
-                    color: statusPill.qsOpen
-                        ? Theme.primary
-                        : (batCanvas.charging ? Theme.fgPrimary : (batCanvas.pct <= 15 ? Theme.fgError : Theme.surface))
-                    font.family: Theme.fontSans
-                    font.pixelSize: 12
-                    font.weight: Font.Bold
-                    Behavior on color { ColorAnimation { duration: Motion.fast } }
-                }
-            }
-
-            Item {
-                anchors.top: batCanvas.top
-                anchors.bottom: batCanvas.bottom
-                x: batCanvas.x + 0.5 + batCanvas.fillW
-                width: Math.max(0, 27 - batCanvas.fillW)
-                clip: true
-
-                Text {
-                    x: 13.5 - batCanvas.fillW - width / 2
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: batCanvas.pct
-                    color: statusPill.iconFg
-                    font.family: Theme.fontSans
-                    font.pixelSize: 12
-                    font.weight: Font.Bold
-                    Behavior on color { ColorAnimation { duration: Motion.fast } }
-                }
-            }
-        }
-
-        // Charging lightning bolt
-        StatusIconSlot {
-            shown: Boolean(statusPill.bat.hasBattery) && Boolean(statusPill.bat.charging)
-            contentW: 9
-            gapBefore: 3
-            gapAfter: 0
-
-            Canvas {
-                anchors.centerIn: parent
-                width: 9
-                height: 14
-                property color col: statusPill.qsOpen ? Theme.fgPrimary : Theme.primary
-                Behavior on col { ColorAnimation { duration: Motion.fast } }
-                onColChanged: requestPaint()
-                Component.onCompleted: requestPaint()
-                onPaint: {
-                    const ctx = getContext("2d");
-                    ctx.clearRect(0, 0, width, height);
-                    ctx.fillStyle = col;
-                    ctx.beginPath();
-                    ctx.moveTo(5.6, 1.0);
-                    ctx.lineTo(1.2, 7.8);
-                    ctx.lineTo(4.4, 7.8);
-                    ctx.lineTo(3.4, 13.0);
-                    ctx.lineTo(7.8, 6.2);
-                    ctx.lineTo(4.6, 6.2);
+                    ctx.moveTo(x + rad, y);
+                    ctx.lineTo(x + w - rad, y);
+                    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+                    ctx.lineTo(x + w, y + h - rad);
+                    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+                    ctx.lineTo(x + rad, y + h);
+                    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+                    ctx.lineTo(x, y + rad);
+                    ctx.quadraticCurveTo(x, y, x + rad, y);
                     ctx.closePath();
+                }
+
+                function boltPath(ctx) {
+                    // Centered around (0, 0), ~7px wide x 10px tall
+                    ctx.beginPath();
+                    ctx.moveTo(0.8, -5.0);
+                    ctx.lineTo(-3.2, 0.5);
+                    ctx.lineTo(-0.3, 0.5);
+                    ctx.lineTo(-1.0, 5.0);
+                    ctx.lineTo(3.2, -0.7);
+                    ctx.lineTo(0.3, -0.7);
+                    ctx.closePath();
+                }
+
+                onPaint: {
+                    const ctx = getContext("2d");
+                    ctx.clearRect(0, 0, width, height);
+
+                    const cy = height * 0.5;
+                    const bodyW = 23.0;
+                    const bodyH = 12.0;
+                    const bx = 0.7;
+                    const by = cy - bodyH * 0.5;
+
+                    // Outer rounded battery shell
+                    ctx.strokeStyle = Qt.rgba(fgCol.r, fgCol.g, fgCol.b, 0.86);
+                    ctx.lineWidth = 1.32;
+                    roundedRect(ctx, bx, by, bodyW, bodyH, 3.5);
+                    ctx.stroke();
+
+                    // Positive terminal nub
+                    ctx.fillStyle = Qt.rgba(fgCol.r, fgCol.g, fgCol.b, 0.86);
+                    roundedRect(ctx, bx + bodyW + 1.2, cy - 2.5, 2.0, 5.0, 1.0);
                     ctx.fill();
+
+                    // Proportional inner fill bar
+                    const fillW = Math.max(1.8, (bodyW - 4.2) * fillFrac);
+                    let fc = accCol;
+                    let fa = 0.92;
+                    if (activePill) {
+                        fc = fgCol;
+                        fa = 0.92;
+                    } else if (charging) {
+                        fc = Qt.rgba(0.30, 0.85, 0.40, 1.0);
+                        fa = 0.95;
+                    } else if (pct <= 20) {
+                        fc = Qt.rgba(1.0, 0.45, 0.42, 1.0);
+                        fa = 0.95;
+                    }
+                    ctx.fillStyle = Qt.rgba(fc.r, fc.g, fc.b, fa);
+                    roundedRect(ctx, bx + 2.1, by + 2.1, fillW, bodyH - 4.2, 2.0);
+                    ctx.fill();
+
+                    // Charging lightning bolt with destination-out cutout halo
+                    if (boltT > 0.02) {
+                        ctx.save();
+                        ctx.translate(bx + bodyW * 0.5, cy);
+                        const sc = 0.4 + 0.6 * boltT;
+                        ctx.scale(sc, sc);
+                        ctx.lineJoin = "round";
+                        ctx.lineCap = "round";
+
+                        ctx.globalCompositeOperation = "destination-out";
+                        ctx.strokeStyle = "rgba(0,0,0,1)";
+                        ctx.lineWidth = 2.6;
+                        boltPath(ctx);
+                        ctx.stroke();
+                        ctx.fill();
+
+                        ctx.globalCompositeOperation = "source-over";
+                        ctx.fillStyle = Qt.rgba(fgCol.r, fgCol.g, fgCol.b, Math.min(1.0, boltT));
+                        boltPath(ctx);
+                        ctx.fill();
+                        ctx.restore();
+                    }
                 }
             }
         }
@@ -285,15 +267,6 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
-        onClicked: mouse => {
-            if (mouse.button === Qt.RightButton) {
-                const cur = (Core.config && Core.config.dockMode) ? Core.config.dockMode : "popup";
-                const next = cur === "popup" ? "always" : (cur === "always" ? "off" : "popup");
-                Core.dispatch("dock.setMode", { mode: next });
-            } else {
-                statusPill.barWin.toggleOverlay("qs");
-            }
-        }
+        onClicked: statusPill.barWin.toggleOverlay("qs")
     }
 }

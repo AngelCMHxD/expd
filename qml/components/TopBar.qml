@@ -207,7 +207,7 @@ LayerWindow {
                 }
             }
 
-            // Notification Bell (exact v1 Canvas bell + unread dot)
+            // Notification Bell (GTK4 rounded-stroke vector bell + cutout unread halo / DND slash)
             Rectangle {
                 id: bellPill
                 readonly property var n: Core.notifications || ({})
@@ -223,45 +223,16 @@ LayerWindow {
                     : (bellMouse.containsMouse ? Theme.alpha(Theme.surfaceContainerHigh, 0.75) : "transparent")
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
 
-                Canvas {
+                VectorIcon {
                     anchors.centerIn: parent
-                    width: 15
-                    height: 15
-                    property color iconColor: bellPill.notifOpen
-                        ? Theme.fgPrimary
-                        : (bellPill.dnd ? Theme.fgSurfaceVariant : Theme.fgSurface)
-                    Behavior on iconColor { ColorAnimation { duration: Motion.fast } }
-                    onIconColorChanged: requestPaint()
-                    Component.onCompleted: requestPaint()
-                    onPaint: {
-                        const ctx = getContext("2d");
-                        ctx.clearRect(0, 0, width, height);
-                        ctx.fillStyle = iconColor;
-                        ctx.beginPath();
-                        ctx.arc(7.5, 6.2, 4.1, Math.PI, 0, false);
-                        ctx.lineTo(12.2, 10.6);
-                        ctx.lineTo(13.2, 11.6);
-                        ctx.lineTo(1.8, 11.6);
-                        ctx.lineTo(2.8, 10.6);
-                        ctx.closePath();
-                        ctx.fill();
-                        ctx.beginPath();
-                        ctx.arc(7.5, 12.6, 1.5, 0, Math.PI * 2);
-                        ctx.fill();
-                    }
-                }
-
-                Rectangle {
-                    visible: bellPill.unreadCount > 0 && !bellPill.dnd
-                    anchors.top: parent.top
-                    anchors.right: parent.right
-                    anchors.topMargin: 3
-                    anchors.rightMargin: 3
-                    width: 5
-                    height: 5
-                    radius: 2.5
-                    color: bellPill.notifOpen ? Theme.fgPrimary : Theme.primary
+                    name: "bell"
+                    iconSize: 15
+                    color: bellPill.notifOpen ? Theme.fgPrimary : Theme.fgSurface
+                    accentColor: bellPill.notifOpen ? Theme.fgPrimary : Theme.primary
+                    stateDnd: bellPill.dnd
+                    stateUnread: bellPill.unreadCount > 0
                     Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    Behavior on accentColor { ColorAnimation { duration: Motion.fast } }
                 }
 
                 MouseArea {

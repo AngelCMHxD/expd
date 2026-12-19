@@ -1,7 +1,9 @@
 import QtQuick
 import QtQuick.Effects
 
-// Drop-in rounded-corner clipping container (replaces Quickshell ClippingRectangle using public Qt6 Effects)
+// Drop-in rounded-corner clipping container using public Qt6 Effects.
+// Keeps `inner` visible: true and uses ShaderEffectSource { hideSource: true }
+// so interactive children (MouseArea, Flickable, TextInput) keep receiving input!
 Item {
     id: root
 
@@ -11,28 +13,27 @@ Item {
     property alias border: borderRect.border
     default property alias contentData: inner.data
 
-    // Background + child content clipped to rounded rect mask
-    Item {
-        id: contentHost
-        anchors.fill: parent
-        visible: !root.useMask
-
-        Rectangle {
-            anchors.fill: parent
-            radius: root.radius
-            color: root.color
-            clip: true
-        }
-    }
-
     readonly property bool useMask: root.radius > 0 && inner.children.length > 0
+
+    Rectangle {
+        anchors.fill: parent
+        radius: root.radius
+        color: root.color
+        clip: !root.useMask
+    }
 
     Item {
         id: inner
         anchors.fill: parent
-        visible: !root.useMask
-        layer.enabled: root.useMask
-        layer.smooth: true
+    }
+
+    ShaderEffectSource {
+        id: innerSrc
+        sourceItem: root.useMask ? inner : null
+        hideSource: root.useMask
+        live: true
+        smooth: true
+        visible: false
     }
 
     Rectangle {
@@ -45,17 +46,10 @@ Item {
         layer.smooth: true
     }
 
-    Rectangle {
-        anchors.fill: parent
-        radius: root.radius
-        color: root.color
-        visible: root.useMask
-    }
-
     MultiEffect {
         anchors.fill: parent
         visible: root.useMask
-        source: inner
+        source: innerSrc
         maskEnabled: true
         maskSource: maskShape
         maskThresholdMin: 0.5
