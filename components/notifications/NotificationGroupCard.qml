@@ -128,11 +128,13 @@ Item {
         SingleNotificationRow {
             id: singleRow
             slot: grpSlot
+            cardHovered: cardHover.containsMouse
         }
 
         CollapsedGroupRow {
             id: collapsedGroupRow
             slot: grpSlot
+            cardHovered: cardHover.containsMouse
         }
 
         ExpandedGroupView {

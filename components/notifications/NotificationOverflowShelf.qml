@@ -1,9 +1,5 @@
 import QtQuick
-import QtQuick.Layouts
-import Quickshell.Widgets
 import "../../theme"
-import "../../services"
-import ".."
 
 Item {
     id: notifShelf
@@ -137,6 +133,14 @@ Item {
                     }
                 }
             }
+        }
+
+        NumberAnimation {
+            id: shelfScrollAnim
+            target: notifShelf.flick
+            property: "contentY"
+            duration: 280
+            easing.type: Easing.OutCubic
         }
 
         MouseArea {

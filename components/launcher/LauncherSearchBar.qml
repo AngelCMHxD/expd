@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import "../../theme"
+import "../../services"
 
 Rectangle {
     id: searchBarRoot

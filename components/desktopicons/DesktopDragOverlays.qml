@@ -6,6 +6,7 @@ Item {
     id: overlaysRoot
     required property var iconsLayer
     required property var win
+    required property Component shadowEffect
     anchors.fill: parent
     z: 40
 
@@ -59,7 +60,7 @@ Item {
                 topPadding: 1
                 bottomPadding: 3
                 layer.enabled: true
-                layer.effect: labelShadowEffect
+                layer.effect: overlaysRoot.shadowEffect
             }
         }
     }
@@ -210,7 +211,7 @@ Item {
             topPadding: 1
             bottomPadding: 3
             layer.enabled: !overlaysRoot.win.landSelectedStyle
-            layer.effect: labelShadowEffect
+            layer.effect: overlaysRoot.shadowEffect
         }
     }
 

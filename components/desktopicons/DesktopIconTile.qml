@@ -8,6 +8,7 @@ Item {
     required property var iconsLayer
     required property var win
     required property var repeater
+    required property Component shadowEffect
     required property string name
     required property string label
     required property string path
@@ -230,7 +231,7 @@ Item {
                 topPadding: 1
                 bottomPadding: 3
                 layer.enabled: !iconBox.isSel
-                layer.effect: labelShadowEffect
+                layer.effect: iconDelegate.shadowEffect
             }
         }
 

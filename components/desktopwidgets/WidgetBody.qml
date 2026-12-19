@@ -448,6 +448,7 @@ ClippingRectangle {
 
     NotificationsFeedWidget {
         visible: card.wType === "notifications"
+        active: card.wType === "notifications"
         editMode: card.editMode
     }
 }

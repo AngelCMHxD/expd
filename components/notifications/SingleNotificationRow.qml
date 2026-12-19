@@ -6,6 +6,7 @@ import "../../theme"
 RowLayout {
     id: singleRow
     required property var slot
+    required property bool cardHovered
     readonly property bool controlsHovered: sDismissM.containsMouse || sExpM.containsMouse
     visible: !singleRow.slot.isGroup && singleRow.slot.firstItem !== null
     anchors.left: parent.left
@@ -145,7 +146,7 @@ RowLayout {
                 Layout.preferredHeight: 24
                 Layout.alignment: Qt.AlignTop
                 radius: 12
-                readonly property bool shown: cardHover.containsMouse || sDismissM.containsMouse || sExpM.containsMouse
+                readonly property bool shown: singleRow.cardHovered || sDismissM.containsMouse || sExpM.containsMouse
                 opacity: shown ? 1.0 : 0.0
                 color: sDismissM.containsMouse
                     ? Theme.primaryContainer

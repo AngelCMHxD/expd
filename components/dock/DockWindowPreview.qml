@@ -56,9 +56,9 @@ PopupWindow {
             onHoveredChanged: {
                 previewPopup.dockWin.previewPopupHovered = hovered;
                 if (hovered) {
-                    previewPopup.dockWin.previewPopup.closeTimer.stop();
+                    previewPopup.closeTimer.stop();
                 } else if (!previewPopup.dockWin.previewIconHovered) {
-                    previewPopup.dockWin.previewPopup.closeTimer.restart();
+                    previewPopup.closeTimer.restart();
                 }
             }
         }

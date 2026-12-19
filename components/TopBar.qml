@@ -3,7 +3,6 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Widgets
-import Quickshell.Services.SystemTray
 import "../theme"
 import "../services"
 import "topbar"
@@ -307,6 +306,7 @@ PanelWindow {
 
             TopBarStatusPill {
                 id: statusPill
+                barWin: bar
             }
         }
     }

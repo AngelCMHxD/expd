@@ -6,6 +6,7 @@ import "../../services"
 Item {
     id: toolbarOverlay
     required property var editor
+    required property var widgetsRepeater
     anchors.fill: parent
     z: 60
 
@@ -198,8 +199,8 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: mouse => {
                         if (mouse.modifiers & Qt.ShiftModifier) {
-                            for (let i = 0; i < editRepeater.count; i++) {
-                                const it = editRepeater.itemAt(i);
+                            for (let i = 0; i < toolbarOverlay.widgetsRepeater.count; i++) {
+                                const it = toolbarOverlay.widgetsRepeater.itemAt(i);
                                 if (it && it.animateOutAndRemove) it.animateOutAndRemove();
                             }
                             toolbarOverlay.editor.selectedUid = "";
@@ -207,7 +208,7 @@ Item {
                         }
                         if (!toolbarOverlay.editor.selectedWidget) return;
                         if (toolbarOverlay.editor.selectedIdx >= 0) {
-                            const it = editRepeater.itemAt(toolbarOverlay.editor.selectedIdx);
+                            const it = toolbarOverlay.widgetsRepeater.itemAt(toolbarOverlay.editor.selectedIdx);
                             if (it && it.animateOutAndRemove) {
                                 it.animateOutAndRemove();
                                 return;

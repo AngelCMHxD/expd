@@ -466,12 +466,14 @@ ColumnLayout {
             spacing: 6
             ToggleRow {
                 Layout.fillWidth: true
+                view: tabBinds.view
                 label: "Repeat"
                 checked: tabBinds.bindEditorOpen && tabBinds.editingRepeat
                 onToggled: v => tabBinds.editingRepeat = v
             }
             ToggleRow {
                 Layout.fillWidth: true
+                view: tabBinds.view
                 label: "On lock"
                 checked: tabBinds.bindEditorOpen && tabBinds.editingLocked
                 onToggled: v => tabBinds.editingLocked = v

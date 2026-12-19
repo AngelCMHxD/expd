@@ -20,7 +20,7 @@ ColumnLayout {
         }
         return parts.join(" ");
     }
-    readonly property bool searchHit: (segRoot.view && segRoot.view.searching) && segRoot.view.matchesSearch(label + " " + keywords + " " + optionsText)
+    readonly property bool searchHit: Boolean(segRoot.view && segRoot.view.searching && segRoot.view.matchesSearch(label + " " + keywords + " " + optionsText))
     readonly property bool cardTitleMatches: parent && parent.parent && parent.parent.isUmbrielCard ? parent.parent.titleMatches : false
     readonly property bool rowShown: !(segRoot.view && segRoot.view.searching) || searchHit || cardTitleMatches
     readonly property real rowFullHeight: (label.length > 0 ? (segLabel.implicitHeight + 5) : 0) + segContainer.implicitHeight

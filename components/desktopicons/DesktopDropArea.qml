@@ -7,6 +7,7 @@ DropArea {
     required property var iconsLayer
     required property var win
     required property var repeater
+    required property var liftHideTimer
     anchors.fill: parent
     z: 35
 
@@ -22,7 +23,7 @@ DropArea {
 
     function handleDesktopItemsMove(drag) {
         if (desktopDropArea.win.liftActive) {
-            liftHideOverlapTimer.stop();
+            desktopDropArea.liftHideTimer.stop();
             desktopDropArea.win.liftActive = false;
             desktopDropArea.win.liftHandedOff = false;
         }
@@ -117,7 +118,7 @@ DropArea {
 
     onExited: {
         if (desktopDropArea.win.liftActive) {
-            liftHideOverlapTimer.stop();
+            desktopDropArea.liftHideTimer.stop();
             desktopDropArea.win.liftActive = false;
             desktopDropArea.win.liftHandedOff = false;
         }

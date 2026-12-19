@@ -5,12 +5,13 @@ import "../../services"
 
 Rectangle {
     id: statusPill
+    required property var barWin
     readonly property bool shown: ShellState.isTopBarItemEnabled("status")
     visible: opacity > 0.01 || Layout.preferredWidth > 1
     opacity: shown ? 1.0 : 0.0
     scale: shown ? 1.0 : 0.75
     clip: true
-    readonly property bool qsOpen: ShellState.activeOverlay === "quicksettings" && Umbriel.isOverlayOutput(modelData)
+    readonly property bool qsOpen: ShellState.activeOverlay === "quicksettings" && Umbriel.isOverlayOutput(statusPill.barWin.modelData)
     readonly property color iconFg: qsOpen ? Theme.fgPrimary : Theme.fgSurface
 
     Layout.preferredHeight: 24
@@ -285,7 +286,7 @@ Rectangle {
             if (mouse.button === Qt.RightButton) {
                 ShellState.cycleDockMode();
             } else {
-                ShellState.toggleOverlay("quicksettings", modelData.name);
+                ShellState.toggleOverlay("quicksettings", statusPill.barWin.outputName);
             }
         }
     }

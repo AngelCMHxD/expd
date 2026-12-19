@@ -31,7 +31,7 @@ ColumnLayout {
         }
 
         Connections {
-            target: root
+            target: tabOutputs.view
             function onCfgDataChanged() { arrangeCard.resetDraft(); }
         }
         Component.onCompleted: resetDraft()
@@ -159,7 +159,7 @@ ColumnLayout {
             }
             Component.onCompleted: refreshBounds()
             Connections {
-                target: root
+                target: tabOutputs.view
                 function onDraggingMonitorChanged() {
                     if (!tabOutputs.view.draggingMonitor) dispCanvas.refreshBounds();
                 }

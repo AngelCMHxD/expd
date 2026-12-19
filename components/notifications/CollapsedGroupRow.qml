@@ -6,6 +6,7 @@ import "../../theme"
 RowLayout {
     id: collapsedGroupRow
     required property var slot
+    required property bool cardHovered
     readonly property bool controlsHovered: gCloseM.containsMouse || gPillM.containsMouse
     opacity: (collapsedGroupRow.slot.isGroup && !collapsedGroupRow.slot.expanded) ? 1.0 : 0.0
     visible: collapsedGroupRow.slot.isGroup && opacity > 0.01
@@ -77,7 +78,7 @@ RowLayout {
                 Layout.preferredWidth: 22
                 Layout.preferredHeight: 22
                 radius: 11
-                readonly property bool shown: cardHover.containsMouse || gCloseM.containsMouse || gPillM.containsMouse
+                readonly property bool shown: collapsedGroupRow.cardHovered || gCloseM.containsMouse || gPillM.containsMouse
                 opacity: shown ? 1.0 : 0.0
                 color: gCloseM.containsMouse ? Theme.primaryContainer : Theme.alpha(Theme.fgSurface, 0.10)
                 Behavior on opacity { NumberAnimation { duration: 120 } }

@@ -1,7 +1,5 @@
 import QtQuick
-import QtQuick.Layouts
 import "../../theme"
-import "../../services"
 
 Item {
     id: widgetRoot

@@ -7,6 +7,7 @@ import "../../services"
 ColumnLayout {
     id: nwCol
     property bool editMode: false
+    property bool active: false
     anchors.fill: parent
     anchors.margins: 14
     spacing: 8
@@ -78,11 +79,11 @@ ColumnLayout {
     Connections {
         target: Notifications
         function onHistoryChanged() {
-            if (card.wType === "notifications") nwCol.syncNwModel();
+            if (nwCol.active) nwCol.syncNwModel();
         }
     }
 
-    Component.onCompleted: if (card.wType === "notifications") syncNwModel()
+    Component.onCompleted: if (nwCol.active) syncNwModel()
 
     SequentialAnimation {
         id: nwClearAnim

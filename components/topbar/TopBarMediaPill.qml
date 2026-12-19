@@ -7,7 +7,7 @@ import "../../services"
 ClippingRectangle {
     id: mediaPill
     required property var barWin
-    readonly property bool mediaOpen: ShellState.activeOverlay === "media" && Umbriel.isOverlayOutput(modelData)
+    readonly property bool mediaOpen: ShellState.activeOverlay === "media" && Umbriel.isOverlayOutput(mediaPill.barWin.modelData)
     readonly property bool isBright: mediaOpen || Media.isPlaying
     readonly property bool showPlayBtn: mediaPillM.containsMouse || mediaPlayM.containsMouse
 
@@ -94,7 +94,7 @@ ClippingRectangle {
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onClicked: mouse => {
             if (mouse.button === Qt.RightButton) Media.togglePlay();
-            else ShellState.toggleOverlay("media", modelData.name);
+            else ShellState.toggleOverlay("media", mediaPill.barWin.outputName);
         }
     }
 

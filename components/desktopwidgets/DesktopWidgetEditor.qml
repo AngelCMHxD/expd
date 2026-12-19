@@ -1,7 +1,6 @@
 import Quickshell
 import Quickshell.Wayland
 import QtQuick
-import QtQuick.Layouts
 import "../../theme"
 import "../../services"
 
@@ -281,5 +280,6 @@ PanelWindow {
 
     DesktopWidgetToolbar {
         editor: editWin
+        widgetsRepeater: editRepeater
     }
 }

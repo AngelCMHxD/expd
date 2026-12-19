@@ -1176,6 +1176,7 @@ Scope {
                 iconsLayer: root
                 win: desktopWin
                 repeater: iconRepeater
+                shadowEffect: labelShadowEffect
             }
         }
 
@@ -1183,11 +1184,13 @@ Scope {
             iconsLayer: root
             win: desktopWin
             repeater: iconRepeater
+            liftHideTimer: liftHideOverlapTimer
         }
 
         DesktopDragOverlays {
             iconsLayer: root
             win: desktopWin
+            shadowEffect: labelShadowEffect
         }
     }
 

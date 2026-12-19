@@ -14,7 +14,7 @@ Rectangle {
     property string suffix: ""
     property int decimals: 0
     signal valueChangedRequest(real nextVal)
-    readonly property bool searchHit: (stepRoot.view && stepRoot.view.searching) && stepRoot.view.matchesSearch(label + " " + keywords)
+    readonly property bool searchHit: Boolean(stepRoot.view && stepRoot.view.searching && stepRoot.view.matchesSearch(label + " " + keywords))
     readonly property bool cardTitleMatches: parent && parent.parent && parent.parent.isUmbrielCard ? parent.parent.titleMatches : false
     readonly property bool rowShown: !(stepRoot.view && stepRoot.view.searching) || searchHit || cardTitleMatches
     property real rowAnimHeight: rowShown ? 40 : 0

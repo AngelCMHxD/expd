@@ -356,14 +356,6 @@ PanelWindow {
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
 
-                    NumberAnimation {
-                        id: shelfScrollAnim
-                        target: notifFlick
-                        property: "contentY"
-                        duration: 280
-                        easing.type: Easing.OutCubic
-                    }
-
                     Column {
                         id: notifListCol
                         width: parent.width

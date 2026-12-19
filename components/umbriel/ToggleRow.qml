@@ -10,7 +10,7 @@ Rectangle {
     property string keywords: ""
     property bool checked: false
     signal toggled(bool nextVal)
-    readonly property bool searchHit: (toggleRowRoot.view && toggleRowRoot.view.searching) && toggleRowRoot.view.matchesSearch(label + " " + subtitle + " " + keywords)
+    readonly property bool searchHit: Boolean(toggleRowRoot.view && toggleRowRoot.view.searching && toggleRowRoot.view.matchesSearch(label + " " + subtitle + " " + keywords))
     readonly property bool cardTitleMatches: parent && parent.parent && parent.parent.isUmbrielCard ? parent.parent.titleMatches : false
     readonly property bool rowShown: !(toggleRowRoot.view && toggleRowRoot.view.searching) || searchHit || cardTitleMatches
     readonly property real rowFullHeight: subtitle.length > 0 ? 48 : 38
