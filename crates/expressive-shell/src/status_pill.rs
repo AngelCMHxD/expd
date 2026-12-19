@@ -268,6 +268,7 @@ impl TopBarStatusPill {
             .hexpand(false)
             .valign(gtk4::Align::Center)
             .build();
+        button.set_cursor_from_name(Some("pointer"));
         button.connect_clicked(move |_| on_toggle_qs());
 
         let this = Rc::new(Self {

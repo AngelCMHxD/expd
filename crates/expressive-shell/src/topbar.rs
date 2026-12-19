@@ -102,7 +102,7 @@ impl TopBarWindow {
         bar.set_height_request(34);
 
         // =====================================================================
-        // LEFT: Clickable Clock Pill (CalendarShade) + Live RAM PSS badge
+        // LEFT: Bare Android Desktop Clock + Date (opens CalendarShade)
         // =====================================================================
         let left_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -139,6 +139,7 @@ impl TopBarWindow {
             .label("PSS -- MiB")
             .css_classes(["ram-badge"])
             .valign(gtk4::Align::Center)
+            .visible(side_by_side_bottom)
             .build();
 
         left_box.append(&clock_btn);
@@ -154,7 +155,7 @@ impl TopBarWindow {
         // =====================================================================
         let right_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
+            .spacing(8)
             .valign(gtk4::Align::Center)
             .build();
 
@@ -169,22 +170,23 @@ impl TopBarWindow {
             move || on_media(),
         );
 
-        // 2. System Tray Pill (hidden when empty)
+        // 2. System Tray Row (bare icons, hidden when empty)
         let tray_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(1)
+            .spacing(4)
             .css_classes(["tray-pill"])
             .valign(gtk4::Align::Center)
             .visible(false)
             .build();
 
-        // 3. Keyboard Layout Pill (hidden when only 1 layout)
+        // 3. Keyboard Layout Indicator (hidden when only 1 layout)
         let kb_btn = gtk4::Button::builder()
             .label("US")
-            .css_classes(["topbar-pill", "mono"])
+            .css_classes(["topbar-pill", "kb-pill"])
             .valign(gtk4::Align::Center)
             .visible(false)
             .build();
+        kb_btn.set_cursor_from_name(Some("pointer"));
         let on_kb = cbs.on_toggle_keyboard;
         kb_btn.connect_clicked(move |_| on_kb());
 
@@ -218,6 +220,7 @@ impl TopBarWindow {
             .halign(gtk4::Align::Center)
             .valign(gtk4::Align::Center)
             .build();
+        bell_btn.set_cursor_from_name(Some("pointer"));
         let on_notifs = cbs.on_toggle_notifications;
         bell_btn.connect_clicked(move |_| on_notifs());
 
@@ -388,6 +391,7 @@ impl TopBarWindow {
                 .valign(gtk4::Align::Center)
                 .tooltip_text(&item.title)
                 .build();
+            btn.set_cursor_from_name(Some("pointer"));
 
             // Left click -> Activate SNI item
             {

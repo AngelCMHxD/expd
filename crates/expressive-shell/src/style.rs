@@ -20,29 +20,51 @@ window.background {{
 /* TopBar Android-style top-to-bottom contrast scrim */
 .topbar-root {{
     background-image: linear-gradient(to bottom, @topbar_top 0%, @topbar_mid 58%, transparent 100%);
-    padding: 0 10px;
+    padding: 0 14px;
 }}
 
-.topbar-pill {{
-    background-color: @glass_surface;
-    border: 1px solid @glass_border;
+button.topbar-pill {{
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
     border-radius: 999px;
-    padding: 0 10px;
+    padding: 0 8px;
+    margin: 0;
     min-height: 24px;
     color: @on_surface;
-    transition: background-color 220ms cubic-bezier(0.2, 0, 0, 1),
-                border-color 220ms cubic-bezier(0.2, 0, 0, 1),
-                color 220ms cubic-bezier(0.2, 0, 0, 1);
+    transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1),
+                color 180ms cubic-bezier(0.2, 0, 0, 1);
 }}
 
-.topbar-pill:hover {{
-    background-color: @glass_surface_high;
+button.topbar-pill:hover {{
+    background-color: alpha(@surface_container_high, 0.75);
 }}
 
-.topbar-pill.active-pill {{
+button.topbar-pill.active-pill {{
     background-color: @primary;
-    border-color: @primary;
     color: @on_primary;
+}}
+
+button.topbar-pill.active-pill:hover {{
+    background-color: alpha(@primary, 0.92);
+}}
+
+button.clock-pill {{
+    padding: 0 8px;
+    min-height: 26px;
+}}
+
+button.kb-pill {{
+    padding: 0 6px;
+    min-width: 24px;
+    min-height: 24px;
+    font-size: 10px;
+    font-weight: 700;
+}}
+
+button.status-pill {{
+    padding: 0 7px;
+    min-height: 24px;
 }}
 
 /* Workspace center pill (1:1 port of TopBarCenterPill.qml) */
@@ -183,24 +205,22 @@ button.clock-pill.active-pill .clock-date {{
     font-family: "{font_mono}", monospace;
     font-size: 10px;
     font-weight: 600;
-    color: @primary;
-    background-color: @surface_container_low;
-    border: 1px solid @primary_soft;
-    border-radius: 999px;
-    padding: 0 8px;
-    min-height: 22px;
+    color: alpha(@on_surface_variant, 0.72);
+    background-color: transparent;
+    border: none;
+    padding: 0 4px;
+    min-height: 20px;
 }}
 
 .tray-pill {{
-    background-color: @glass_surface;
-    border: 1px solid @glass_border;
-    border-radius: 999px;
-    padding: 0 2px;
+    background-color: transparent;
+    border: none;
+    padding: 0;
     min-height: 24px;
 }}
 
 button.tray-icon-btn {{
-    background: transparent;
+    background-color: transparent;
     border: none;
     box-shadow: none;
     border-radius: 999px;
@@ -208,10 +228,11 @@ button.tray-icon-btn {{
     margin: 0;
     min-width: 22px;
     min-height: 22px;
+    transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1);
 }}
 
 button.tray-icon-btn:hover {{
-    background-color: @glass_surface_high;
+    background-color: alpha(@surface_container_high, 0.75);
 }}
 
 button.bell-pill {{
