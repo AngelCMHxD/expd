@@ -159,9 +159,24 @@ window.background {{
     font-weight: 600;
 }}
 
-.clock-label {{
+.clock-time {{
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 600;
+    color: @on_surface;
+}}
+
+.clock-date {{
+    font-size: 12px;
+    font-weight: 500;
+    color: @on_surface_variant;
+}}
+
+button.clock-pill.active-pill .clock-time {{
+    color: @on_primary;
+}}
+
+button.clock-pill.active-pill .clock-date {{
+    color: alpha(@on_primary, 0.85);
 }}
 
 .ram-badge {{

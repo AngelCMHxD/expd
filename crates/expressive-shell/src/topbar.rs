@@ -45,7 +45,9 @@ pub struct TopBarCallbacks {
 pub struct TopBarWindow {
     pub window: gtk4::Window,
     clock_btn: gtk4::Button,
-    clock_label: gtk4::Label,
+    time_label: gtk4::Label,
+    date_label: gtk4::Label,
+    use_24h_clock: bool,
     ram_label: gtk4::Label,
     ws_pill: Rc<WorkspacePill>,
     media_pill: Rc<TopBarMediaPill>,
@@ -66,6 +68,7 @@ impl TopBarWindow {
         palette: &Palette,
         motion: MotionConfig,
         font_sans: &str,
+        use_24h_clock: bool,
         catalog: Rc<AppCatalog>,
         media_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
         rt: tokio::runtime::Handle,
@@ -107,15 +110,28 @@ impl TopBarWindow {
             .valign(gtk4::Align::Center)
             .build();
 
-        let clock_label = gtk4::Label::builder()
-            .label("--:--")
-            .css_classes(["clock-label"])
-            .build();
-        let clock_btn = gtk4::Button::builder()
-            .child(&clock_label)
-            .css_classes(["topbar-pill"])
+        let clock_row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
             .valign(gtk4::Align::Center)
             .build();
+        let time_label = gtk4::Label::builder()
+            .label("--:--")
+            .css_classes(["clock-time"])
+            .build();
+        let date_label = gtk4::Label::builder()
+            .label("")
+            .css_classes(["clock-date"])
+            .build();
+        clock_row.append(&time_label);
+        clock_row.append(&date_label);
+
+        let clock_btn = gtk4::Button::builder()
+            .child(&clock_row)
+            .css_classes(["topbar-pill", "clock-pill"])
+            .valign(gtk4::Align::Center)
+            .build();
+        clock_btn.set_cursor_from_name(Some("pointer"));
         let on_cal = cbs.on_toggle_calendar;
         clock_btn.connect_clicked(move |_| on_cal());
 
@@ -222,7 +238,9 @@ impl TopBarWindow {
         let this = Rc::new(Self {
             window,
             clock_btn,
-            clock_label,
+            time_label,
+            date_label,
+            use_24h_clock,
             ram_label,
             ws_pill,
             media_pill,
@@ -241,13 +259,18 @@ impl TopBarWindow {
     }
 
     pub fn refresh_clock_and_ram(&self) {
-        if let Ok(now) = glib::DateTime::now_local()
-            && let Ok(fmt) = now.format("%a, %b %-d  ·  %-I:%M %p")
-        {
-            self.clock_label.set_label(&fmt);
+        let now = chrono::Local::now();
+        let time_fmt = if self.use_24h_clock {
+            "%H:%M"
+        } else {
+            "%-I:%M %p"
+        };
+        self.time_label.set_label(&now.format(time_fmt).to_string());
+        self.date_label.set_label(&now.format("%a, %b %-d").to_string());
+        if self.ram_label.is_visible() {
+            let (pss, _rss) = expressive_core::read_self_memory_mib();
+            self.ram_label.set_label(&format!("PSS {pss:.1} MiB"));
         }
-        let (pss, _rss) = expressive_core::read_self_memory_mib();
-        self.ram_label.set_label(&format!("PSS {pss:.1} MiB"));
     }
 
     pub fn update_palette(&self, palette: &Palette) {

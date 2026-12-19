@@ -368,12 +368,16 @@ fn main() -> anyhow::Result<()> {
         let sh_close_for_tray = Rc::clone(&shade_win);
         let ctx_close_for_shade = Rc::clone(&context_menu_win);
 
-        let font_sans_tb = cfg_rc.borrow().appearance.font_sans.clone();
+        let (font_sans_tb, use_24h_clock) = {
+            let c = cfg_rc.borrow();
+            (c.appearance.font_sans.clone(), c.appearance.use_24h_clock)
+        };
         let topbar = topbar::TopBarWindow::new(
             app,
             &initial_palette,
             motion,
             &font_sans_tb,
+            use_24h_clock,
             app_catalog,
             mpris_cmd_tx.clone(),
             rt_handle.clone(),
