@@ -1,0 +1,54 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct EsCore EsCore;
+
+typedef void (*EsEventCallback)(
+    void *user_data,
+    const char *topic_ptr,
+    size_t topic_len,
+    const char *json_ptr,
+    size_t json_len
+);
+
+typedef struct EsImageOut {
+    uint8_t *rgba_ptr;
+    size_t rgba_len;
+    int32_t width;
+    int32_t height;
+} EsImageOut;
+
+/// Fast-path CLI IPC client (`expressive-shell toggle qs`, `stats`, `quit`, ...).
+/// Returns 0 on success (writes reply into `out_buf`), non-zero on error.
+int es_send_cli_ipc(const char *cmd, char *out_buf, size_t out_len);
+
+/// Boot the Rust Tokio runtime and all `expressive-core` Linux services.
+/// Pushes reactive JSON topic updates via `cb(user_data, topic, json)`.
+EsCore *es_core_start(EsEventCallback cb, void *user_data);
+
+/// Dispatch a QML action + JSON payload to the Rust backend.
+void es_core_dispatch(EsCore *core, const char *action, const char *payload_json);
+
+/// Fetch raw RGBA8 pixel buffer for `tray/<key>` or `notif/<id>`.
+/// Returns 0 if found (caller MUST release `out->rgba_ptr` via `es_free_bytes`).
+int es_core_get_image(EsCore *core, const char *key, EsImageOut *out);
+
+/// Resolve a desktop `app_id` to an icon theme name or filesystem path.
+/// Returns 0 if found.
+int es_core_resolve_icon(EsCore *core, const char *app_id, char *out_buf, size_t out_len);
+
+/// Free a byte buffer allocated by Rust (`es_core_get_image`).
+void es_free_bytes(uint8_t *ptr, size_t len);
+
+/// Cleanly shut down all background tasks and free the Rust runtime.
+void es_core_stop(EsCore *core);
+
+#ifdef __cplusplus
+}
+#endif

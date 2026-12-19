@@ -1,0 +1,1450 @@
+use expressive_core::audio::{self, AudioHandle};
+use expressive_core::audio_viz::{self, AudioVizHandle};
+use expressive_core::backlight::{self, BacklightHandle};
+use expressive_core::bangs::{self, BangCatalog};
+use expressive_core::bluetooth::{self, BluetoothHandle};
+use expressive_core::calendar::{self, CalendarHandle};
+use expressive_core::config::ShellConfig;
+use expressive_core::desktop::{self, AppCatalog};
+use expressive_core::logind;
+use expressive_core::mpris::{self, MediaCommand};
+use expressive_core::network::{self, NetworkHandle};
+use expressive_core::notifications::{self, NotificationEntry, NotificationEvent, NotificationHandle};
+use expressive_core::power_profiles::{self, PowerProfileHandle};
+use expressive_core::theme::{self, Palette};
+use expressive_core::tray::{self, TrayHandle, TrayMenuEntry};
+use expressive_core::umbriel::{self, UmbrielState};
+use expressive_core::upower;
+use expressive_core::wallpaper::WallpaperHandle;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::mpsc;
+
+pub type EsEventCallback = extern "C" fn(
+    user_data: *mut c_void,
+    topic_ptr: *const c_char,
+    topic_len: usize,
+    json_ptr: *const c_char,
+    json_len: usize,
+);
+
+#[repr(C)]
+pub struct EsImageOut {
+    pub rgba_ptr: *mut u8,
+    pub rgba_len: usize,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Clone, Copy)]
+struct CallbackSink {
+    cb: EsEventCallback,
+    user_data: usize,
+}
+
+// Safety: C++ host guarantees `EsEventCallback` is thread-safe (uses QMetaObject::invokeMethod).
+unsafe impl Send for CallbackSink {}
+unsafe impl Sync for CallbackSink {}
+
+impl CallbackSink {
+    fn emit(&self, topic: &str, value: &Value) {
+        let json = value.to_string();
+        (self.cb)(
+            self.user_data as *mut c_void,
+            topic.as_ptr() as *const c_char,
+            topic.len(),
+            json.as_ptr() as *const c_char,
+            json.len(),
+        );
+    }
+}
+
+pub struct EsCore {
+    rt: tokio::runtime::Runtime,
+    sink: CallbackSink,
+    cfg: Arc<Mutex<ShellConfig>>,
+    dark_mode: Arc<AtomicBool>,
+    viz_enabled: Arc<AtomicBool>,
+    catalog: Arc<AppCatalog>,
+    bangs: Arc<BangCatalog>,
+    audio: Arc<AudioHandle>,
+    viz: Arc<AudioVizHandle>,
+    backlight: Arc<BacklightHandle>,
+    network: Arc<NetworkHandle>,
+    bluetooth: Arc<BluetoothHandle>,
+    power: Arc<PowerProfileHandle>,
+    notifications: Arc<NotificationHandle>,
+    calendar: Arc<CalendarHandle>,
+    tray: Arc<TrayHandle>,
+    wallpaper: Arc<WallpaperHandle>,
+    mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
+    umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
+    last_cycled: Arc<Mutex<HashMap<String, String>>>,
+}
+
+fn ipc_socket_path() -> PathBuf {
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(runtime).join("expressive-shell-v2.sock")
+}
+
+fn palette_json(p: &Palette) -> Value {
+    json!({
+        "darkMode": p.dark_mode,
+        "primary": p.primary,
+        "onPrimary": p.on_primary,
+        "primaryContainer": p.primary_container,
+        "onPrimaryContainer": p.on_primary_container,
+        "secondary": p.secondary,
+        "secondaryContainer": p.secondary_container,
+        "onSecondaryContainer": p.on_secondary_container,
+        "tertiary": p.tertiary,
+        "surface": p.surface,
+        "surfaceContainerLow": p.surface_container_low,
+        "surfaceContainer": p.surface_container,
+        "surfaceContainerHigh": p.surface_container_high,
+        "surfaceContainerHighest": p.surface_container_highest,
+        "onSurface": p.on_surface,
+        "onSurfaceVariant": p.on_surface_variant,
+        "outline": p.outline,
+        "outlineVariant": p.outline_variant,
+        "error": p.error,
+    })
+}
+
+fn config_json(c: &ShellConfig) -> Value {
+    json!({
+        "darkMode": c.appearance.dark_mode,
+        "fontSans": c.appearance.font_sans,
+        "fontMono": c.appearance.font_mono,
+        "use24hClock": c.appearance.use_24h_clock,
+        "visualizerEnabled": c.media.visualizer_enabled,
+        "dockMode": c.dock.mode,
+        "pinnedApps": c.dock.pinned_apps,
+        "sortByUsage": c.launcher.sort_by_usage,
+        "launchCounts": c.launcher.launch_counts,
+        "wallpaperDir": c.wallpaper.dir,
+    })
+}
+
+fn umbriel_json(st: &UmbrielState) -> Value {
+    let workspaces: Vec<Value> = st
+        .workspaces
+        .iter()
+        .map(|ws| {
+            let wins: Vec<Value> = st
+                .windows_in_workspace(&ws.id)
+                .into_iter()
+                .map(|w| {
+                    json!({
+                        "id": w.id,
+                        "appId": w.app_id,
+                        "title": w.title,
+                        "active": w.active,
+                        "focused": w.focused,
+                        "visible": w.visible,
+                        "fullscreen": w.fullscreen,
+                    })
+                })
+                .collect();
+            json!({
+                "id": ws.id,
+                "index": ws.index,
+                "name": ws.name,
+                "output": ws.output,
+                "active": ws.active,
+                "focused": ws.focused,
+                "occupied": ws.occupied || !wins.is_empty(),
+                "urgent": ws.urgent,
+                "windowCount": wins.len(),
+                "windows": wins,
+            })
+        })
+        .collect();
+
+    let scratchpads: Vec<Value> = st
+        .scratchpads()
+        .into_iter()
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "appId": s.app_id,
+                "visible": s.visible,
+            })
+        })
+        .collect();
+
+    let windows: Vec<Value> = st
+        .windows
+        .iter()
+        .map(|w| {
+            json!({
+                "id": w.id,
+                "appId": w.app_id,
+                "title": w.title,
+                "output": w.output,
+                "workspace": w.workspace,
+                "active": w.active,
+                "focused": w.focused,
+                "visible": w.visible,
+                "fullscreen": w.fullscreen,
+                "scratchpad": w.scratchpad,
+            })
+        })
+        .collect();
+
+    let has_fullscreen = st.windows.iter().any(|w| w.fullscreen && w.visible);
+
+    json!({
+        "workspaces": workspaces,
+        "scratchpads": scratchpads,
+        "windows": windows,
+        "hasFullscreen": has_fullscreen,
+        "overviewOpen": st.overview_open,
+        "keyboardLayouts": st.keyboard_layouts,
+        "currentKeyboardLayoutIndex": st.current_keyboard_layout_index,
+        "currentLayoutName": st.current_layout_name(),
+        "currentLayoutCode": st.current_layout_code(),
+        "hasMultipleLayouts": st.has_multiple_layouts(),
+    })
+}
+
+fn notif_json(n: &NotificationEntry) -> Value {
+    let actions: Vec<Value> = n
+        .actions
+        .iter()
+        .map(|a| json!({ "id": a.id, "label": a.label }))
+        .collect();
+    json!({
+        "id": n.id,
+        "appName": n.app_name,
+        "desktopEntry": n.desktop_entry,
+        "appIcon": n.app_icon,
+        "imagePath": n.image_path,
+        "hasImageData": n.image_data.is_some(),
+        "attachmentPath": n.attachment_path,
+        "summary": n.summary,
+        "body": n.body,
+        "actions": actions,
+        "hasDefaultAction": n.has_default_action,
+        "urgency": n.urgency,
+        "timeLabel": n.time_label,
+        "timeoutMs": n.timeout_ms,
+    })
+}
+
+fn tray_menu_json(entry: &TrayMenuEntry) -> Value {
+    let children: Vec<Value> = entry.children.iter().map(tray_menu_json).collect();
+    json!({
+        "id": entry.id,
+        "label": entry.label,
+        "iconName": entry.icon_name,
+        "enabled": entry.enabled,
+        "visible": entry.visible,
+        "isSeparator": entry.is_separator,
+        "toggleType": entry.toggle_type,
+        "toggleState": entry.toggle_state,
+        "children": children,
+    })
+}
+
+fn apps_json(catalog: &AppCatalog) -> Value {
+    let list: Vec<Value> = catalog
+        .apps
+        .iter()
+        .filter(|a| !a.no_display)
+        .map(|a| {
+            let cat = bangs::category_for_categories(&a.categories);
+            json!({
+                "id": a.id,
+                "name": a.name,
+                "genericName": a.generic_name,
+                "comment": a.comment,
+                "icon": a.icon,
+                "category": cat,
+            })
+        })
+        .collect();
+    Value::Array(list)
+}
+
+fn parse_cstr(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_send_cli_ipc(
+    cmd: *const c_char,
+    out_buf: *mut c_char,
+    out_len: usize,
+) -> c_int {
+    let cmd_str = parse_cstr(cmd);
+    let path = ipc_socket_path();
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return 1;
+    };
+    let res: anyhow::Result<String> = rt.block_on(async move {
+        let mut stream = UnixStream::connect(&path).await?;
+        stream.write_all(format!("{cmd_str}\n").as_bytes()).await?;
+        let mut line = String::new();
+        let mut reader = BufReader::new(stream);
+        reader.read_line(&mut line).await?;
+        Ok(line.trim().to_string())
+    });
+    match res {
+        Ok(reply) => {
+            if !out_buf.is_null() && out_len > 0 {
+                let bytes = reply.as_bytes();
+                let n = bytes.len().min(out_len - 1);
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf as *mut u8, n);
+                    *out_buf.add(n) = 0;
+                }
+            }
+            0
+        }
+        Err(_) => 1,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCore {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let h = rt.handle().clone();
+
+    let sink = CallbackSink {
+        cb,
+        user_data: user_data as usize,
+    };
+
+    let cfg = ShellConfig::load_or_default();
+    let dark_mode = Arc::new(AtomicBool::new(cfg.appearance.dark_mode));
+    let viz_enabled = Arc::new(AtomicBool::new(cfg.media.visualizer_enabled));
+    let palette_rx = theme::spawn_palette_watcher(cfg.appearance.dark_mode);
+    let umbriel_rx = umbriel::spawn_umbriel_watcher(&h);
+    let mpris_handle = mpris::spawn_mpris(&h);
+    let viz_handle = Arc::new(audio_viz::spawn_audio_visualizer());
+    let audio_handle = Arc::new(audio::spawn_audio());
+    let backlight_handle = Arc::new(backlight::spawn_backlight(&h));
+    let upower_rx = upower::spawn_upower(&h);
+    let net_handle = Arc::new(network::spawn_network(&h));
+    let bt_handle = Arc::new(bluetooth::spawn_bluetooth(&h));
+    let ppd_handle = Arc::new(power_profiles::spawn_power_profiles(&h));
+    let notif_handle = notifications::spawn_notifications(&h);
+    let cal_handle = Arc::new(calendar::spawn_calendar(&h));
+    let tray_handle = tray::spawn_tray(&h);
+    let bang_catalog = BangCatalog::spawn(&h);
+    let wallpaper_handle = WallpaperHandle::spawn(&cfg.wallpaper, &h);
+    let catalog = Arc::new(AppCatalog::scan());
+
+    // Emit initial palette, config, and desktop catalog synchronously so QML Frame 1 is styled!
+    sink.emit("palette", &palette_json(&Palette::load(cfg.appearance.dark_mode)));
+    sink.emit("config", &config_json(&cfg));
+    sink.emit("apps", &apps_json(&catalog));
+
+    let cfg_arc = Arc::new(Mutex::new(cfg));
+
+    // Palette watcher
+    {
+        let mut rx = palette_rx;
+        let dm = Arc::clone(&dark_mode);
+        let s = sink;
+        h.spawn(async move {
+            while rx.changed().await.is_ok() {
+                let pal = Palette::load(dm.load(Ordering::Relaxed));
+                s.emit("palette", &palette_json(&pal));
+            }
+        });
+    }
+
+    // Umbriel workspaces + windows + keyboard layouts
+    {
+        let mut rx = umbriel_rx.clone();
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let st = rx.borrow().clone();
+                s.emit("umbriel", &umbriel_json(&st));
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    // MPRIS + PipeWire FFT gating
+    {
+        let mut rx = mpris_handle.state_rx;
+        let vh = Arc::clone(&viz_handle);
+        let ve = Arc::clone(&viz_enabled);
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let st = rx.borrow().clone();
+                vh.set_active(st.is_playing && ve.load(Ordering::Relaxed));
+                let players: Vec<Value> = st
+                    .players
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "busName": p.bus_name,
+                            "playerName": p.player_name,
+                            "desktopEntry": p.desktop_entry,
+                            "title": p.title,
+                            "isPlaying": p.is_playing,
+                        })
+                    })
+                    .collect();
+                s.emit(
+                    "media",
+                    &json!({
+                        "hasPlayer": st.has_player(),
+                        "busName": st.bus_name,
+                        "playerName": st.player_name,
+                        "desktopEntry": st.desktop_entry,
+                        "title": st.title,
+                        "artist": st.artist,
+                        "artUrl": st.art_url,
+                        "localArtPath": st.local_art_path,
+                        "isPlaying": st.is_playing,
+                        "canGoNext": st.can_go_next,
+                        "canGoPrevious": st.can_go_previous,
+                        "canSeek": st.can_seek,
+                        "lengthSec": st.length_sec,
+                        "positionSec": st.position_sec,
+                        "progress": st.progress(),
+                        "players": players,
+                    }),
+                );
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    // 24-band FFT spectrum
+    {
+        let mut rx = viz_handle.spectrum_rx.clone();
+        let s = sink;
+        h.spawn(async move {
+            while rx.changed().await.is_ok() {
+                let arr = *rx.borrow();
+                let vals: Vec<f32> = arr.to_vec();
+                s.emit("spectrum", &json!(vals));
+            }
+        });
+    }
+
+    // Audio (PipeWire-Pulse)
+    {
+        let mut rx = audio_handle.state_rx.clone();
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let st = rx.borrow().clone();
+                let sinks: Vec<Value> = st
+                    .sinks
+                    .iter()
+                    .map(|d| json!({ "name": d.name, "description": d.description, "isDefault": d.is_default }))
+                    .collect();
+                let sources: Vec<Value> = st
+                    .sources
+                    .iter()
+                    .map(|d| json!({ "name": d.name, "description": d.description, "isDefault": d.is_default }))
+                    .collect();
+                let streams: Vec<Value> = st
+                    .app_streams
+                    .iter()
+                    .map(|a| json!({ "index": a.index, "name": a.name, "volume": a.volume, "muted": a.muted }))
+                    .collect();
+                s.emit(
+                    "audio",
+                    &json!({
+                        "connected": st.connected,
+                        "volume": st.volume,
+                        "muted": st.muted,
+                        "micVolume": st.mic_volume,
+                        "micMuted": st.mic_muted,
+                        "defaultSink": st.default_sink,
+                        "defaultSource": st.default_source,
+                        "sinks": sinks,
+                        "sources": sources,
+                        "appStreams": streams,
+                    }),
+                );
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    // Backlight
+    {
+        let mut rx = backlight_handle.state_rx.clone();
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let st = rx.borrow().clone();
+                s.emit(
+                    "backlight",
+                    &json!({
+                        "available": st.available,
+                        "device": st.device,
+                        "brightness": st.brightness,
+                    }),
+                );
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    // UPower Battery
+    {
+        let mut rx = upower_rx;
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let st = rx.borrow().clone();
+                s.emit(
+                    "battery",
+                    &json!({
+                        "hasBattery": st.has_battery,
+                        "percent": st.percent,
+                        "charging": st.charging,
+                        "full": st.full,
+                    }),
+                );
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    // NetworkManager
+    {
+        let mut rx = net_handle.state_rx.clone();
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let st = rx.borrow().clone();
+                let nets: Vec<Value> = st
+                    .networks
+                    .iter()
+                    .map(|n| {
+                        json!({
+                            "ssid": n.ssid,
+                            "strength": n.strength,
+                            "secured": n.secured,
+                            "active": n.active,
+                            "apPath": n.ap_path,
+                        })
+                    })
+                    .collect();
+                s.emit(
+                    "network",
+                    &json!({
+                        "hasWifi": st.has_wifi,
+                        "wifiEnabled": st.wifi_enabled,
+                        "wifiConnected": st.wifi_connected,
+                        "activeSsid": st.active_ssid,
+                        "wifiStrength": st.wifi_strength,
+                        "ethernetConnected": st.ethernet_connected,
+                        "scanning": st.scanning,
+                        "networks": nets,
+                    }),
+                );
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    // BlueZ
+    {
+        let mut rx = bt_handle.state_rx.clone();
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let st = rx.borrow().clone();
+                let devs: Vec<Value> = st
+                    .devices
+                    .iter()
+                    .map(|d| {
+                        json!({
+                            "path": d.path,
+                            "address": d.address,
+                            "name": d.name,
+                            "icon": d.icon,
+                            "connected": d.connected,
+                            "paired": d.paired,
+                        })
+                    })
+                    .collect();
+                s.emit(
+                    "bluetooth",
+                    &json!({
+                        "available": st.available,
+                        "powered": st.powered,
+                        "discovering": st.discovering,
+                        "connectedName": st.connected_name,
+                        "devices": devs,
+                    }),
+                );
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    // Power Profiles
+    {
+        let mut rx = ppd_handle.state_rx.clone();
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let st = rx.borrow().clone();
+                s.emit(
+                    "power",
+                    &json!({
+                        "available": st.available,
+                        "active": st.active,
+                        "profiles": st.profiles,
+                    }),
+                );
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    // Notifications history + live toast events
+    {
+        let mut rx = notif_handle.history_rx.clone();
+        let nh = Arc::clone(&notif_handle);
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let list: Vec<Value> = rx.borrow().iter().map(notif_json).collect();
+                s.emit(
+                    "notifications",
+                    &json!({
+                        "dnd": nh.dnd(),
+                        "count": list.len(),
+                        "items": list,
+                    }),
+                );
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    {
+        let mut ev_rx = notif_handle.subscribe_events();
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                match ev_rx.recv().await {
+                    Ok(NotificationEvent::Added(entry)) => {
+                        s.emit("toast", &json!({ "kind": "added", "entry": notif_json(&entry) }));
+                    }
+                    Ok(NotificationEvent::Closed(id)) => {
+                        s.emit("toast", &json!({ "kind": "closed", "id": id }));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    // System Tray (SNI)
+    {
+        let mut rx = tray_handle.items_rx.clone();
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let items: Vec<Value> = rx
+                    .borrow()
+                    .iter()
+                    .map(|it| {
+                        json!({
+                            "key": it.key,
+                            "service": it.service,
+                            "objectPath": it.object_path,
+                            "id": it.id,
+                            "title": it.title,
+                            "iconName": it.icon_name,
+                            "iconThemePath": it.icon_theme_path,
+                            "hasPixmap": it.pixmap.is_some(),
+                            "menuPath": it.menu_path,
+                        })
+                    })
+                    .collect();
+                s.emit("tray", &Value::Array(items));
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    // Calendar
+    {
+        let mut rx = cal_handle.state_rx.clone();
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let st = rx.borrow().clone();
+                s.emit(
+                    "calendar",
+                    &json!({
+                        "connected": st.connected,
+                        "accountEmail": st.account_email,
+                        "syncing": st.syncing,
+                        "events": st.events,
+                    }),
+                );
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    // Wallpaper
+    {
+        let mut rx = wallpaper_handle.state_rx.clone();
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let st = rx.borrow().clone();
+                s.emit(
+                    "wallpaper",
+                    &json!({
+                        "current": st.current,
+                        "wallpapers": st.wallpapers,
+                        "hasAwww": st.has_awww,
+                        "useAwww": st.use_awww,
+                        "autoRotate": st.auto_rotate,
+                    }),
+                );
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    // 1 Hz live PSS / RSS stats
+    {
+        let s = sink;
+        h.spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                tick.tick().await;
+                let (pss, rss) = expressive_core::read_self_memory_mib();
+                s.emit("stats", &json!({ "pss": pss, "rss": rss }));
+            }
+        });
+    }
+
+    // Unix IPC server
+    {
+        let s = sink;
+        let nh = Arc::clone(&notif_handle);
+        h.spawn(async move {
+            let path = ipc_socket_path();
+            let _ = std::fs::remove_file(&path);
+            let Ok(listener) = UnixListener::bind(&path) else {
+                tracing::warn!("Failed to bind IPC socket at {}", path.display());
+                return;
+            };
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    continue;
+                };
+                let nh_c = Arc::clone(&nh);
+                tokio::spawn(async move {
+                    let (r, mut w) = stream.into_split();
+                    let mut reader = BufReader::new(r);
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.is_ok() {
+                        let cmd = line.trim().to_lowercase();
+                        let reply = match cmd.as_str() {
+                            "stats" => {
+                                let (pss, rss) = expressive_core::read_self_memory_mib();
+                                format!("pss={pss:.1}MiB rss={rss:.1}MiB\n")
+                            }
+                            "test-notification" | "testnotification" => {
+                                nh_c.push_local(
+                                    "Expressive Shell",
+                                    "dialog-information",
+                                    "Hello from Expressive Shell v2!",
+                                    "Native Rust D-Bus + Qt6/QML host is live.",
+                                )
+                                .await;
+                                "ok:sent\n".to_string()
+                            }
+                            other => {
+                                s.emit("ipc", &json!({ "command": other }));
+                                format!("ok:{other}\n")
+                            }
+                        };
+                        let _ = w.write_all(reply.as_bytes()).await;
+                    }
+                });
+            }
+        });
+    }
+
+    let core = Box::new(EsCore {
+        rt,
+        sink,
+        cfg: cfg_arc,
+        dark_mode,
+        viz_enabled,
+        catalog,
+        bangs: bang_catalog,
+        audio: audio_handle,
+        viz: viz_handle,
+        backlight: backlight_handle,
+        network: net_handle,
+        bluetooth: bt_handle,
+        power: ppd_handle,
+        notifications: notif_handle,
+        calendar: cal_handle,
+        tray: tray_handle,
+        wallpaper: wallpaper_handle,
+        mpris_cmd_tx: mpris_handle.cmd_tx,
+        umbriel_rx,
+        last_cycled: Arc::new(Mutex::new(HashMap::new())),
+    });
+
+    Box::into_raw(core)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_core_dispatch(
+    core: *mut EsCore,
+    action: *const c_char,
+    payload_json: *const c_char,
+) {
+    if core.is_null() {
+        return;
+    }
+    let core = unsafe { &*core };
+    let act = parse_cstr(action);
+    let raw = parse_cstr(payload_json);
+    let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    let h = core.rt.handle();
+
+    match act.as_str() {
+        // Umbriel compositor IPC
+        "umbriel.focusWorkspace" => {
+            if let Some(idx) = payload.get("index").and_then(Value::as_i64) {
+                h.spawn(async move {
+                    let _ = umbriel::switch_workspace(idx as i32).await;
+                });
+            }
+        }
+        "umbriel.prevWorkspace" => {
+            h.spawn(async {
+                let _ = umbriel::send_action("workspace-prev").await;
+            });
+        }
+        "umbriel.nextWorkspace" => {
+            h.spawn(async {
+                let _ = umbriel::send_action("workspace-next").await;
+            });
+        }
+        "umbriel.toggleOverview" => {
+            h.spawn(async {
+                let _ = umbriel::toggle_overview().await;
+            });
+        }
+        "umbriel.nextKeyboardLayout" => {
+            h.spawn(async {
+                let _ = umbriel::send_action("keyboard-layout-next").await;
+            });
+        }
+        "umbriel.focusWindow" => {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                let id = id.to_string();
+                h.spawn(async move {
+                    let _ = umbriel::focus_window(&id).await;
+                });
+            }
+        }
+        "umbriel.closeWindow" => {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                let id = id.to_string();
+                h.spawn(async move {
+                    let _ = umbriel::close_window(&id).await;
+                });
+            }
+        }
+        "umbriel.toggleScratchpad" => {
+            if let Some(name) = payload.get("name").and_then(Value::as_str) {
+                let name = name.to_string();
+                h.spawn(async move {
+                    let _ = umbriel::toggle_scratchpad(&name).await;
+                });
+            }
+        }
+        "umbriel.switchKeyboardLayout" => {
+            if let Some(idx) = payload.get("index").and_then(Value::as_u64) {
+                let (cur, count) = {
+                    let st = core.umbriel_rx.borrow();
+                    (st.current_keyboard_layout_index, st.keyboard_layouts.len())
+                };
+                h.spawn(async move {
+                    umbriel::select_keyboard_layout(cur, idx as usize, count).await;
+                });
+            }
+        }
+
+        // Audio
+        "audio.setVolume" => {
+            if let Some(v) = payload.get("value").and_then(Value::as_f64) {
+                core.audio.set_volume(v);
+            }
+        }
+        "audio.toggleMute" => core.audio.toggle_mute(),
+        "audio.toggleMicMute" => core.audio.toggle_mic_mute(),
+        "audio.setDefaultSink" => {
+            if let Some(n) = payload.get("name").and_then(Value::as_str) {
+                core.audio.set_default_sink(n.to_string());
+            }
+        }
+        "audio.setAppVolume" => {
+            if let (Some(idx), Some(v)) = (
+                payload.get("index").and_then(Value::as_u64),
+                payload.get("value").and_then(Value::as_f64),
+            ) {
+                core.audio.set_app_volume(idx as u32, v);
+            }
+        }
+        "audio.toggleAppMute" => {
+            if let Some(idx) = payload.get("index").and_then(Value::as_u64) {
+                core.audio.toggle_app_mute(idx as u32);
+            }
+        }
+
+        // Backlight
+        "backlight.set" => {
+            if let Some(v) = payload.get("value").and_then(Value::as_f64) {
+                core.backlight.set_brightness(v);
+            }
+        }
+
+        // Media (MPRIS)
+        "media.togglePlay" => {
+            let _ = core.mpris_cmd_tx.send(MediaCommand::TogglePlay);
+        }
+        "media.next" => {
+            let _ = core.mpris_cmd_tx.send(MediaCommand::Next);
+        }
+        "media.prev" => {
+            let _ = core.mpris_cmd_tx.send(MediaCommand::Previous);
+        }
+        "media.seek" => {
+            if let Some(f) = payload.get("fraction").and_then(Value::as_f64) {
+                let _ = core.mpris_cmd_tx.send(MediaCommand::SeekFraction(f));
+            }
+        }
+        "media.selectPlayer" => {
+            if let Some(b) = payload.get("busName").and_then(Value::as_str) {
+                let _ = core
+                    .mpris_cmd_tx
+                    .send(MediaCommand::SelectPlayer(b.to_string()));
+            }
+        }
+        "media.setVisualizer" => {
+            let en = payload
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            core.viz_enabled.store(en, Ordering::Relaxed);
+            if !en {
+                core.viz.set_active(false);
+            }
+            if let Ok(mut c) = core.cfg.lock() {
+                c.media.visualizer_enabled = en;
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+            }
+        }
+
+        // Network / Bluetooth / Power
+        "network.toggleWifi" => core.network.toggle_wifi(),
+        "network.scan" => core.network.request_scan(),
+        "network.disconnect" => core.network.disconnect_wifi(),
+        "network.connect" => {
+            if let (Some(ap), Some(ssid)) = (
+                payload.get("apPath").and_then(Value::as_str),
+                payload.get("ssid").and_then(Value::as_str),
+            ) {
+                let pw = payload
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+                core.network.connect(ap.to_string(), ssid.to_string(), pw);
+            }
+        }
+        "bluetooth.togglePower" => core.bluetooth.toggle_power(),
+        "bluetooth.setDiscovery" => {
+            let on = payload.get("on").and_then(Value::as_bool).unwrap_or(false);
+            core.bluetooth.set_discovery(on);
+        }
+        "bluetooth.connect" => {
+            if let Some(p) = payload.get("path").and_then(Value::as_str) {
+                core.bluetooth.connect(p.to_string());
+            }
+        }
+        "bluetooth.disconnect" => {
+            if let Some(p) = payload.get("path").and_then(Value::as_str) {
+                core.bluetooth.disconnect(p.to_string());
+            }
+        }
+        "power.cycle" => core.power.cycle(),
+
+        // Notifications
+        "notifications.toggleDnd" => {
+            let next = !core.notifications.dnd();
+            core.notifications.set_dnd(next);
+            let list: Vec<Value> = core
+                .notifications
+                .history_rx
+                .borrow()
+                .iter()
+                .map(notif_json)
+                .collect();
+            core.sink.emit(
+                "notifications",
+                &json!({ "dnd": next, "count": list.len(), "items": list }),
+            );
+        }
+        "notifications.dismiss" => {
+            if let Some(id) = payload.get("id").and_then(Value::as_u64) {
+                let nh = Arc::clone(&core.notifications);
+                h.spawn(async move {
+                    nh.dismiss(id as u32).await;
+                });
+            }
+        }
+        "notifications.clearAll" => {
+            let nh = Arc::clone(&core.notifications);
+            h.spawn(async move {
+                nh.clear_all().await;
+            });
+        }
+        "notifications.invokeAction" => {
+            if let (Some(id), Some(act_id)) = (
+                payload.get("id").and_then(Value::as_u64),
+                payload.get("actionId").and_then(Value::as_str),
+            ) {
+                let nh = Arc::clone(&core.notifications);
+                let act_s = act_id.to_string();
+                h.spawn(async move {
+                    nh.invoke_action(id as u32, &act_s).await;
+                });
+            }
+        }
+        "notifications.test" => {
+            let nh = Arc::clone(&core.notifications);
+            h.spawn(async move {
+                nh.push_local(
+                    "Expressive Shell",
+                    "dialog-information",
+                    "Test Notification",
+                    "Native Rust D-Bus + Qt6/QML host.",
+                )
+                .await;
+            });
+        }
+
+        // System Tray
+        "tray.activate" => {
+            if let (Some(svc), Some(path)) = (
+                payload.get("service").and_then(Value::as_str),
+                payload.get("objectPath").and_then(Value::as_str),
+            ) {
+                core.tray.activate(svc.to_string(), path.to_string());
+            }
+        }
+        "tray.fetchMenu" => {
+            if let (Some(key), Some(svc), Some(menu_path)) = (
+                payload.get("key").and_then(Value::as_str),
+                payload.get("service").and_then(Value::as_str),
+                payload.get("menuPath").and_then(Value::as_str),
+            ) {
+                let key_s = key.to_string();
+                let svc_s = svc.to_string();
+                let mp_s = menu_path.to_string();
+                let x = payload.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+                let s = core.sink;
+                h.spawn(async move {
+                    let entries = TrayHandle::fetch_menu(&svc_s, &mp_s).await;
+                    let items: Vec<Value> = entries.iter().map(tray_menu_json).collect();
+                    s.emit(
+                        "trayMenu",
+                        &json!({
+                            "key": key_s,
+                            "service": svc_s,
+                            "menuPath": mp_s,
+                            "x": x,
+                            "items": items,
+                        }),
+                    );
+                });
+            }
+        }
+        "tray.invokeMenuItem" => {
+            if let (Some(svc), Some(mp), Some(id)) = (
+                payload.get("service").and_then(Value::as_str),
+                payload.get("menuPath").and_then(Value::as_str),
+                payload.get("id").and_then(Value::as_i64),
+            ) {
+                core.tray
+                    .invoke_menu_item(svc.to_string(), mp.to_string(), id as i32);
+            }
+        }
+
+        // Calendar
+        "calendar.refresh" => core.calendar.refresh_now(),
+
+        // Theme
+        "theme.toggleDark" => {
+            let next = !core.dark_mode.load(Ordering::Relaxed);
+            core.dark_mode.store(next, Ordering::Relaxed);
+            let pal = Palette::load(next);
+            core.sink.emit("palette", &palette_json(&pal));
+            if let Ok(mut c) = core.cfg.lock() {
+                c.appearance.dark_mode = next;
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+            }
+        }
+
+        // Dock & Apps
+        "dock.setMode" => {
+            if let Some(m) = payload.get("mode").and_then(Value::as_str)
+                && let Ok(mut c) = core.cfg.lock()
+            {
+                c.dock.mode = m.to_string();
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+            }
+        }
+        "dock.pinAppAt" => {
+            if let Some(app_id) = payload.get("appId").and_then(Value::as_str)
+                && let Ok(mut c) = core.cfg.lock()
+            {
+                let mut idx = payload
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                    .unwrap_or(c.dock.pinned_apps.len());
+                if let Some(old) = c
+                    .dock
+                    .pinned_apps
+                    .iter()
+                    .position(|p| p.eq_ignore_ascii_case(app_id))
+                {
+                    c.dock.pinned_apps.remove(old);
+                    if old < idx {
+                        idx = idx.saturating_sub(1);
+                    }
+                }
+                let target = idx.min(c.dock.pinned_apps.len());
+                c.dock.pinned_apps.insert(target, app_id.to_string());
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+            }
+        }
+        "dock.unpinApp" => {
+            if let Some(app_id) = payload.get("appId").and_then(Value::as_str)
+                && let Ok(mut c) = core.cfg.lock()
+            {
+                c.dock
+                    .pinned_apps
+                    .retain(|p| !p.eq_ignore_ascii_case(app_id));
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+            }
+        }
+        "dock.activateApp" => {
+            if let Some(app_id) = payload.get("appId").and_then(Value::as_str) {
+                let st = core.umbriel_rx.borrow().clone();
+                let mut wins: Vec<_> = st
+                    .windows
+                    .iter()
+                    .filter(|w| w.scratchpad.is_empty() && w.app_id.eq_ignore_ascii_case(app_id))
+                    .cloned()
+                    .collect();
+                wins.sort_by(|a, b| a.id.cmp(&b.id));
+                if !wins.is_empty() {
+                    let cur_idx = wins.iter().position(|w| w.active).or_else(|| {
+                        let last = core.last_cycled.lock().ok()?.get(app_id).cloned()?;
+                        wins.iter().position(|w| w.id == last)
+                    });
+                    let next_idx = cur_idx.map(|i| (i + 1) % wins.len()).unwrap_or(0);
+                    let target_id = wins[next_idx].id.clone();
+                    if let Ok(mut m) = core.last_cycled.lock() {
+                        m.insert(app_id.to_string(), target_id.clone());
+                    }
+                    h.spawn(async move {
+                        let _ = umbriel::focus_window(&target_id).await;
+                    });
+                } else if let Some(app) = core.catalog.lookup(app_id) {
+                    desktop::launch_desktop_app(app, &[]);
+                } else {
+                    desktop::launch_shell_command(app_id);
+                }
+            }
+        }
+        "launcher.launch" => {
+            if let Some(app_id) = payload.get("appId").and_then(Value::as_str) {
+                if let Ok(mut c) = core.cfg.lock() {
+                    *c.launcher
+                        .launch_counts
+                        .entry(app_id.to_string())
+                        .or_insert(0) += 1;
+                    let _ = c.save();
+                    core.sink.emit("config", &config_json(&c));
+                }
+                if let Some(app) = core.catalog.lookup(app_id) {
+                    desktop::launch_desktop_app(app, &[]);
+                } else {
+                    desktop::launch_shell_command(app_id);
+                }
+            }
+        }
+        "launcher.runShell" => {
+            if let Some(cmd) = payload.get("cmd").and_then(Value::as_str) {
+                desktop::launch_shell_command(cmd);
+            }
+        }
+        "launcher.runTerminal" => {
+            if let Some(cmd) = payload.get("cmd").and_then(Value::as_str) {
+                desktop::launch_in_terminal(cmd);
+            }
+        }
+        "launcher.openUrl" => {
+            if let Some(url) = payload.get("url").and_then(Value::as_str) {
+                desktop::open_url(url);
+            }
+        }
+        "launcher.evalBangOrMath" => {
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let trimmed = query.trim();
+            let math = bangs::eval_math(trimmed);
+            let parsed = core.bangs.parse(trimmed);
+            let bang_val = parsed.as_ref().map(|p| {
+                let resolved = p.entry.as_ref().map(|e| {
+                    json!({
+                        "name": e.name,
+                        "url": BangCatalog::resolve_url(e, &p.query),
+                    })
+                });
+                json!({
+                    "trigger": p.trigger,
+                    "query": p.query,
+                    "atStart": p.at_start,
+                    "entry": resolved,
+                })
+            });
+            let suggestions: Vec<Value> = if trimmed == "!" {
+                core.bangs
+                    .suggest("", 12)
+                    .into_iter()
+                    .map(|s| json!({ "trigger": s.trigger, "name": s.name }))
+                    .collect()
+            } else if let Some(p) = &parsed
+                && p.at_start
+                && p.query.is_empty()
+            {
+                core.bangs
+                    .suggest(&p.trigger, 12)
+                    .into_iter()
+                    .map(|s| json!({ "trigger": s.trigger, "name": s.name }))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            core.sink.emit(
+                "launcherEval",
+                &json!({
+                    "query": query,
+                    "math": math,
+                    "bang": bang_val,
+                    "suggestions": suggestions,
+                }),
+            );
+        }
+
+        // Wallpaper
+        "wallpaper.refresh" => core.wallpaper.refresh_list(),
+        "wallpaper.apply" => {
+            if let Some(p) = payload.get("path").and_then(Value::as_str) {
+                let dark = core.dark_mode.load(Ordering::Relaxed);
+                core.wallpaper.apply_wallpaper(p, dark, true);
+            }
+        }
+        "wallpaper.random" => {
+            let dark = core.dark_mode.load(Ordering::Relaxed);
+            core.wallpaper.random_next(dark);
+        }
+        "wallpaper.toggleAwww" => core.wallpaper.toggle_awww(),
+        "wallpaper.toggleAutoRotate" => {
+            core.wallpaper.toggle_auto_rotate();
+        }
+
+        // Session (native logind D-Bus)
+        "session.lock" => {
+            h.spawn(async {
+                let _ = logind::lock_session().await;
+            });
+        }
+        "session.suspend" => {
+            h.spawn(async {
+                let _ = logind::suspend_system().await;
+            });
+        }
+        "session.reboot" => {
+            h.spawn(async {
+                let _ = logind::reboot_system().await;
+            });
+        }
+        "session.poweroff" => {
+            h.spawn(async {
+                let _ = logind::poweroff_system().await;
+            });
+        }
+        _ => {}
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_core_get_image(
+    core: *mut EsCore,
+    key: *const c_char,
+    out: *mut EsImageOut,
+) -> c_int {
+    if core.is_null() || key.is_null() || out.is_null() {
+        return 1;
+    }
+    let core = unsafe { &*core };
+    let key_str = parse_cstr(key);
+
+    let found: Option<(i32, i32, Vec<u8>)> = if let Some(tray_key) = key_str.strip_prefix("tray/") {
+        core.tray
+            .items_rx
+            .borrow()
+            .iter()
+            .find(|it| it.key == tray_key)
+            .and_then(|it| it.pixmap.as_ref())
+            .map(|p| (p.width, p.height, p.rgba.clone()))
+    } else if let Some(id_s) = key_str.strip_prefix("notif/")
+        && let Ok(id) = id_s.parse::<u32>()
+    {
+        core.notifications
+            .history_rx
+            .borrow()
+            .iter()
+            .find(|n| n.id == id)
+            .and_then(|n| n.image_data.as_ref())
+            .map(|img| (img.width, img.height, img.rgba.clone()))
+    } else {
+        None
+    };
+
+    if let Some((w, h, mut rgba)) = found {
+        let len = rgba.len();
+        rgba.shrink_to_fit();
+        let ptr = rgba.as_mut_ptr();
+        std::mem::forget(rgba);
+        unsafe {
+            (*out).rgba_ptr = ptr;
+            (*out).rgba_len = len;
+            (*out).width = w;
+            (*out).height = h;
+        }
+        0
+    } else {
+        1
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_core_resolve_icon(
+    core: *mut EsCore,
+    app_id: *const c_char,
+    out_buf: *mut c_char,
+    out_len: usize,
+) -> c_int {
+    if core.is_null() || app_id.is_null() || out_buf.is_null() || out_len == 0 {
+        return 1;
+    }
+    let core = unsafe { &*core };
+    let id = parse_cstr(app_id);
+    if let Some(icon) = core.catalog.icon_for_app_id(&id) {
+        let bytes = icon.as_bytes();
+        let n = bytes.len().min(out_len - 1);
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf as *mut u8, n);
+            *out_buf.add(n) = 0;
+        }
+        0
+    } else {
+        1
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_free_bytes(ptr: *mut u8, len: usize) {
+    if !ptr.is_null() && len > 0 {
+        unsafe {
+            let _ = Vec::from_raw_parts(ptr, len, len);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_core_stop(core: *mut EsCore) {
+    if !core.is_null() {
+        let boxed = unsafe { Box::from_raw(core) };
+        drop(boxed);
+    }
+}
