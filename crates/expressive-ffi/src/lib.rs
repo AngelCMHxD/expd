@@ -1320,15 +1320,37 @@ pub extern "C" fn es_core_dispatch(
             if let Some(p) = payload.get("path").and_then(Value::as_str) {
                 let dark = core.dark_mode.load(Ordering::Relaxed);
                 core.wallpaper.apply_wallpaper(p, dark, true);
+                if let Ok(mut c) = core.cfg.lock() {
+                    c.wallpaper.current = p.to_string();
+                    let _ = c.save();
+                }
             }
         }
         "wallpaper.random" => {
             let dark = core.dark_mode.load(Ordering::Relaxed);
             core.wallpaper.random_next(dark);
+            let cur = core.wallpaper.snapshot().current;
+            if !cur.is_empty()
+                && let Ok(mut c) = core.cfg.lock()
+            {
+                c.wallpaper.current = cur;
+                let _ = c.save();
+            }
         }
-        "wallpaper.toggleAwww" => core.wallpaper.toggle_awww(),
+        "wallpaper.toggleAwww" => {
+            core.wallpaper.toggle_awww();
+            let use_awww = core.wallpaper.snapshot().use_awww;
+            if let Ok(mut c) = core.cfg.lock() {
+                c.wallpaper.use_awww = use_awww;
+                let _ = c.save();
+            }
+        }
         "wallpaper.toggleAutoRotate" => {
-            core.wallpaper.toggle_auto_rotate();
+            let rot = core.wallpaper.toggle_auto_rotate();
+            if let Ok(mut c) = core.cfg.lock() {
+                c.wallpaper.auto_rotate = rot;
+                let _ = c.save();
+            }
         }
 
         // Session (native logind D-Bus)

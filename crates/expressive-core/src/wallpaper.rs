@@ -74,6 +74,12 @@ impl WallpaperHandle {
             rotate_order: cfg.rotate_order.clone(),
         };
 
+        let boot_awww = if initial.use_awww && !initial.current.is_empty() {
+            Some(initial.current.clone())
+        } else {
+            None
+        };
+
         let (tx, state_rx) = watch::channel(initial.clone());
         let handle = Arc::new(Self {
             state: Mutex::new(initial),
@@ -81,6 +87,13 @@ impl WallpaperHandle {
             state_rx,
             rt: rt.clone(),
         });
+
+        // Start awww-daemon and restore the current wallpaper on boot when animated mode is enabled.
+        if let Some(p) = boot_awww {
+            rt.spawn(async move {
+                run_awww(&p, true).await;
+            });
+        }
 
         // Background auto-rotation task (checks every 15s, triggers when elapsed >= interval)
         let h_rot = Arc::clone(&handle);
@@ -334,11 +347,16 @@ async fn run_awww(path: &str, instant: bool) {
             "0.55",
         ]);
     }
-    let _ = cmd
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .await;
+    match cmd.output().await {
+        Ok(out) if !out.status.success() => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            tracing::warn!("awww img failed ({}): {}", out.status, err.trim());
+        }
+        Err(e) => {
+            tracing::warn!("failed to run awww img: {}", e);
+        }
+        _ => {}
+    }
 }
 
 /// Generate Material 3 Expressive colors directly with `matugen` (zero Python glue!)
