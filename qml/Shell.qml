@@ -15,10 +15,18 @@ QtObject {
             || name === "qs";
     }
 
+    function isBottomOverlayName(name) {
+        return name === "launcher"
+            || name === "wallpapers"
+            || name === "session";
+    }
+
     readonly property bool isTopShade: isTopShadeName(activeOverlay)
+    readonly property bool isBottomOverlay: isBottomOverlayName(activeOverlay)
 
     // Lazy dynamic instances — destroyed on close + Core.trimHeap() to keep idle RAM flat!
     property var shadeWin: null
+    property var bottomWin: null
     property var osdWin: null
     property var toastWin: null
     property var menuWin: null
@@ -53,6 +61,16 @@ QtObject {
             }
         } else if (shadeWin) {
             shadeWin.activeShade = "";
+        }
+
+        if (isBottomOverlayName(activeOverlay)) {
+            if (!bottomWin) {
+                bottomWin = bottomComp.createObject(shellRoot, { activeOverlay: activeOverlay });
+            } else {
+                bottomWin.activeOverlay = activeOverlay;
+            }
+        } else if (bottomWin) {
+            bottomWin.activeOverlay = "";
         }
     }
 
@@ -113,7 +131,9 @@ QtObject {
         });
     }
 
-    // ── Always-Alive Chrome: TopBar + BottomDock ──
+    // ── Always-Alive Chrome: Static WallpaperLayer (standalone), TopBar + BottomDock ──
+    property WallpaperLayer wallpaperLayer: WallpaperLayer {}
+
     property TopBar topBar: TopBar {
         activeOverlay: shellRoot.activeOverlay
         onToggleOverlay: name => shellRoot.toggleOverlay(name)
@@ -140,6 +160,22 @@ QtObject {
                     shellRoot.shadeWin = null;
                 }
                 shadeObj.destroy();
+                Core.trimHeap();
+            }
+        }
+    }
+
+    property Component bottomComp: Component {
+        BottomMorphShade {
+            id: bottomObj
+            onRequestClose: shellRoot.closeOverlay()
+            onRequestOpenOverlay: name => shellRoot.openOverlay(name)
+            onRequestAppMenu: (appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX)
+            onClosedDone: {
+                if (shellRoot.bottomWin === bottomObj) {
+                    shellRoot.bottomWin = null;
+                }
+                bottomObj.destroy();
                 Core.trimHeap();
             }
         }
