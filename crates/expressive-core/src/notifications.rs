@@ -156,7 +156,7 @@ impl NotificationHandle {
         {
             let mut h = self.inner.history.lock().await;
             h.insert(0, entry.clone());
-            h.truncate(80);
+            h.truncate(50);
             let _ = self.inner.history_tx.send(h.clone());
         }
         if !self.dnd() {
@@ -291,7 +291,7 @@ impl NotifDbusServer {
             let mut h = self.inner.history.lock().await;
             h.retain(|n| n.id != id);
             h.insert(0, entry.clone());
-            h.truncate(80);
+            h.truncate(50);
             let _ = self.inner.history_tx.send(h.clone());
         }
 
@@ -387,27 +387,78 @@ fn parse_image_data(val: &Value<'_>) -> Option<NotificationImage> {
         return None;
     }
 
-    let mut rgba = vec![0u8; w * h * 4];
-    for y in 0..h {
-        let src_row = &bytes[y * stride..];
-        let dst_row = &mut rgba[y * w * 4..(y + 1) * w * 4];
-        for x in 0..w {
-            let si = x * ch;
-            let di = x * 4;
-            dst_row[di] = src_row[si];
-            dst_row[di + 1] = src_row[si + 1];
-            dst_row[di + 2] = src_row[si + 2];
-            dst_row[di + 3] = if has_alpha && ch == 4 {
-                src_row[si + 3]
-            } else {
-                255
-            };
+    // Downscale huge images (e.g. 1080p screenshots) to max 320px longest side
+    // so notification history stays light while remaining sharp for 292px BigPicture previews.
+    const MAX_DIM: usize = 320;
+    let (dst_w, dst_h) = if w > MAX_DIM || h > MAX_DIM {
+        if w >= h {
+            (MAX_DIM, ((h * MAX_DIM) / w).max(1))
+        } else {
+            (((w * MAX_DIM) / h).max(1), MAX_DIM)
+        }
+    } else {
+        (w, h)
+    };
+
+    let mut rgba = vec![0u8; dst_w * dst_h * 4];
+    if dst_w == w && dst_h == h {
+        for y in 0..h {
+            let src_row = &bytes[y * stride..];
+            let dst_row = &mut rgba[y * w * 4..(y + 1) * w * 4];
+            for x in 0..w {
+                let si = x * ch;
+                let di = x * 4;
+                dst_row[di] = src_row[si];
+                dst_row[di + 1] = src_row[si + 1];
+                dst_row[di + 2] = src_row[si + 2];
+                dst_row[di + 3] = if has_alpha && ch == 4 {
+                    src_row[si + 3]
+                } else {
+                    255
+                };
+            }
+        }
+    } else {
+        // Fast box-filtered downsample for crisp thumbnails/previews
+        for dy in 0..dst_h {
+            let y0 = (dy * h) / dst_h;
+            let y1 = (((dy + 1) * h) / dst_h).max(y0 + 1).min(h);
+            for dx in 0..dst_w {
+                let x0 = (dx * w) / dst_w;
+                let x1 = (((dx + 1) * w) / dst_w).max(x0 + 1).min(w);
+                let mut r_sum = 0u64;
+                let mut g_sum = 0u64;
+                let mut b_sum = 0u64;
+                let mut a_sum = 0u64;
+                let mut count = 0u64;
+                for sy in y0..y1 {
+                    let src_row = &bytes[sy * stride..];
+                    for sx in x0..x1 {
+                        let si = sx * ch;
+                        r_sum += src_row[si] as u64;
+                        g_sum += src_row[si + 1] as u64;
+                        b_sum += src_row[si + 2] as u64;
+                        a_sum += if has_alpha && ch == 4 {
+                            src_row[si + 3] as u64
+                        } else {
+                            255
+                        };
+                        count += 1;
+                    }
+                }
+                let di = (dy * dst_w + dx) * 4;
+                let c = count.max(1);
+                rgba[di] = (r_sum / c) as u8;
+                rgba[di + 1] = (g_sum / c) as u8;
+                rgba[di + 2] = (b_sum / c) as u8;
+                rgba[di + 3] = (a_sum / c) as u8;
+            }
         }
     }
 
     Some(NotificationImage {
-        width,
-        height,
+        width: dst_w as i32,
+        height: dst_h as i32,
         rgba,
     })
 }
