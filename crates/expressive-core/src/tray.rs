@@ -48,7 +48,7 @@ struct WatcherState {
 
 struct StatusNotifierWatcher {
     state: Arc<Mutex<WatcherState>>,
-    notify_tx: tokio::sync::Notify,
+    notify_tx: Arc<tokio::sync::Notify>,
 }
 
 #[interface(name = "org.kde.StatusNotifierWatcher")]
@@ -106,6 +106,9 @@ impl StatusNotifierWatcher {
         emitter: &SignalEmitter<'_>,
         service: &str,
     ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn status_notifier_host_registered(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
 pub struct TrayHandle {
@@ -285,9 +288,10 @@ pub fn spawn_tray(rt: &tokio::runtime::Handle) -> Arc<TrayHandle> {
         let state = Arc::new(Mutex::new(WatcherState {
             items: HashSet::new(),
         }));
+        let notify = Arc::new(tokio::sync::Notify::new());
         let watcher = StatusNotifierWatcher {
             state: Arc::clone(&state),
-            notify_tx: tokio::sync::Notify::new(),
+            notify_tx: Arc::clone(&notify),
         };
         let _ = conn
             .object_server()
@@ -299,14 +303,42 @@ pub fn spawn_tray(rt: &tokio::runtime::Handle) -> Arc<TrayHandle> {
             .is_ok();
         if owns_watcher {
             tracing::info!("Owned org.kde.StatusNotifierWatcher D-Bus service");
+            if let Ok(iface_ref) = conn
+                .object_server()
+                .interface::<_, StatusNotifierWatcher>("/StatusNotifierWatcher")
+                .await
+            {
+                let _ = StatusNotifierWatcher::status_notifier_host_registered(
+                    iface_ref.signal_emitter(),
+                )
+                .await;
+            }
         } else {
             tracing::info!("Observing existing org.kde.StatusNotifierWatcher (side-by-side)");
+            // Wake immediately when external watcher registers/unregisters items
+            let conn_sig = conn.clone();
+            let notify_sig = Arc::clone(&notify);
+            tokio::spawn(async move {
+                use zbus::export::ordered_stream::OrderedStreamExt;
+                if let Ok(proxy) = Proxy::new(
+                    &conn_sig,
+                    "org.kde.StatusNotifierWatcher",
+                    "/StatusNotifierWatcher",
+                    "org.kde.StatusNotifierWatcher",
+                )
+                .await
+                    && let Ok(mut stream) = proxy.receive_all_signals().await
+                {
+                    while stream.next().await.is_some() {
+                        notify_sig.notify_one();
+                    }
+                }
+            });
         }
 
         let mut last = Vec::new();
         let mut tick = tokio::time::interval(Duration::from_secs(3));
         loop {
-            tick.tick().await;
             let keys: Vec<String> = if owns_watcher {
                 state.lock().await.items.iter().cloned().collect()
             } else {
@@ -315,10 +347,20 @@ pub fn spawn_tray(rt: &tokio::runtime::Handle) -> Arc<TrayHandle> {
 
             let mut resolved = Vec::new();
             let mut dead = Vec::new();
+            let mut js = tokio::task::JoinSet::new();
             for key in keys {
-                match inspect_sni_item(&conn, &key).await {
-                    Ok(item) => resolved.push(item),
-                    Err(_) => dead.push(key),
+                let c = conn.clone();
+                js.spawn(async move {
+                    let res = inspect_sni_item(&c, &key).await;
+                    (key, res)
+                });
+            }
+            while let Some(joined) = js.join_next().await {
+                if let Ok((key, res)) = joined {
+                    match res {
+                        Ok(item) => resolved.push(item),
+                        Err(_) => dead.push(key),
+                    }
                 }
             }
             if owns_watcher && !dead.is_empty() {
@@ -332,6 +374,14 @@ pub fn spawn_tray(rt: &tokio::runtime::Handle) -> Arc<TrayHandle> {
             if resolved != last {
                 last = resolved.clone();
                 let _ = items_tx.send(resolved);
+            }
+
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = notify.notified() => {
+                    // Brief coalesce so simultaneous startup registrations batch into 1 update
+                    tokio::time::sleep(Duration::from_millis(35)).await;
+                }
             }
         }
     });
@@ -379,11 +429,20 @@ async fn inspect_sni_item(conn: &Connection, key: &str) -> zbus::Result<TrayItem
         .get_property("Title")
         .await
         .unwrap_or_else(|_| id.clone());
-    let icon_name: String = proxy.get_property("IconName").await.unwrap_or_default();
     let icon_theme_path: String = proxy
         .get_property("IconThemePath")
         .await
         .unwrap_or_default();
+    let mut icon_name: String = proxy.get_property("IconName").await.unwrap_or_default();
+    if !icon_name.is_empty() && !icon_name.starts_with('/') && !icon_theme_path.is_empty() {
+        for ext in ["png", "svg", "xpm"] {
+            let cand = format!("{}/{}.{}", icon_theme_path.trim_end_matches('/'), icon_name, ext);
+            if std::path::Path::new(&cand).exists() {
+                icon_name = cand;
+                break;
+            }
+        }
+    }
     let menu_path: String = proxy
         .get_property::<OwnedObjectPath>("Menu")
         .await
