@@ -529,6 +529,13 @@ impl WideTileWidget {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QsHeaderAction {
+    Wallpapers,
+    Lock,
+    Session,
+}
+
 pub struct QuickSettingsView {
     pub root: gtk4::Stack,
     bri_row: gtk4::Box,
@@ -564,6 +571,7 @@ pub struct QuickSettingsView {
     active_page: Rc<RefCell<String>>,
     on_height_change: Rc<RefCell<Option<Box<dyn Fn(f64)>>>>,
     on_tooltip: Rc<RefCell<Option<Box<dyn Fn(TooltipRequest)>>>>,
+    on_header_action: Rc<RefCell<Option<Box<dyn Fn(QsHeaderAction)>>>>,
 }
 
 impl QuickSettingsView {
@@ -591,6 +599,8 @@ impl QuickSettingsView {
         let active_page = Rc::new(RefCell::new("main".to_string()));
         let on_height_change: Rc<RefCell<Option<Box<dyn Fn(f64)>>>> = Rc::new(RefCell::new(None));
         let on_tooltip: Rc<RefCell<Option<Box<dyn Fn(TooltipRequest)>>>> =
+            Rc::new(RefCell::new(None));
+        let on_header_action: Rc<RefCell<Option<Box<dyn Fn(QsHeaderAction)>>>> =
             Rc::new(RefCell::new(None));
         let on_toggle_dark = Rc::new(on_toggle_dark);
 
@@ -634,13 +644,13 @@ impl QuickSettingsView {
             .build();
 
         let hdr_actions = [
-            (VectorIcon::Wallpaper, "Wallpapers"),
-            (VectorIcon::Settings, "Shell settings"),
-            (VectorIcon::Customize, "Customize bar & controls"),
-            (VectorIcon::SysMon, "System monitor"),
-            (VectorIcon::Lock, "Lock screen"),
+            (VectorIcon::Wallpaper, "Wallpapers", Some(QsHeaderAction::Wallpapers)),
+            (VectorIcon::Settings, "Shell settings", None),
+            (VectorIcon::Customize, "Customize bar & controls", None),
+            (VectorIcon::SysMon, "System monitor", None),
+            (VectorIcon::Lock, "Lock screen", Some(QsHeaderAction::Lock)),
         ];
-        for (icon, tip) in hdr_actions {
+        for (icon, tip, act) in hdr_actions {
             let iw = VectorIconWidget::new(icon, 16.5, 32, 32);
             let btn = gtk4::Button::builder()
                 .child(&iw.area)
@@ -649,6 +659,14 @@ impl QuickSettingsView {
                 .build();
             btn.set_cursor_from_name(Some("pointer"));
             bind_floating_tooltip(&btn, tip, &on_tooltip);
+            if let Some(a) = act {
+                let ha = Rc::clone(&on_header_action);
+                btn.connect_clicked(move |_| {
+                    if let Some(cb) = ha.borrow().as_ref() {
+                        cb(a);
+                    }
+                });
+            }
             header_row.append(&btn);
         }
 
@@ -673,6 +691,14 @@ impl QuickSettingsView {
             .build();
         pwr_btn.set_cursor_from_name(Some("pointer"));
         bind_floating_tooltip(&pwr_btn, "Session & power", &on_tooltip);
+        {
+            let ha = Rc::clone(&on_header_action);
+            pwr_btn.connect_clicked(move |_| {
+                if let Some(cb) = ha.borrow().as_ref() {
+                    cb(QsHeaderAction::Session);
+                }
+            });
+        }
         header_row.append(&pwr_btn);
 
         // 2. Brightness Slider + Circular Dark/Light Companion Button
@@ -1248,6 +1274,7 @@ impl QuickSettingsView {
             active_page,
             on_height_change,
             on_tooltip,
+            on_header_action,
         })
     }
 
@@ -1257,6 +1284,10 @@ impl QuickSettingsView {
 
     pub fn set_on_tooltip(&self, cb: impl Fn(TooltipRequest) + 'static) {
         *self.on_tooltip.borrow_mut() = Some(Box::new(cb));
+    }
+
+    pub fn set_on_header_action(&self, cb: impl Fn(QsHeaderAction) + 'static) {
+        *self.on_header_action.borrow_mut() = Some(Box::new(cb));
     }
 
     pub fn preferred_height(&self) -> f64 {

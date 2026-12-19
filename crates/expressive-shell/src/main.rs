@@ -1,30 +1,41 @@
+mod bottom_morph;
 mod cairo_helpers;
 mod calendar_shade;
 mod context_menu;
+mod dock;
 mod icons;
 mod ipc;
 mod keyboard_shade;
+mod launcher_view;
 mod media_pill;
 mod media_shade;
 mod morph;
 mod notifications_shade;
 mod osd;
 mod quick_settings;
+mod session_view;
 mod status_pill;
 mod style;
+mod thumb_cache;
 mod toasts;
 mod tooltip;
 mod topbar;
 mod tray_menu;
+mod wallpaper_layer;
+mod wallpaper_view;
 mod workspace_pill;
 
+use bottom_morph::{ActiveBottom, BottomMorphWindow};
+use dock::{BottomDockWindow, DockMode};
 use expressive_core::audio;
 use expressive_core::audio_viz;
 use expressive_core::backlight;
+use expressive_core::bangs::BangCatalog;
 use expressive_core::bluetooth;
 use expressive_core::calendar;
 use expressive_core::config::ShellConfig;
 use expressive_core::desktop::AppCatalog;
+use expressive_core::logind;
 use expressive_core::mpris;
 use expressive_core::network;
 use expressive_core::notifications::{self, NotificationEvent};
@@ -33,25 +44,42 @@ use expressive_core::theme::{self, Palette};
 use expressive_core::tray;
 use expressive_core::umbriel;
 use expressive_core::upower;
+use expressive_core::wallpaper::WallpaperHandle;
 use gtk4::glib;
 use gtk4::prelude::*;
 use ipc::IpcCommand;
+use launcher_view::{LauncherCommand, LauncherView};
 use libadwaita as adw;
 use morph::{ActiveShade, MorphShadeWindow};
+use quick_settings::QsHeaderAction;
+use session_view::SessionView;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use topbar::TopBarCallbacks;
+use wallpaper_layer::WallpaperLayerWindow;
+use wallpaper_view::WallpaperView;
 
 fn main() -> anyhow::Result<()> {
+    thumb_cache::configure_allocator();
+
+    let args: Vec<String> = std::env::args().collect();
+
+    // Short-lived out-of-process image thumbnailer (`--make-thumb <src> <dst> <w> <h>`)
+    // Runs before Tokio/GTK init so libglycin/4K decode buffers never touch the main daemon!
+    if args.len() == 6 && args[1] == "--make-thumb" {
+        let max_w: i32 = args[4].parse().unwrap_or(320);
+        let max_h: i32 = args[5].parse().unwrap_or(180);
+        thumb_cache::run_cli_make_thumb(&args[2], &args[3], max_w, max_h)?;
+        return Ok(());
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
-
-    let args: Vec<String> = std::env::args().collect();
 
     // Fast CLI IPC dispatch (`expressive-shell toggle qs`, `stats`, `test-notification`, `quit`)
     if args.len() >= 2 && !args[1].starts_with("--") {
@@ -91,6 +119,8 @@ fn main() -> anyhow::Result<()> {
     let notif_handle = notifications::spawn_notifications(&rt_handle);
     let cal_handle = Rc::new(calendar::spawn_calendar(&rt_handle));
     let tray_handle = tray::spawn_tray(&rt_handle);
+    let bang_catalog = BangCatalog::spawn(&rt_handle);
+    let wallpaper_handle = WallpaperHandle::spawn(&cfg.wallpaper, &rt_handle);
     let ipc_rx = ipc::spawn_ipc_server(&rt_handle);
 
     let app = adw::Application::builder()
@@ -138,6 +168,8 @@ fn main() -> anyhow::Result<()> {
         let dark_mode = Rc::new(Cell::new(cfg_rc.borrow().appearance.dark_mode));
         let viz_user_enabled = Rc::new(Cell::new(cfg_rc.borrow().media.visualizer_enabled));
         let shade_slot: Rc<RefCell<Option<Rc<MorphShadeWindow>>>> = Rc::new(RefCell::new(None));
+        let bottom_slot: Rc<RefCell<Option<Rc<BottomMorphWindow>>>> = Rc::new(RefCell::new(None));
+        let dock_slot: Rc<RefCell<Option<Rc<BottomDockWindow>>>> = Rc::new(RefCell::new(None));
         let bar_slot: Rc<RefCell<Option<Rc<topbar::TopBarWindow>>>> = Rc::new(RefCell::new(None));
 
         let app_catalog = Rc::new(AppCatalog::scan());
@@ -267,6 +299,7 @@ fn main() -> anyhow::Result<()> {
         let cfg_dark = Rc::clone(&cfg_rc);
         let css_dark = css_provider.clone();
         let shade_dark = Rc::clone(&shade_slot);
+        let bottom_dark = Rc::clone(&bottom_slot);
         let bar_dark = Rc::clone(&bar_slot);
         let viz_user_cb = Rc::clone(&viz_user_enabled);
         let viz_handle_cb = Rc::clone(&viz_handle);
@@ -324,6 +357,9 @@ fn main() -> anyhow::Result<()> {
                 if let Some(sh) = shade_dark.borrow().as_ref() {
                     sh.update_palette(&pal);
                 }
+                if let Some(bm) = bottom_dark.borrow().as_ref() {
+                    bm.update_palette(&pal);
+                }
                 if let Some(b) = bar_dark.borrow().as_ref() {
                     b.update_palette(&pal);
                 }
@@ -357,6 +393,216 @@ fn main() -> anyhow::Result<()> {
             qs_view,
         );
         *shade_slot.borrow_mut() = Some(Rc::clone(&shade_win));
+
+        // =====================================================================
+        // Milestone 3: Bottom Morphing Group (Launcher / Wallpapers / Session)
+        //              + BottomDock (with native Wayland DND)
+        //              + Static WallpaperLayer
+        // =====================================================================
+        let session_view = {
+            let bm_close = Rc::clone(&bottom_slot);
+            SessionView::new(rt_handle.clone(), move || {
+                if let Some(bm) = bm_close.borrow().as_ref() {
+                    bm.close();
+                }
+            })
+        };
+
+        let wallpaper_view = WallpaperView::new(
+            Arc::clone(&wallpaper_handle),
+            Rc::clone(&dark_mode),
+        );
+
+        let launcher_view = {
+            let bm_close = Rc::clone(&bottom_slot);
+            let bm_cmd = Rc::clone(&bottom_slot);
+            let sh_cmd = Rc::clone(&shade_win);
+            let nh_cmd = Arc::clone(&notif_handle);
+            let bar_cmd = Rc::clone(&bar_slot);
+            let rt_cmd = rt_handle.clone();
+            let dock_pins = Rc::clone(&dock_slot);
+            LauncherView::new(
+                &initial_palette,
+                Rc::clone(&app_catalog),
+                Arc::clone(&bang_catalog),
+                Rc::clone(&cfg_rc),
+                Arc::clone(&notif_handle),
+                Rc::clone(&context_menu_win),
+                rt_handle.clone(),
+                move || {
+                    if let Some(bm) = bm_close.borrow().as_ref() {
+                        bm.close();
+                    }
+                },
+                move |cmd| match cmd {
+                    LauncherCommand::OpenWallpapers => {
+                        if let Some(bm) = bm_cmd.borrow().as_ref() {
+                            bm.toggle(ActiveBottom::Wallpapers);
+                        }
+                    }
+                    LauncherCommand::OpenSession => {
+                        if let Some(bm) = bm_cmd.borrow().as_ref() {
+                            bm.toggle(ActiveBottom::Session);
+                        }
+                    }
+                    LauncherCommand::OpenQuickSettings => {
+                        if let Some(bm) = bm_cmd.borrow().as_ref() {
+                            bm.close();
+                        }
+                        sh_cmd.toggle(ActiveShade::QuickSettings);
+                    }
+                    LauncherCommand::OpenNotifications => {
+                        if let Some(bm) = bm_cmd.borrow().as_ref() {
+                            bm.close();
+                        }
+                        sh_cmd.toggle(ActiveShade::Notifications);
+                    }
+                    LauncherCommand::OpenCalendar => {
+                        if let Some(bm) = bm_cmd.borrow().as_ref() {
+                            bm.close();
+                        }
+                        sh_cmd.toggle(ActiveShade::Calendar);
+                    }
+                    LauncherCommand::ToggleDnd => {
+                        let next = !nh_cmd.dnd();
+                        nh_cmd.set_dnd(next);
+                        sh_cmd.qs_view.set_dnd_visual(next);
+                        sh_cmd.notifications_view.set_dnd_visual(next);
+                        if let Some(b) = bar_cmd.borrow().as_ref() {
+                            b.update_notifications_badge(nh_cmd.history_rx.borrow().len(), next);
+                        }
+                        if let Some(bm) = bm_cmd.borrow().as_ref() {
+                            bm.close();
+                        }
+                    }
+                    LauncherCommand::Lock => {
+                        if let Some(bm) = bm_cmd.borrow().as_ref() {
+                            bm.close();
+                        }
+                        rt_cmd.spawn(async {
+                            let _ = logind::lock_session().await;
+                        });
+                    }
+                    LauncherCommand::Suspend => {
+                        if let Some(bm) = bm_cmd.borrow().as_ref() {
+                            bm.close();
+                        }
+                        rt_cmd.spawn(async {
+                            let _ = logind::suspend_system().await;
+                        });
+                    }
+                    LauncherCommand::Reboot => {
+                        if let Some(bm) = bm_cmd.borrow().as_ref() {
+                            bm.close();
+                        }
+                        rt_cmd.spawn(async {
+                            let _ = logind::reboot_system().await;
+                        });
+                    }
+                    LauncherCommand::PowerOff => {
+                        if let Some(bm) = bm_cmd.borrow().as_ref() {
+                            bm.close();
+                        }
+                        rt_cmd.spawn(async {
+                            let _ = logind::poweroff_system().await;
+                        });
+                    }
+                },
+                move || {
+                    if let Some(dk) = dock_pins.borrow().as_ref() {
+                        dk.refresh_pins();
+                    }
+                },
+            )
+        };
+
+        let bottom_dock = {
+            let bm_toggle = Rc::clone(&bottom_slot);
+            BottomDockWindow::new(
+                app,
+                motion.clone(),
+                Rc::clone(&cfg_rc),
+                Rc::clone(&app_catalog),
+                Rc::clone(&context_menu_win),
+                rt_handle.clone(),
+                side_by_side,
+                move || {
+                    if let Some(bm) = bm_toggle.borrow().as_ref() {
+                        bm.toggle(ActiveBottom::Launcher);
+                    }
+                },
+            )
+        };
+        *dock_slot.borrow_mut() = Some(Rc::clone(&bottom_dock));
+
+        let bottom_morph = BottomMorphWindow::new(
+            app,
+            &font_sans_shade,
+            motion.clone(),
+            side_by_side,
+            bottom_dock.mode(),
+            launcher_view,
+            wallpaper_view,
+            session_view,
+        );
+        *bottom_slot.borrow_mut() = Some(Rc::clone(&bottom_morph));
+
+        let wallpaper_layer = WallpaperLayerWindow::new(app, side_by_side);
+
+        // In --side-by-side mode, clear MorphShadeWindow above fixed dock when DockMode::Always
+        if side_by_side && bottom_dock.mode() == DockMode::Always {
+            shade_win.set_side_by_side_bottom_margin(90);
+        }
+
+        // Keep Dock margins synced with BottomMorphWindow (and side-by-side MorphShadeWindow) when dock mode changes
+        {
+            let bm_c = Rc::clone(&bottom_morph);
+            let sh_c = Rc::clone(&shade_win);
+            bottom_dock.set_on_mode_change(move |mode| {
+                bm_c.set_dock_mode(mode);
+                if side_by_side {
+                    sh_c.set_side_by_side_bottom_margin(if mode == DockMode::Always {
+                        90
+                    } else {
+                        34
+                    });
+                }
+            });
+        }
+
+        // Wire QuickSettings header actions (Wallpapers, Lock, Session/Power)
+        {
+            let sh_c = Rc::clone(&shade_win);
+            let bm_c = Rc::clone(&bottom_morph);
+            let rt_c = rt_handle.clone();
+            shade_win.qs_view.set_on_header_action(move |act| {
+                sh_c.close();
+                match act {
+                    QsHeaderAction::Wallpapers => bm_c.toggle(ActiveBottom::Wallpapers),
+                    QsHeaderAction::Session => bm_c.toggle(ActiveBottom::Session),
+                    QsHeaderAction::Lock => {
+                        rt_c.spawn(async {
+                            let _ = logind::lock_session().await;
+                        });
+                    }
+                }
+            });
+        }
+
+        // Mutual exclusion: opening BottomMorph closes TopMorph & ContextMenu and keeps Dock revealed
+        {
+            let sh_c = Rc::clone(&shade_win);
+            let ctx_c = Rc::clone(&context_menu_win);
+            let dk_c = Rc::clone(&bottom_dock);
+            bottom_morph.set_on_state_change(move |st| {
+                let open = st != ActiveBottom::None;
+                dk_c.set_bottom_overlay_open(open);
+                if open {
+                    sh_c.close();
+                    ctx_c.close();
+                }
+            });
+        }
 
         // Full TopBar
         let sh_cal = Rc::clone(&shade_win);
@@ -402,11 +648,15 @@ fn main() -> anyhow::Result<()> {
         {
             let tb = Rc::clone(&topbar);
             let tw = Rc::clone(&toasts_win);
+            let bm = Rc::clone(&bottom_morph);
+            let dk = Rc::clone(&bottom_dock);
             shade_win.set_on_state_change(move |st| {
                 tb.set_active_shade(st);
                 tw.set_suppressed(st == ActiveShade::Notifications);
+                dk.set_top_shade_suppressed(st != ActiveShade::None);
                 if st != ActiveShade::None {
                     ctx_close_for_shade.close();
+                    bm.close();
                 }
             });
         }
@@ -437,6 +687,7 @@ fn main() -> anyhow::Result<()> {
             let css_c = css_provider.clone();
             let tb = Rc::clone(&topbar);
             let sh = Rc::clone(&shade_win);
+            let bm = Rc::clone(&bottom_morph);
             let ow = Rc::clone(&osd_win);
             let tw = Rc::clone(&toasts_win);
             glib::spawn_future_local(async move {
@@ -449,17 +700,19 @@ fn main() -> anyhow::Result<()> {
                     css_c.load_from_string(&css);
                     tb.update_palette(&pal);
                     sh.update_palette(&pal);
+                    bm.update_palette(&pal);
                     ow.update_palette(&pal);
                     tw.update_palette(&pal);
                 }
             });
         }
 
-        // Umbriel workspaces + keyboard layouts
+        // Umbriel workspaces + keyboard layouts + dock running apps
         {
             let mut rx = umbriel_rx;
             let tb = Rc::clone(&topbar);
             let sh = Rc::clone(&shade_win);
+            let dk = Rc::clone(&bottom_dock);
             glib::spawn_future_local(async move {
                 loop {
                     let st = rx.borrow().clone();
@@ -468,6 +721,24 @@ fn main() -> anyhow::Result<()> {
                         sh.keyboard_view.update(&st);
                         sh.media_view.update_umbriel(&st);
                     }
+                    dk.update_umbriel(&st);
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        // Wallpaper catalog + active state -> WallpaperView + Static WallpaperLayer
+        {
+            let mut rx = wallpaper_handle.state_rx.clone();
+            let bm = Rc::clone(&bottom_morph);
+            let wl = Rc::clone(&wallpaper_layer);
+            glib::spawn_future_local(async move {
+                loop {
+                    let st = rx.borrow().clone();
+                    bm.wallpaper_view.update(&st);
+                    wl.update(&st);
                     if rx.changed().await.is_err() {
                         break;
                     }
@@ -720,6 +991,8 @@ fn main() -> anyhow::Result<()> {
         // CLI IPC listener
         {
             let sh = Rc::clone(&shade_win);
+            let bm = Rc::clone(&bottom_morph);
+            let dk = Rc::clone(&bottom_dock);
             let nh = Arc::clone(&notif_handle);
             let rt_c = rt_handle.clone();
             let app_c = app.clone();
@@ -731,6 +1004,15 @@ fn main() -> anyhow::Result<()> {
                         IpcCommand::ToggleKeyboard => sh.toggle(ActiveShade::Keyboard),
                         IpcCommand::ToggleNotifications => sh.toggle(ActiveShade::Notifications),
                         IpcCommand::ToggleQs => sh.toggle(ActiveShade::QuickSettings),
+                        IpcCommand::ToggleLauncher => bm.toggle(ActiveBottom::Launcher),
+                        IpcCommand::ToggleWallpapers => bm.toggle(ActiveBottom::Wallpapers),
+                        IpcCommand::ToggleSession => bm.toggle(ActiveBottom::Session),
+                        IpcCommand::ToggleDock => {
+                            dk.cycle_mode();
+                        }
+                        IpcCommand::SetDockMode(m) => {
+                            dk.set_mode(DockMode::from_str(&m));
+                        }
                         IpcCommand::TestNotification => {
                             let nh = Arc::clone(&nh);
                             rt_c.spawn(async move {
@@ -743,7 +1025,10 @@ fn main() -> anyhow::Result<()> {
                                 .await;
                             });
                         }
-                        IpcCommand::CloseShade => sh.close(),
+                        IpcCommand::CloseShade => {
+                            sh.close();
+                            bm.close();
+                        }
                         IpcCommand::Quit => app_c.quit(),
                     }
                 }

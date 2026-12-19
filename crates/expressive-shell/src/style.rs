@@ -1232,6 +1232,541 @@ button.flat-icon {{
     min-height: 20px;
     color: inherit;
 }}
+
+/* ========================================================================= */
+/* Milestone 3: Reset libadwaita FlowBox child chrome (no double hover bg!)  */
+/* ========================================================================= */
+flowbox,
+flowboxchild,
+flowboxchild:hover,
+flowboxchild:active,
+flowboxchild:selected,
+flowboxchild:focus {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    padding: 0;
+    margin: 0;
+}}
+
+/* ========================================================================= */
+/* Milestone 3: Session Overlay                                              */
+/* ========================================================================= */
+.sess-title {{
+    font-size: 14px;
+    font-weight: 600;
+    color: @on_surface;
+}}
+
+.sess-hint {{
+    font-size: 11px;
+    color: @on_surface_variant;
+}}
+
+button.sess-card {{
+    background-color: @surface_container_high;
+    background-image: none;
+    color: @on_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 18px;
+    padding: 12px 8px;
+    margin: 0;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+                color 140ms cubic-bezier(0.2, 0, 0, 1),
+                border-radius 160ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.sess-card:hover {{
+    background-color: @primary_container;
+    background-image: none;
+    color: @on_primary_container;
+    border-radius: 24px;
+}}
+
+button.sess-card.danger:hover {{
+    background-color: @error;
+    background-image: none;
+    color: @on_error;
+    border-radius: 24px;
+}}
+
+.sess-card-label {{
+    font-size: 12px;
+    font-weight: 500;
+}}
+
+.sess-keycap {{
+    background-color: @surface_container_highest;
+    color: @on_surface_variant;
+    border: none;
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    transition: background-color 140ms ease, color 140ms ease;
+}}
+
+button.sess-card:hover .sess-keycap {{
+    background-color: alpha(@on_primary_container, 0.20);
+    color: @on_primary_container;
+}}
+
+button.sess-card.danger:hover .sess-keycap {{
+    background-color: alpha(@on_error, 0.20);
+    color: @on_error;
+}}
+
+/* ========================================================================= */
+/* Milestone 3: Wallpaper Picker                                             */
+/* ========================================================================= */
+.wp-title {{
+    font-size: 15px;
+    font-weight: 600;
+    color: @on_surface;
+}}
+
+button.wp-toggle-pill {{
+    background-color: @surface_container_high;
+    background-image: none;
+    color: @on_surface_variant;
+    border: none;
+    box-shadow: none;
+    border-radius: 9px;
+    padding: 0 10px;
+    margin: 0;
+    min-height: 30px;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+                color 140ms cubic-bezier(0.2, 0, 0, 1),
+                border-radius 180ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.wp-toggle-pill:hover {{
+    background-color: @surface_container_highest;
+    background-image: none;
+    color: @on_surface;
+}}
+
+button.wp-toggle-pill.active {{
+    background-color: @primary_container;
+    background-image: none;
+    color: @on_primary_container;
+    border-radius: 15px;
+}}
+
+.wp-pill-lbl {{
+    font-size: 11px;
+    font-weight: 500;
+}}
+
+button.wp-shuffle-btn {{
+    background-color: @surface_container_high;
+    background-image: none;
+    color: @on_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 15px;
+    padding: 0;
+    margin: 0;
+    min-width: 30px;
+    min-height: 30px;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+                color 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.wp-shuffle-btn:hover {{
+    background-color: @primary;
+    background-image: none;
+    color: @on_primary;
+}}
+
+button.wp-thumb-card {{
+    background-color: @surface_container_high;
+    background-image: none;
+    border: 1px solid @glass_border;
+    box-shadow: none;
+    border-radius: 14px;
+    padding: 0;
+    margin: 0;
+    transition: border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.wp-thumb-card:hover {{
+    background-image: none;
+    border-color: alpha(@primary, 0.55);
+}}
+
+button.wp-thumb-card.active {{
+    border: 2.5px solid @primary;
+}}
+
+.wp-gif-badge {{
+    background-color: alpha(@surface, 0.78);
+    color: @primary;
+    border: none;
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 9px;
+    font-weight: 700;
+}}
+
+.wp-check-badge {{
+    background-color: @primary;
+    color: @on_primary;
+    border-radius: 11px;
+}}
+
+.wp-thumb-name {{
+    background-color: alpha(@surface, 0.72);
+    color: @on_surface;
+    font-size: 11px;
+    font-weight: 500;
+    min-height: 26px;
+    padding: 0 10px;
+}}
+
+.wp-empty {{
+    color: @on_surface_variant;
+    font-size: 13px;
+}}
+
+/* ========================================================================= */
+/* Milestone 3: Unified Launcher + Bangs + Calculator                        */
+/* ========================================================================= */
+.launcher-search-bar {{
+    background-color: @surface_container_high;
+    border: 1px solid @glass_border;
+    border-radius: 23px;
+    min-height: 46px;
+    padding: 0 10px 0 16px;
+    transition: border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+.launcher-search-bar:focus-within {{
+    border: 1.5px solid @primary;
+}}
+
+entry.launcher-entry {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    color: @on_surface;
+    font-size: 14px;
+    font-weight: 400;
+    padding: 0;
+    min-height: 36px;
+}}
+
+.launcher-mode-icon {{
+    color: @primary;
+}}
+
+.launcher-mode-badge {{
+    background-color: @primary_container;
+    color: @on_primary_container;
+    border-radius: 11px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+}}
+
+button.launcher-bar-btn {{
+    background-color: transparent;
+    background-image: none;
+    color: @on_surface_variant;
+    border: none;
+    box-shadow: none;
+    border-radius: 15px;
+    padding: 0;
+    margin: 0;
+    min-width: 30px;
+    min-height: 30px;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+                color 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.launcher-bar-btn:hover {{
+    background-color: @surface_container_highest;
+    background-image: none;
+    color: @on_surface;
+}}
+
+button.launcher-cat-chip {{
+    background-color: @surface_container_high;
+    background-image: none;
+    color: @on_surface_variant;
+    border: 1px solid transparent;
+    box-shadow: none;
+    border-radius: 14px;
+    padding: 0 11px;
+    margin: 0;
+    min-height: 28px;
+    font-size: 11px;
+    font-weight: 500;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+                color 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.launcher-cat-chip:hover {{
+    background-color: @surface_container_highest;
+    background-image: none;
+    color: @on_surface;
+}}
+
+button.launcher-cat-chip.active {{
+    background-color: @primary_container;
+    background-image: none;
+    color: @on_primary_container;
+    font-weight: 600;
+    border-color: alpha(@primary, 0.40);
+}}
+
+button.launcher-grid-item {{
+    background-color: transparent;
+    background-image: none;
+    color: @on_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 14px;
+    padding: 6px 4px;
+    margin: 2px;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+                color 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.launcher-grid-item:hover {{
+    background-color: alpha(@surface_container_high, 0.80);
+    background-image: none;
+}}
+
+button.launcher-grid-item.selected,
+button.launcher-grid-item.selected:hover {{
+    background-color: alpha(@primary_container, 0.85);
+    background-image: none;
+    color: @on_primary_container;
+}}
+
+.launcher-grid-label {{
+    font-size: 11px;
+    font-weight: 400;
+}}
+
+button.launcher-grid-item.selected .launcher-grid-label {{
+    font-weight: 600;
+}}
+
+button.launcher-row {{
+    background-color: transparent;
+    background-image: none;
+    color: @on_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 14px;
+    padding: 4px 12px;
+    margin: 0;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+                color 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.launcher-row:hover {{
+    background-color: alpha(@surface_container_high, 0.80);
+    background-image: none;
+}}
+
+button.launcher-row.selected,
+button.launcher-row.selected:hover {{
+    background-color: alpha(@primary_container, 0.85);
+    background-image: none;
+    color: @on_primary_container;
+}}
+
+.launcher-row-title {{
+    font-size: 13px;
+    font-weight: 600;
+}}
+
+.launcher-row-sub {{
+    font-size: 11px;
+    color: @on_surface_variant;
+}}
+
+button.launcher-row.selected .launcher-row-sub {{
+    color: alpha(@on_primary_container, 0.80);
+}}
+
+.launcher-row-badge {{
+    background-color: alpha(@surface_container_highest, 0.80);
+    color: @on_surface_variant;
+    border-radius: 10px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 500;
+}}
+
+button.launcher-row.selected .launcher-row-badge {{
+    background-color: alpha(@primary, 0.22);
+    color: @on_primary_container;
+}}
+
+.launcher-vec-badge {{
+    background-color: @surface_container_highest;
+    color: @primary;
+    border-radius: 10px;
+}}
+
+.launcher-monogram {{
+    background-color: @primary_container;
+    color: @on_primary_container;
+    border-radius: 12px;
+    font-size: 17px;
+    font-weight: 700;
+}}
+
+.launcher-footer-bar {{
+    background-color: alpha(@surface_container_high, 0.60);
+    border-radius: 12px;
+    min-height: 32px;
+    padding: 0 8px 0 12px;
+}}
+
+.launcher-footer {{
+    font-size: 11px;
+    color: @on_surface_variant;
+}}
+
+button.launcher-footer-btn {{
+    background-color: transparent;
+    background-image: none;
+    color: @on_surface_variant;
+    border: none;
+    box-shadow: none;
+    border-radius: 12px;
+    padding: 0;
+    margin: 0;
+    min-width: 24px;
+    min-height: 24px;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+                color 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.launcher-footer-btn:hover {{
+    background-color: @surface_container_highest;
+    background-image: none;
+    color: @on_surface;
+}}
+
+/* ========================================================================= */
+/* Milestone 3: Bottom Dock                                                  */
+/* ========================================================================= */
+.dock-surface {{
+    background-color: @glass_surface;
+    border: 1px solid @glass_border;
+    transition: border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+.dock-surface.popup {{
+    border-radius: 27px;
+}}
+
+.dock-surface.fixed {{
+    border-radius: 0px;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+}}
+
+.dock-surface.drop-active {{
+    border: 1.5px solid @primary;
+}}
+
+button.dock-launcher-btn {{
+    background-color: @primary;
+    background-image: none;
+    color: @on_primary;
+    border: none;
+    box-shadow: none;
+    border-radius: 17px;
+    padding: 0;
+    margin: 0;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+                border-radius 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.dock-launcher-btn:hover {{
+    background-color: alpha(@primary, 0.90);
+    background-image: none;
+}}
+
+.dock-divider {{
+    background-color: alpha(@outline_variant, 0.70);
+}}
+
+button.dock-app-btn {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    border-radius: 17px;
+    padding: 0;
+    margin: 0;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+                border-radius 140ms cubic-bezier(0.2, 0, 0, 1);
+}}
+
+button.dock-app-btn:hover {{
+    background-color: @surface_container_high;
+    background-image: none;
+    border-radius: 12px;
+}}
+
+button.dock-app-btn.focused,
+button.dock-app-btn.focused:hover {{
+    background-color: @primary_container;
+    background-image: none;
+    border-radius: 12px;
+}}
+
+.dock-count-badge {{
+    background-color: @surface_container_highest;
+    color: @on_surface;
+    border: 1px solid @glass_border;
+    border-radius: 7.5px;
+    font-size: 9px;
+    font-weight: 700;
+}}
+
+.dock-count-badge.focused {{
+    background-color: @primary;
+    color: @on_primary;
+}}
+
+.dock-dot {{
+    border-radius: 2px;
+}}
+
+.dock-dot-active {{
+    background-color: @primary;
+}}
+
+.dock-dot-dim {{
+    background-color: @on_surface_variant;
+}}
+
+.dock-drop-indicator {{
+    background-color: @primary;
+    border-radius: 2px;
+}}
+
+.dock-monogram {{
+    background-color: @primary_container;
+    color: @on_primary_container;
+    border-radius: 7px;
+    font-size: 11px;
+    font-weight: 700;
+}}
 "#
     )
 }

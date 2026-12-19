@@ -10,6 +10,11 @@ pub enum IpcCommand {
     ToggleKeyboard,
     ToggleNotifications,
     ToggleQs,
+    ToggleLauncher,
+    ToggleWallpapers,
+    ToggleSession,
+    ToggleDock,
+    SetDockMode(String),
     TestNotification,
     CloseShade,
     Quit,
@@ -80,6 +85,27 @@ pub fn spawn_ipc_server(rt: &tokio::runtime::Handle) -> mpsc::UnboundedReceiver<
                             let _ = tx.send(IpcCommand::ToggleQs);
                             "ok:qs\n".to_string()
                         }
+                        "toggle launcher" | "launcher" => {
+                            let _ = tx.send(IpcCommand::ToggleLauncher);
+                            "ok:launcher\n".to_string()
+                        }
+                        "toggle wallpapers" | "toggle wallpaper" | "wallpapers" => {
+                            let _ = tx.send(IpcCommand::ToggleWallpapers);
+                            "ok:wallpapers\n".to_string()
+                        }
+                        "toggle session" | "toggle power" | "session" => {
+                            let _ = tx.send(IpcCommand::ToggleSession);
+                            "ok:session\n".to_string()
+                        }
+                        "toggle dock" | "dock" => {
+                            let _ = tx.send(IpcCommand::ToggleDock);
+                            "ok:dock\n".to_string()
+                        }
+                        s if s.starts_with("dock-mode ") => {
+                            let mode = s.trim_start_matches("dock-mode ").trim().to_string();
+                            let _ = tx.send(IpcCommand::SetDockMode(mode.clone()));
+                            format!("ok:dock-mode={mode}\n")
+                        }
                         "test-notification" | "testnotification" => {
                             let _ = tx.send(IpcCommand::TestNotification);
                             "ok:sent\n".to_string()
@@ -96,7 +122,7 @@ pub fn spawn_ipc_server(rt: &tokio::runtime::Handle) -> mpsc::UnboundedReceiver<
                             let _ = tx.send(IpcCommand::Quit);
                             "ok:quitting\n".to_string()
                         }
-                        _ => "err:unknown command (try: toggle calendar|media|keyboard|notifications|qs | test-notification | stats | quit)\n".to_string(),
+                        _ => "err:unknown command (try: toggle calendar|media|keyboard|notifications|qs|launcher|wallpapers|session|dock | dock-mode popup|always|off | test-notification | stats | quit)\n".to_string(),
                     };
                     let _ = write_half.write_all(reply.as_bytes()).await;
                 }

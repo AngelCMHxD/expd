@@ -52,6 +52,7 @@ pub struct MorphShadeWindow {
     cur_rect: Rc<Cell<RectF>>,
     motion: MotionConfig,
     side_by_side_bottom: bool,
+    bottom_margin: Cell<i32>,
     anims: RefCell<Vec<adw::Animation>>,
     on_state_change: RefCell<Option<Box<dyn Fn(ActiveShade)>>>,
 }
@@ -150,6 +151,7 @@ impl MorphShadeWindow {
             })),
             motion,
             side_by_side_bottom,
+            bottom_margin: Cell::new(34),
             anims: RefCell::new(Vec::new()),
             on_state_change: RefCell::new(None),
         });
@@ -264,6 +266,15 @@ impl MorphShadeWindow {
         *self.on_state_change.borrow_mut() = Some(Box::new(cb));
     }
 
+    /// In `--side-by-side` mode, keep top shades clear above the fixed Dock when `DockMode::Always`.
+    pub fn set_side_by_side_bottom_margin(&self, margin_px: i32) {
+        if self.side_by_side_bottom {
+            let m = margin_px.max(34);
+            self.bottom_margin.set(m);
+            self.window.set_margin(Edge::Bottom, m);
+        }
+    }
+
     pub fn active(&self) -> ActiveShade {
         self.active.get()
     }
@@ -283,7 +294,12 @@ impl MorphShadeWindow {
 
     fn target_rect(&self, shade: ActiveShade) -> RectF {
         let (mon_w, mon_h) = self.monitor_size();
-        let avail_h = (mon_h - 34.0).max(200.0);
+        let edge_m = if self.side_by_side_bottom {
+            self.bottom_margin.get() as f64
+        } else {
+            34.0
+        };
+        let avail_h = (mon_h - edge_m).max(200.0);
         let y_for = |h: f64| {
             if self.side_by_side_bottom {
                 (avail_h - h - 10.0).max(8.0)
