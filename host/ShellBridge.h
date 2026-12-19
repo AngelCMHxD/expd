@@ -84,7 +84,7 @@ signals:
     void ipcCommand(const QString &command);
     void toastEvent(const QVariantMap &event);
     void trayMenuReady(const QVariantMap &menu);
-    void launcherEvalReady(const QVariantMap &eval);
+    void launcherEvalReady(const QVariantMap &payload);
 
 private:
     static void rustCallback(
