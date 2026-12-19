@@ -244,17 +244,30 @@ pub fn spawn_palette_watcher(dark_mode: bool) -> watch::Receiver<Palette> {
                 tracing::warn!("Could not watch {}: {err}", watch_dir.display());
                 return;
             }
-            for res in ev_rx {
+            let mut last_raw = std::fs::read(&colors_path).ok();
+            while let Ok(res) = ev_rx.recv() {
                 let Ok(event) = res else { continue };
+                let is_write = matches!(
+                    event.kind,
+                    notify::EventKind::Create(_) | notify::EventKind::Modify(_)
+                );
+                if !is_write {
+                    continue;
+                }
                 let touches_colors = event
                     .paths
                     .iter()
                     .any(|p| p.file_name().is_some_and(|n| n == "colors.json"));
                 if touches_colors {
-                    // Brief debounce so atomic writes finish
-                    std::thread::sleep(std::time::Duration::from_millis(40));
-                    let next = Palette::load(dark_mode);
-                    let _ = tx.send(next);
+                    // Brief debounce so atomic writes finish, then drain burst events
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    while ev_rx.try_recv().is_ok() {}
+                    let raw = std::fs::read(&colors_path).ok();
+                    if raw != last_raw {
+                        last_raw = raw;
+                        let next = Palette::load(dark_mode);
+                        let _ = tx.send(next);
+                    }
                 }
             }
         })
