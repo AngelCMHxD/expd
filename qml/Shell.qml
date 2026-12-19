@@ -7,14 +7,113 @@ QtObject {
 
     property string activeOverlay: ""
 
+    function isTopShadeName(name) {
+        return name === "calendar"
+            || name === "media"
+            || name === "keyboard"
+            || name === "notifications"
+            || name === "qs";
+    }
+
+    readonly property bool isTopShade: isTopShadeName(activeOverlay)
+
+    // Lazy dynamic instances — destroyed on close + Core.trimHeap() to keep idle RAM flat!
+    property var shadeWin: null
+    property var osdWin: null
+    property var toastWin: null
+    property var menuWin: null
+
+    // OSD startup arming (suppresses initial PipeWire / Backlight state burst at boot)
+    property bool osdArmed: false
+    property real lastVolume: -1
+    property bool lastMuted: false
+    property bool lastMicMuted: false
+    property real lastBrightness: -1
+
     function toggleOverlay(name) {
+        if (menuWin) menuWin.closeMenu();
         activeOverlay = (activeOverlay === name) ? "" : name;
+    }
+
+    function openOverlay(name) {
+        if (menuWin) menuWin.closeMenu();
+        activeOverlay = name;
     }
 
     function closeOverlay() {
         activeOverlay = "";
     }
 
+    onActiveOverlayChanged: {
+        if (isTopShadeName(activeOverlay)) {
+            if (!shadeWin) {
+                shadeWin = shadeComp.createObject(shellRoot, { activeShade: activeOverlay });
+            } else {
+                shadeWin.activeShade = activeOverlay;
+            }
+        } else if (shadeWin) {
+            shadeWin.activeShade = "";
+        }
+    }
+
+    function triggerOsd(iconName, val, muted, label) {
+        if (!osdArmed) return;
+        if (activeOverlay === "qs") return; // Don't double-flash OSD while dragging QS sliders
+        if (!osdWin) {
+            osdWin = osdComp.createObject(shellRoot, {
+                osdIconName: iconName,
+                osdValue: Math.max(0, Math.min(1, val)),
+                osdIsMuted: muted,
+                osdLabel: label || (Math.round(Math.max(0, Math.min(1, val)) * 100) + "%"),
+                active: true
+            });
+        } else {
+            osdWin.show(iconName, val, muted, label);
+        }
+    }
+
+    function showContextMenu(opts) {
+        closeOverlay();
+        if (!menuWin) {
+            menuWin = menuComp.createObject(shellRoot, {
+                rootItems: opts.items || [],
+                anchorX: opts.x || 0,
+                fromBottom: (opts.fromBottom !== undefined) ? opts.fromBottom : Core.sideBySide,
+                menuKind: opts.kind || "tray",
+                trayService: opts.service || "",
+                trayMenuPath: opts.menuPath || "",
+                active: true
+            });
+        } else {
+            menuWin.openMenu(opts);
+        }
+    }
+
+    function openDockAppMenu(appId, pinned, wins, anchorX) {
+        const items = [
+            { id: "launch", label: "New Window", glyph: "󰏌", appId: appId }
+        ];
+        if (pinned) {
+            items.push({ id: "unpin", label: "Unpin from taskbar", glyph: "󰐄", appId: appId });
+        } else {
+            items.push({ id: "pin", label: "Pin to taskbar", glyph: "󰐃", appId: appId });
+        }
+        if (wins && wins.length > 0) {
+            items.push({ isSeparator: true });
+            const closeLabel = wins.length > 1 ? ("Close all (" + wins.length + ")") : "Close window";
+            const winIds = [];
+            for (let i = 0; i < wins.length; i++) winIds.push(wins[i].id);
+            items.push({ id: "closeAll", label: closeLabel, glyph: "󰅖", danger: true, winIds: winIds });
+        }
+        showContextMenu({
+            kind: "custom",
+            x: anchorX,
+            fromBottom: true,
+            items: items
+        });
+    }
+
+    // ── Always-Alive Chrome: TopBar + BottomDock ──
     property TopBar topBar: TopBar {
         activeOverlay: shellRoot.activeOverlay
         onToggleOverlay: name => shellRoot.toggleOverlay(name)
@@ -25,14 +124,174 @@ QtObject {
         bottomOverlayOpen: shellRoot.activeOverlay === "launcher"
             || shellRoot.activeOverlay === "wallpapers"
             || shellRoot.activeOverlay === "session"
+        suppressHover: Core.sideBySide && shellRoot.isTopShade
         onToggleLauncher: shellRoot.toggleOverlay("launcher")
+        onRequestAppMenu: (appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX)
     }
 
-    property Connections ipcConn: Connections {
+    // ── Lazy Components (Zero RAM when closed) ──
+    property Component shadeComp: Component {
+        TopMorphShade {
+            id: shadeObj
+            onRequestClose: shellRoot.closeOverlay()
+            onRequestOpenOverlay: name => shellRoot.openOverlay(name)
+            onClosedDone: {
+                if (shellRoot.shadeWin === shadeObj) {
+                    shellRoot.shadeWin = null;
+                }
+                shadeObj.destroy();
+                Core.trimHeap();
+            }
+        }
+    }
+
+    property Component osdComp: Component {
+        OsdPopup {
+            id: osdObj
+            onClosedDone: {
+                if (shellRoot.osdWin === osdObj) {
+                    shellRoot.osdWin = null;
+                }
+                osdObj.destroy();
+                Core.trimHeap();
+            }
+        }
+    }
+
+    property Component toastComp: Component {
+        NotificationToasts {
+            id: toastObj
+            suppressed: shellRoot.activeOverlay === "notifications"
+            onEmptyDone: {
+                if (shellRoot.toastWin === toastObj) {
+                    shellRoot.toastWin = null;
+                }
+                toastObj.destroy();
+                Core.trimHeap();
+            }
+        }
+    }
+
+    property Component menuComp: Component {
+        ContextMenu {
+            id: menuObj
+            onRequestClose: menuObj.closeMenu()
+            onItemTriggered: entry => {
+                if (!entry) return;
+                if (entry.id === "launch") {
+                    Core.dispatch("launcher.launch", { appId: entry.appId });
+                } else if (entry.id === "pin") {
+                    Core.dispatch("dock.pinAppAt", { appId: entry.appId });
+                } else if (entry.id === "unpin") {
+                    Core.dispatch("dock.unpinApp", { appId: entry.appId });
+                } else if (entry.id === "closeAll" && Array.isArray(entry.winIds)) {
+                    for (let i = 0; i < entry.winIds.length; i++) {
+                        Core.dispatch("umbriel.closeWindow", { id: entry.winIds[i] });
+                    }
+                }
+            }
+            onClosedDone: {
+                if (shellRoot.menuWin === menuObj) {
+                    shellRoot.menuWin = null;
+                }
+                menuObj.destroy();
+                Core.trimHeap();
+            }
+        }
+    }
+
+    // ── OSD Arming Timer ──
+    property Timer osdArmTimer: Timer {
+        interval: 2200
+        running: true
+        repeat: false
+        onTriggered: {
+            if (Core.audio) {
+                shellRoot.lastVolume = Number(Core.audio.volume || 0);
+                shellRoot.lastMuted = Boolean(Core.audio.muted);
+                shellRoot.lastMicMuted = Boolean(Core.audio.micMuted);
+            }
+            if (Core.backlight) {
+                shellRoot.lastBrightness = Number(Core.backlight.brightness || 1);
+            }
+            shellRoot.osdArmed = true;
+        }
+    }
+
+    // ── Core Signal Connections ──
+    property Connections coreConn: Connections {
         target: Core
+
+        function onAudioChanged() {
+            if (!Core.audio) return;
+            const vol = Number(Core.audio.volume || 0);
+            const muted = Boolean(Core.audio.muted);
+            const micMuted = Boolean(Core.audio.micMuted);
+
+            if (!shellRoot.osdArmed) {
+                shellRoot.lastVolume = vol;
+                shellRoot.lastMuted = muted;
+                shellRoot.lastMicMuted = micMuted;
+                return;
+            }
+            if (muted !== shellRoot.lastMuted) {
+                shellRoot.lastMuted = muted;
+                shellRoot.lastVolume = vol;
+                shellRoot.triggerOsd("volume", vol, muted, muted ? "Muted" : "");
+            } else if (Math.abs(vol - shellRoot.lastVolume) >= 0.008) {
+                shellRoot.lastVolume = vol;
+                shellRoot.triggerOsd("volume", vol, muted, "");
+            } else if (micMuted !== shellRoot.lastMicMuted) {
+                shellRoot.lastMicMuted = micMuted;
+                shellRoot.triggerOsd("mic", micMuted ? 0 : 1, micMuted, micMuted ? "Mic off" : "Mic on");
+            }
+        }
+
+        function onBacklightChanged() {
+            if (!Core.backlight || !Core.backlight.available) return;
+            const br = Number(Core.backlight.brightness || 0);
+            if (!shellRoot.osdArmed) {
+                shellRoot.lastBrightness = br;
+                return;
+            }
+            if (Math.abs(br - shellRoot.lastBrightness) >= 0.015) {
+                shellRoot.lastBrightness = br;
+                shellRoot.triggerOsd("brightness", br, false, "");
+            }
+        }
+
+        function onToastEvent(ev) {
+            if (!ev) return;
+            if (ev.kind === "added" && ev.entry) {
+                const isDnd = Boolean(Core.notifications && Core.notifications.dnd);
+                if (isDnd || shellRoot.activeOverlay === "notifications") return;
+                if (!shellRoot.toastWin) {
+                    shellRoot.toastWin = toastComp.createObject(shellRoot, {});
+                }
+                if (shellRoot.toastWin) {
+                    shellRoot.toastWin.pushEntry(ev.entry);
+                }
+            } else if (ev.kind === "closed" && shellRoot.toastWin) {
+                shellRoot.toastWin.markClosing(ev.id);
+            }
+        }
+
+        function onTrayMenuReady(menu) {
+            if (!menu) return;
+            shellRoot.showContextMenu({
+                kind: "tray",
+                service: menu.service || "",
+                menuPath: menu.menuPath || "",
+                x: menu.x || 0,
+                fromBottom: Core.sideBySide,
+                items: menu.items || []
+            });
+        }
+
         function onIpcCommand(cmd) {
             if (cmd === "close") {
                 shellRoot.closeOverlay();
+                if (shellRoot.menuWin) shellRoot.menuWin.closeMenu();
             } else if (cmd === "toggle launcher" || cmd === "launcher") {
                 shellRoot.toggleOverlay("launcher");
             } else if (cmd === "toggle wallpapers" || cmd === "wallpapers") {
@@ -45,6 +304,8 @@ QtObject {
                 shellRoot.toggleOverlay("calendar");
             } else if (cmd === "toggle media") {
                 shellRoot.toggleOverlay("media");
+            } else if (cmd === "toggle keyboard") {
+                shellRoot.toggleOverlay("keyboard");
             } else if (cmd === "toggle notifications" || cmd === "toggle notifs") {
                 shellRoot.toggleOverlay("notifications");
             } else if (cmd === "toggle dock" || cmd === "dock") {
