@@ -6,8 +6,20 @@ use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    fn malloc_trim(pad: usize) -> i32;
+}
+
+fn trim_heap() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
 
 const CARD_WIDTH: f64 = 356.0;
 const OVERSHOOT_PAD: f64 = 28.0;
@@ -123,7 +135,7 @@ impl NotificationToastsWindow {
             .propagate_natural_width(false)
             .propagate_natural_height(false)
             .width_request((CARD_WIDTH + OVERSHOOT_PAD + 14.0) as i32)
-            .height_request(520)
+            .height_request(640)
             .child(&fixed)
             .build();
         window.set_child(Some(&viewport));
@@ -231,6 +243,28 @@ impl NotificationToastsWindow {
         // Deduplicate by id immediately if already in stack
         self.hard_remove_toast(entry.id);
 
+        // Hard-cap total simultaneous toast widgets (including closing ones) under spam bursts
+        loop {
+            let excess_id = {
+                let s = self.st.borrow();
+                if s.toasts.len() >= 6 {
+                    s.toasts
+                        .iter()
+                        .rev()
+                        .find(|t| t.closing)
+                        .or_else(|| s.toasts.last())
+                        .map(|t| t.id)
+                } else {
+                    None
+                }
+            };
+            if let Some(id) = excess_id {
+                self.hard_remove_toast(id);
+            } else {
+                break;
+            }
+        }
+
         // Keep at most 4 active toasts (oldest exits cleanly)
         {
             let active_ids: Vec<u32> = self
@@ -322,9 +356,13 @@ impl NotificationToastsWindow {
             .build();
         x_btn.set_cursor_from_name(Some("pointer"));
         {
-            let this = Rc::clone(self);
+            let this: Weak<Self> = Rc::downgrade(self);
             let id = entry.id;
-            x_btn.connect_clicked(move |_| this.mark_closing(id));
+            x_btn.connect_clicked(move |_| {
+                if let Some(t) = this.upgrade() {
+                    t.mark_closing(id);
+                }
+            });
         }
 
         close_overlay.set_child(Some(&ring_area));
@@ -370,14 +408,16 @@ impl NotificationToastsWindow {
                 ab.set_cursor_from_name(Some("pointer"));
                 let h = Arc::clone(&self.handle);
                 let rt = self.rt.clone();
-                let this = Rc::clone(self);
+                let this: Weak<Self> = Rc::downgrade(self);
                 let id = entry.id;
                 let key = act.id.clone();
                 ab.connect_clicked(move |_| {
                     let h = Arc::clone(&h);
                     let key = key.clone();
                     rt.spawn(async move { h.invoke_action(id, &key).await });
-                    this.mark_closing(id);
+                    if let Some(t) = this.upgrade() {
+                        t.mark_closing(id);
+                    }
                 });
                 act_row.append(&ab);
             }
@@ -386,19 +426,21 @@ impl NotificationToastsWindow {
 
         // Right-click anywhere on toast to smoothly dismiss
         {
-            let this = Rc::clone(self);
+            let this: Weak<Self> = Rc::downgrade(self);
             let id = entry.id;
             let rclick = gtk4::GestureClick::builder().button(3).build();
-            rclick.connect_released(move |_, _, _, _| this.mark_closing(id));
+            rclick.connect_released(move |_, _, _, _| {
+                if let Some(t) = this.upgrade() {
+                    t.mark_closing(id);
+                }
+            });
             card.add_controller(rclick);
         }
 
-        // Measure natural height so deck stacking is pixel-accurate on frame 0
+        // Append FIRST so CSS (.toast-card padding/border/fonts) is attached before measuring!
+        self.fixed.put(&card, OVERSHOOT_PAD, PAD_TOP);
         let (_, nat_h, _, _) = card.measure(gtk4::Orientation::Vertical, CARD_WIDTH as i32);
         let card_h = (nat_h as f64).max(68.0);
-
-        // Append so newer toasts paint ON TOP of older toasts in GtkFixed's z-order
-        self.fixed.put(&card, OVERSHOOT_PAD, PAD_TOP);
 
         {
             let mut s = self.st.borrow_mut();
@@ -467,8 +509,11 @@ impl NotificationToastsWindow {
         }
         let empty = s.toasts.is_empty();
         drop(s);
-        if empty && self.window.is_visible() {
-            self.window.set_visible(false);
+        if empty {
+            if self.window.is_visible() {
+                self.window.set_visible(false);
+            }
+            glib::idle_add_local_once(trim_heap);
         } else {
             self.update_input_region();
         }
@@ -525,13 +570,17 @@ impl NotificationToastsWindow {
                 let paused = s.stack_hovered || s.stack_expanded;
 
                 let mut any_active = false;
-                let mut newly_expired = false;
+                let mut needs_recompute = false;
 
                 for item in &mut s.toasts {
-                    // Refresh live allocated height if realized
-                    let alloc_h = item.card.height() as f64;
-                    if alloc_h > 40.0 && (alloc_h - item.card_h).abs() > 1.0 {
-                        item.card_h = alloc_h;
+                    // Refresh live outer border-box height (NOTE: `card.height()` excludes
+                    // CSS padding+border in GTK4, whereas `measure()` returns full outer height!)
+                    let (_, nat_h, _, _) =
+                        item.card.measure(gtk4::Orientation::Vertical, CARD_WIDTH as i32);
+                    let outer_h = nat_h as f64;
+                    if outer_h > 40.0 && (outer_h - item.card_h).abs() > 1.0 {
+                        item.card_h = outer_h;
+                        needs_recompute = true;
                     }
 
                     if item.closing {
@@ -550,7 +599,7 @@ impl NotificationToastsWindow {
                                 item.close_elapsed = 0.0;
                                 item.scale.target = 0.84;
                                 item.opacity.target = 0.0;
-                                newly_expired = true;
+                                needs_recompute = true;
                             }
                         }
                         any_active = true; // Keep clock running while any toast is alive (paused or counting)
@@ -563,7 +612,7 @@ impl NotificationToastsWindow {
                     item.content_opacity.step(dt, 520.0, 0.95, 0.004);
                 }
 
-                if newly_expired {
+                if needs_recompute {
                     recompute_targets(&mut s);
                 }
 
