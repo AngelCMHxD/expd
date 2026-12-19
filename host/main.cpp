@@ -1,0 +1,105 @@
+#include "ImageProvider.h"
+#include "LayerWindow.h"
+#include "ShellBridge.h"
+#include "expressive_ffi.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QUrl>
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#ifdef __linux__
+#include <malloc.h>
+#endif
+
+static QString findQmlRoot(const QString &appDir)
+{
+    const QString env = qEnvironmentVariable("EXPRESSIVE_QML_DIR");
+    if (!env.isEmpty() && QFileInfo::exists(env + QStringLiteral("/Shell.qml"))) {
+        return env;
+    }
+    const QStringList candidates = {
+        appDir + QStringLiteral("/qml"),
+        appDir + QStringLiteral("/../qml"),
+        QDir::currentPath() + QStringLiteral("/qml"),
+    };
+    for (const QString &c : candidates) {
+        if (QFileInfo::exists(c + QStringLiteral("/Shell.qml"))) {
+            return QFileInfo(c).canonicalFilePath();
+        }
+    }
+    return QDir::currentPath() + QStringLiteral("/qml");
+}
+
+int main(int argc, char *argv[])
+{
+#ifdef __linux__
+    mallopt(M_ARENA_MAX, 2);
+    mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+#endif
+
+    // Fast-path CLI IPC client (`expressive-shell toggle launcher`, `stats`, `quit`, ...)
+    if (argc >= 2 && argv[1][0] != '-') {
+        std::string cmd;
+        for (int i = 1; i < argc; ++i) {
+            if (i > 1) cmd += ' ';
+            cmd += argv[i];
+        }
+        char reply[1024] = {};
+        if (es_send_cli_ipc(cmd.c_str(), reply, sizeof(reply)) == 0) {
+            std::printf("%s\n", reply);
+            return 0;
+        }
+        std::fprintf(stderr, "expressive-shell IPC error: daemon not running\n");
+        return 1;
+    }
+
+    bool sideBySide = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--side-by-side") == 0) {
+            sideBySide = true;
+        }
+    }
+
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QGuiApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("expressive-shell"));
+    app.setOrganizationName(QStringLiteral("expressive-shell"));
+    app.setQuitOnLastWindowClosed(false);
+
+    qmlRegisterType<LayerWindow>("Expressive", 1, 0, "LayerWindow");
+
+    ShellBridge bridge(sideBySide);
+    bridge.start();
+
+    QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("expressive"), new ExpressiveImageProvider(&bridge));
+    engine.rootContext()->setContextProperty(QStringLiteral("Core"), &bridge);
+
+    const QString qmlRoot = findQmlRoot(QCoreApplication::applicationDirPath());
+    engine.addImportPath(qmlRoot);
+
+    const QUrl entryUrl = QUrl::fromLocalFile(qmlRoot + QStringLiteral("/Shell.qml"));
+    QObject::connect(
+        &engine,
+        &QQmlApplicationEngine::objectCreationFailed,
+        &app,
+        []() { QCoreApplication::exit(1); },
+        Qt::QueuedConnection
+    );
+    engine.load(entryUrl);
+
+    if (engine.rootObjects().isEmpty()) {
+        std::fprintf(stderr, "Failed to load %s\n", entryUrl.toString().toUtf8().constData());
+        return 1;
+    }
+
+    return app.exec();
+}

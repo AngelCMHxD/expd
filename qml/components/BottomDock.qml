@@ -1,0 +1,500 @@
+import QtQuick
+import QtQuick.Layouts
+import Expressive 1.0
+import "../theme"
+
+// Exact v1 Expressive BottomDock using public LayerShellQt + QRegion input mask!
+LayerWindow {
+    id: dock
+
+    property bool bottomOverlayOpen: false
+    signal toggleLauncher()
+
+    readonly property string dockMode: (Core.config && Core.config.dockMode) ? Core.config.dockMode : "popup"
+    readonly property bool isPopupMode: dockMode === "popup"
+    readonly property bool isOff: dockMode === "off"
+    readonly property bool isFullscreen: Boolean(Core.umbriel && Core.umbriel.hasFullscreen)
+
+    property bool hovered: false
+    readonly property bool revealed: !isOff
+        && (!isPopupMode || (hovered && !isFullscreen) || bottomOverlayOpen)
+        && (!isFullscreen || bottomOverlayOpen)
+
+    layerVisible: !isOff
+    anchorBottom: true
+    anchorLeft: true
+    anchorRight: true
+    marginBottom: Core.sideBySide ? 34 : 0
+    height: isPopupMode ? 74 : 54
+    exclusiveZone: (!Core.sideBySide && dockMode === "always") ? 54 : -1
+    layer: "overlay"
+    keyboardFocus: "none"
+    scope: "expressive-dock"
+
+    // Native Qt6 QWindow::setMask(QRegion) -> wl_surface.set_input_region!
+    // In Popup mode: 6px trigger strip when hidden; full stationary pill footprint when revealed.
+    maskEnabled: isPopupMode || isFullscreen
+    maskRect: {
+        if (isFullscreen && !revealed) {
+            return Qt.rect(0, 0, 0, 0);
+        }
+        if (revealed) {
+            const w = Math.min(dock.width, Math.max(240, Math.round(surface.width) + 20));
+            const x = Math.max(0, Math.round((dock.width - w) / 2));
+            return Qt.rect(x, 0, w, dock.height);
+        }
+        const stripH = Core.sideBySide ? 10 : 6;
+        return Qt.rect(0, Math.max(0, dock.height - stripH), Math.max(1, dock.width), stripH);
+    }
+
+    ListModel { id: pinnedModel }
+    ListModel { id: unpinnedModel }
+
+    readonly property var allWindows: (Core.umbriel && Core.umbriel.windows) ? Core.umbriel.windows : []
+
+    function syncDockModels() {
+        const pins = (Core.config && Core.config.pinnedApps) ? Core.config.pinnedApps : [];
+        const pinSet = {};
+        for (let i = 0; i < pins.length; i++) {
+            pinSet[String(pins[i]).toLowerCase()] = true;
+        }
+        // Incremental pinnedModel
+        for (let i = pinnedModel.count - 1; i >= 0; i--) {
+            if (!pinSet[String(pinnedModel.get(i).appId).toLowerCase()]) {
+                pinnedModel.remove(i);
+            }
+        }
+        for (let target = 0; target < pins.length; target++) {
+            const id = String(pins[target]);
+            let cur = -1;
+            for (let j = target; j < pinnedModel.count; j++) {
+                if (String(pinnedModel.get(j).appId).toLowerCase() === id.toLowerCase()) {
+                    cur = j;
+                    break;
+                }
+            }
+            if (cur === -1) {
+                pinnedModel.insert(target, { appId: id });
+            } else if (cur !== target) {
+                pinnedModel.move(cur, target, 1);
+            }
+        }
+
+        // Incremental unpinnedModel (preserves stable order across focus changes!)
+        const wins = (Core.umbriel && Core.umbriel.windows) ? Core.umbriel.windows : [];
+        const present = {};
+        const order = [];
+        for (let i = 0; i < wins.length; i++) {
+            const w = wins[i];
+            if (!w.appId || w.scratchpad) continue;
+            const lo = String(w.appId).toLowerCase();
+            if (!pinSet[lo] && !present[lo]) {
+                present[lo] = w.appId;
+                order.push(w.appId);
+            }
+        }
+        for (let i = unpinnedModel.count - 1; i >= 0; i--) {
+            if (!present[String(unpinnedModel.get(i).appId).toLowerCase()]) {
+                unpinnedModel.remove(i);
+            }
+        }
+        for (let i = 0; i < order.length; i++) {
+            const id = String(order[i]);
+            let exists = false;
+            for (let j = 0; j < unpinnedModel.count; j++) {
+                if (String(unpinnedModel.get(j).appId).toLowerCase() === id.toLowerCase()) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                unpinnedModel.append({ appId: id });
+            }
+        }
+    }
+
+    Connections {
+        target: Core
+        function onConfigChanged() { dock.syncDockModels(); }
+        function onUmbrielChanged() { dock.syncDockModels(); }
+    }
+    Component.onCompleted: syncDockModels()
+
+    function appWindows(appId) {
+        const lo = String(appId || "").toLowerCase();
+        const out = [];
+        for (let i = 0; i < allWindows.length; i++) {
+            const w = allWindows[i];
+            if (!w.scratchpad && String(w.appId || "").toLowerCase() === lo) {
+                out.push(w);
+            }
+        }
+        return out;
+    }
+
+    function isAppFocused(appId) {
+        const wins = appWindows(appId);
+        for (let i = 0; i < wins.length; i++) {
+            if (wins[i].active || wins[i].focused) return true;
+        }
+        return false;
+    }
+
+    function activeDotIdx(appId) {
+        const wins = appWindows(appId);
+        for (let i = 0; i < wins.length; i++) {
+            if (wins[i].active || wins[i].focused) return Math.min(2, i);
+        }
+        return 0;
+    }
+
+    // Bottom hover strip + stationary reveal footprint
+    Item {
+        anchors.fill: parent
+
+        Item {
+            id: triggerStrip
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: Core.sideBySide ? 10 : 6
+            HoverHandler { id: triggerHover }
+        }
+
+        Item {
+            id: popupZone
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            width: surface.width + 16
+            height: 68
+            HoverHandler { id: zoneHover }
+        }
+
+        readonly property bool pointerInside: triggerHover.hovered || zoneHover.hovered || surfaceHover.hovered
+        onPointerInsideChanged: {
+            if (pointerInside) {
+                hideTimer.stop();
+                dock.hovered = true;
+            } else {
+                hideTimer.restart();
+            }
+        }
+
+        Timer {
+            id: hideTimer
+            interval: 320
+            onTriggered: {
+                if (!parent.pointerInside) dock.hovered = false;
+            }
+        }
+
+        Rectangle {
+            id: surface
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: dock.isPopupMode ? 10 : 0
+            width: dock.isPopupMode
+                ? Math.min(parent.width - 32, dockRow.implicitWidth + 32)
+                : parent.width
+            height: 54
+            radius: dock.isPopupMode ? 27 : 0
+            color: Theme.glassSurface
+            border.width: 1
+            border.color: Theme.glassBorder
+
+            Behavior on width {
+                SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 }
+            }
+            Behavior on radius { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            Behavior on anchors.bottomMargin { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+
+            HoverHandler { id: surfaceHover }
+
+            transformOrigin: Item.Bottom
+            transform: Translate { id: dockTranslate; y: dock.revealed ? 0 : (dock.isPopupMode ? 74 : 56) }
+            state: dock.revealed ? "shown" : "hidden"
+
+            states: [
+                State {
+                    name: "shown"
+                    PropertyChanges { target: surface; scale: 1.0 }
+                    PropertyChanges { target: dockTranslate; y: 0 }
+                    PropertyChanges { target: iconsTranslate; y: 0 }
+                },
+                State {
+                    name: "hidden"
+                    PropertyChanges { target: surface; scale: dock.isPopupMode ? 0.82 : 1.0 }
+                    PropertyChanges { target: dockTranslate; y: dock.isPopupMode ? 74 : 56 }
+                    PropertyChanges { target: iconsTranslate; y: 12 }
+                }
+            ]
+
+            transitions: [
+                Transition {
+                    from: "hidden"; to: "shown"
+                    ParallelAnimation {
+                        SpringAnimation { target: dockTranslate; property: "y"; spring: 7.8; damping: 0.34; epsilon: 0.05 }
+                        SpringAnimation { target: surface; property: "scale"; spring: 7.8; damping: 0.34; epsilon: 0.004 }
+                        SpringAnimation { target: iconsTranslate; property: "y"; spring: 9.0; damping: 0.38; epsilon: 0.05 }
+                    }
+                },
+                Transition {
+                    from: "shown"; to: "hidden"
+                    ParallelAnimation {
+                        NumberAnimation { target: dockTranslate; property: "y"; duration: 170; easing.type: Easing.InCubic }
+                        NumberAnimation { target: surface; property: "scale"; duration: 160; easing.type: Easing.InCubic }
+                        NumberAnimation { target: iconsTranslate; property: "y"; duration: 150; easing.type: Easing.InCubic }
+                    }
+                }
+            ]
+
+            RowLayout {
+                id: dockRow
+                anchors.centerIn: parent
+                spacing: 10
+                transform: Translate { id: iconsTranslate; y: 0 }
+
+                // Accent Pill Launcher Button
+                Rectangle {
+                    Layout.preferredWidth: 46
+                    Layout.preferredHeight: 34
+                    radius: launcherMouse.pressed ? Theme.radiusMedium : 17
+                    color: Theme.primary
+
+                    scale: launcherMouse.pressed ? 0.92 : (launcherMouse.containsMouse ? 1.07 : 1.0)
+                    Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                    Behavior on radius { NumberAnimation { duration: Motion.fast } }
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "󰀻"
+                        color: Theme.fgPrimary
+                        font.family: Theme.fontMono
+                        font.pixelSize: 18
+                    }
+
+                    MouseArea {
+                        id: launcherMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: dock.toggleLauncher()
+                    }
+                }
+
+                // Divider
+                Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 22
+                    color: Theme.alpha(Theme.outlineVariant, 0.7)
+                }
+
+                // Pinned apps
+                Repeater {
+                    model: pinnedModel
+                    delegate: Item {
+                        id: pinSlot
+                        required property string appId
+                        readonly property var wins: dock.appWindows(appId)
+                        readonly property int winCount: wins.length
+                        readonly property bool focused: dock.isAppFocused(appId)
+                        readonly property int activeDot: dock.activeDotIdx(appId)
+
+                        Layout.preferredWidth: 40
+                        Layout.preferredHeight: 42
+
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.top: parent.top
+                            anchors.topMargin: 2
+                            width: 34
+                            height: 34
+                            radius: pinM.containsMouse ? 12 : 17
+                            color: pinSlot.focused
+                                ? Theme.primaryContainer
+                                : (pinM.containsMouse ? Theme.surfaceContainerHigh : "transparent")
+                            scale: pinM.pressed ? 0.88 : (pinM.containsMouse ? 1.14 : 1.0)
+                            Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                            Behavior on radius { NumberAnimation { duration: Motion.fast } }
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                            AppIcon {
+                                anchors.centerIn: parent
+                                width: 24
+                                height: 24
+                                appId: pinSlot.appId
+                                selected: pinSlot.focused
+                                badgeRadius: 7
+                                fontPixelSize: 11
+                            }
+
+                            Rectangle {
+                                visible: pinSlot.winCount > 1
+                                anchors.top: parent.top
+                                anchors.right: parent.right
+                                anchors.topMargin: -3
+                                anchors.rightMargin: -4
+                                height: 15
+                                width: Math.max(15, pinBadgeTxt.implicitWidth + 7)
+                                radius: 7.5
+                                color: pinSlot.focused ? Theme.primary : Theme.surfaceContainerHighest
+                                border.width: 1
+                                border.color: Theme.glassBorder
+
+                                Text {
+                                    id: pinBadgeTxt
+                                    anchors.centerIn: parent
+                                    text: pinSlot.winCount > 9 ? "9+" : String(pinSlot.winCount)
+                                    color: pinSlot.focused ? Theme.fgPrimary : Theme.fgSurface
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 9
+                                    font.weight: Font.Bold
+                                }
+                            }
+                        }
+
+                        Row {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 1
+                            spacing: 2
+
+                            Repeater {
+                                model: Math.min(3, pinSlot.winCount)
+                                delegate: Rectangle {
+                                    required property int index
+                                    readonly property bool isDotActive: index === pinSlot.activeDot
+                                    height: 3
+                                    width: pinSlot.winCount > 1
+                                        ? (isDotActive ? (pinSlot.focused ? 12 : 8) : 4)
+                                        : (pinSlot.focused ? 16 : 6)
+                                    radius: 2
+                                    color: pinSlot.winCount > 1
+                                        ? (isDotActive ? (pinSlot.focused ? Theme.primary : Theme.alpha(Theme.primary, 0.72)) : Theme.fgSurfaceVariant)
+                                        : (pinSlot.focused ? Theme.primary : Theme.fgSurfaceVariant)
+                                    Behavior on width { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                }
+                            }
+                        }
+
+                        MouseArea {
+                            id: pinM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Core.dispatch("dock.activateApp", { appId: pinSlot.appId })
+                        }
+                    }
+                }
+
+                // Divider before unpinned running apps
+                Rectangle {
+                    visible: unpinnedModel.count > 0
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 22
+                    color: Theme.alpha(Theme.outlineVariant, 0.7)
+                }
+
+                // Unpinned running apps
+                Repeater {
+                    model: unpinnedModel
+                    delegate: Item {
+                        id: runSlot
+                        required property string appId
+                        readonly property var wins: dock.appWindows(appId)
+                        readonly property int winCount: wins.length
+                        readonly property bool focused: dock.isAppFocused(appId)
+                        readonly property int activeDot: dock.activeDotIdx(appId)
+
+                        Layout.preferredWidth: 40
+                        Layout.preferredHeight: 42
+
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.top: parent.top
+                            anchors.topMargin: 2
+                            width: 34
+                            height: 34
+                            radius: runM.containsMouse ? 12 : 17
+                            color: runSlot.focused
+                                ? Theme.primaryContainer
+                                : (runM.containsMouse ? Theme.surfaceContainerHigh : "transparent")
+                            scale: runM.pressed ? 0.88 : (runM.containsMouse ? 1.14 : 1.0)
+                            Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                            Behavior on radius { NumberAnimation { duration: Motion.fast } }
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                            AppIcon {
+                                anchors.centerIn: parent
+                                width: 24
+                                height: 24
+                                appId: runSlot.appId
+                                selected: runSlot.focused
+                                badgeRadius: 7
+                                fontPixelSize: 11
+                            }
+
+                            Rectangle {
+                                visible: runSlot.winCount > 1
+                                anchors.top: parent.top
+                                anchors.right: parent.right
+                                anchors.topMargin: -3
+                                anchors.rightMargin: -4
+                                height: 15
+                                width: Math.max(15, runBadgeTxt.implicitWidth + 7)
+                                radius: 7.5
+                                color: runSlot.focused ? Theme.primary : Theme.surfaceContainerHighest
+                                border.width: 1
+                                border.color: Theme.glassBorder
+
+                                Text {
+                                    id: runBadgeTxt
+                                    anchors.centerIn: parent
+                                    text: runSlot.winCount > 9 ? "9+" : String(runSlot.winCount)
+                                    color: runSlot.focused ? Theme.fgPrimary : Theme.fgSurface
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 9
+                                    font.weight: Font.Bold
+                                }
+                            }
+                        }
+
+                        Row {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 1
+                            spacing: 2
+
+                            Repeater {
+                                model: Math.min(3, runSlot.winCount)
+                                delegate: Rectangle {
+                                    required property int index
+                                    readonly property bool isDotActive: index === runSlot.activeDot
+                                    height: 3
+                                    width: runSlot.winCount > 1
+                                        ? (isDotActive ? (runSlot.focused ? 12 : 8) : 4)
+                                        : (runSlot.focused ? 16 : 6)
+                                    radius: 2
+                                    color: runSlot.winCount > 1
+                                        ? (isDotActive ? (runSlot.focused ? Theme.primary : Theme.alpha(Theme.primary, 0.72)) : Theme.fgSurfaceVariant)
+                                        : (runSlot.focused ? Theme.primary : Theme.fgSurfaceVariant)
+                                    Behavior on width { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                }
+                            }
+                        }
+
+                        MouseArea {
+                            id: runM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Core.dispatch("dock.activateApp", { appId: runSlot.appId })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

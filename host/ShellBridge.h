@@ -1,0 +1,120 @@
+#pragma once
+
+#include "expressive_ffi.h"
+
+#include <QObject>
+#include <QString>
+#include <QVariantList>
+#include <QVariantMap>
+
+class ShellBridge : public QObject
+{
+    Q_OBJECT
+
+    Q_PROPERTY(bool sideBySide READ sideBySide CONSTANT)
+    Q_PROPERTY(QVariantMap palette READ palette NOTIFY paletteChanged)
+    Q_PROPERTY(QVariantMap config READ config NOTIFY configChanged)
+    Q_PROPERTY(QVariantMap umbriel READ umbriel NOTIFY umbrielChanged)
+    Q_PROPERTY(QVariantMap audio READ audio NOTIFY audioChanged)
+    Q_PROPERTY(QVariantList spectrum READ spectrum NOTIFY spectrumChanged)
+    Q_PROPERTY(QVariantMap media READ media NOTIFY mediaChanged)
+    Q_PROPERTY(QVariantMap backlight READ backlight NOTIFY backlightChanged)
+    Q_PROPERTY(QVariantMap battery READ battery NOTIFY batteryChanged)
+    Q_PROPERTY(QVariantMap network READ network NOTIFY networkChanged)
+    Q_PROPERTY(QVariantMap bluetooth READ bluetooth NOTIFY bluetoothChanged)
+    Q_PROPERTY(QVariantMap power READ power NOTIFY powerChanged)
+    Q_PROPERTY(QVariantMap notifications READ notifications NOTIFY notificationsChanged)
+    Q_PROPERTY(QVariantList tray READ tray NOTIFY trayChanged)
+    Q_PROPERTY(QVariantMap calendar READ calendar NOTIFY calendarChanged)
+    Q_PROPERTY(QVariantMap wallpaper READ wallpaper NOTIFY wallpaperChanged)
+    Q_PROPERTY(QVariantList apps READ apps NOTIFY appsChanged)
+    Q_PROPERTY(QVariantMap stats READ stats NOTIFY statsChanged)
+
+public:
+    explicit ShellBridge(bool sideBySide, QObject *parent = nullptr);
+    ~ShellBridge() override;
+
+    void start();
+    EsCore *rawCore() const { return m_core; }
+
+    bool sideBySide() const { return m_sideBySide; }
+    QVariantMap palette() const { return m_palette; }
+    QVariantMap config() const { return m_config; }
+    QVariantMap umbriel() const { return m_umbriel; }
+    QVariantMap audio() const { return m_audio; }
+    QVariantList spectrum() const { return m_spectrum; }
+    QVariantMap media() const { return m_media; }
+    QVariantMap backlight() const { return m_backlight; }
+    QVariantMap battery() const { return m_battery; }
+    QVariantMap network() const { return m_network; }
+    QVariantMap bluetooth() const { return m_bluetooth; }
+    QVariantMap power() const { return m_power; }
+    QVariantMap notifications() const { return m_notifications; }
+    QVariantList tray() const { return m_tray; }
+    QVariantMap calendar() const { return m_calendar; }
+    QVariantMap wallpaper() const { return m_wallpaper; }
+    QVariantList apps() const { return m_apps; }
+    QVariantMap stats() const { return m_stats; }
+
+    Q_INVOKABLE void dispatch(const QString &action, const QVariantMap &payload = {});
+    Q_INVOKABLE QString resolveIcon(const QString &appId) const;
+    Q_INVOKABLE void copyToClipboard(const QString &text) const;
+    Q_INVOKABLE void trimHeap() const;
+    Q_INVOKABLE void quit() const;
+
+signals:
+    void paletteChanged();
+    void configChanged();
+    void umbrielChanged();
+    void audioChanged();
+    void spectrumChanged();
+    void mediaChanged();
+    void backlightChanged();
+    void batteryChanged();
+    void networkChanged();
+    void bluetoothChanged();
+    void powerChanged();
+    void notificationsChanged();
+    void trayChanged();
+    void calendarChanged();
+    void wallpaperChanged();
+    void appsChanged();
+    void statsChanged();
+
+    void ipcCommand(const QString &command);
+    void toastEvent(const QVariantMap &event);
+    void trayMenuReady(const QVariantMap &menu);
+    void launcherEvalReady(const QVariantMap &eval);
+
+private:
+    static void rustCallback(
+        void *userData,
+        const char *topicPtr,
+        size_t topicLen,
+        const char *jsonPtr,
+        size_t jsonLen
+    );
+
+    void handleEventOnMain(const QByteArray &topic, const QByteArray &jsonBytes);
+
+    bool m_sideBySide = false;
+    EsCore *m_core = nullptr;
+
+    QVariantMap m_palette;
+    QVariantMap m_config;
+    QVariantMap m_umbriel;
+    QVariantMap m_audio;
+    QVariantList m_spectrum;
+    QVariantMap m_media;
+    QVariantMap m_backlight;
+    QVariantMap m_battery;
+    QVariantMap m_network;
+    QVariantMap m_bluetooth;
+    QVariantMap m_power;
+    QVariantMap m_notifications;
+    QVariantList m_tray;
+    QVariantMap m_calendar;
+    QVariantMap m_wallpaper;
+    QVariantList m_apps;
+    QVariantMap m_stats;
+};

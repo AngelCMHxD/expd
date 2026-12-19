@@ -1,0 +1,112 @@
+#pragma once
+
+#include <QMargins>
+#include <QQmlParserStatus>
+#include <QQuickWindow>
+#include <QRect>
+#include <QRegion>
+#include <QString>
+
+class LayerWindow : public QQuickWindow, public QQmlParserStatus
+{
+    Q_OBJECT
+    Q_INTERFACES(QQmlParserStatus)
+
+    Q_PROPERTY(bool layerVisible READ layerVisible WRITE setLayerVisible NOTIFY layerVisibleChanged)
+    Q_PROPERTY(bool anchorTop READ anchorTop WRITE setAnchorTop NOTIFY layoutPropsChanged)
+    Q_PROPERTY(bool anchorBottom READ anchorBottom WRITE setAnchorBottom NOTIFY layoutPropsChanged)
+    Q_PROPERTY(bool anchorLeft READ anchorLeft WRITE setAnchorLeft NOTIFY layoutPropsChanged)
+    Q_PROPERTY(bool anchorRight READ anchorRight WRITE setAnchorRight NOTIFY layoutPropsChanged)
+
+    Q_PROPERTY(int marginTop READ marginTop WRITE setMarginTop NOTIFY layoutPropsChanged)
+    Q_PROPERTY(int marginBottom READ marginBottom WRITE setMarginBottom NOTIFY layoutPropsChanged)
+    Q_PROPERTY(int marginLeft READ marginLeft WRITE setMarginLeft NOTIFY layoutPropsChanged)
+    Q_PROPERTY(int marginRight READ marginRight WRITE setMarginRight NOTIFY layoutPropsChanged)
+
+    Q_PROPERTY(int exclusiveZone READ exclusiveZone WRITE setExclusiveZone NOTIFY layoutPropsChanged)
+    Q_PROPERTY(QString layer READ layer WRITE setLayer NOTIFY layoutPropsChanged)
+    Q_PROPERTY(QString keyboardFocus READ keyboardFocus WRITE setKeyboardFocus NOTIFY layoutPropsChanged)
+    Q_PROPERTY(QString scope READ scope WRITE setScope NOTIFY layoutPropsChanged)
+
+    Q_PROPERTY(bool maskEnabled READ maskEnabled WRITE setMaskEnabled NOTIFY maskChanged)
+    Q_PROPERTY(QRect maskRect READ maskRect WRITE setMaskRect NOTIFY maskChanged)
+
+public:
+    explicit LayerWindow(QWindow *parent = nullptr);
+    ~LayerWindow() override = default;
+
+    void classBegin() override {}
+    void componentComplete() override;
+
+    bool layerVisible() const { return m_layerVisible; }
+    void setLayerVisible(bool v);
+
+    bool anchorTop() const { return m_anchorTop; }
+    void setAnchorTop(bool v);
+    bool anchorBottom() const { return m_anchorBottom; }
+    void setAnchorBottom(bool v);
+    bool anchorLeft() const { return m_anchorLeft; }
+    void setAnchorLeft(bool v);
+    bool anchorRight() const { return m_anchorRight; }
+    void setAnchorRight(bool v);
+
+    int marginTop() const { return m_marginTop; }
+    void setMarginTop(int v);
+    int marginBottom() const { return m_marginBottom; }
+    void setMarginBottom(int v);
+    int marginLeft() const { return m_marginLeft; }
+    void setMarginLeft(int v);
+    int marginRight() const { return m_marginRight; }
+    void setMarginRight(int v);
+
+    int exclusiveZone() const { return m_exclusiveZone; }
+    void setExclusiveZone(int v);
+
+    QString layer() const { return m_layer; }
+    void setLayer(const QString &v);
+
+    QString keyboardFocus() const { return m_keyboardFocus; }
+    void setKeyboardFocus(const QString &v);
+
+    QString scope() const { return m_scope; }
+    void setScope(const QString &v);
+
+    bool maskEnabled() const { return m_maskEnabled; }
+    void setMaskEnabled(bool v);
+
+    QRect maskRect() const { return m_maskRect; }
+    void setMaskRect(const QRect &v);
+
+signals:
+    void layerVisibleChanged();
+    void layoutPropsChanged();
+    void maskChanged();
+
+protected:
+    bool event(QEvent *ev) override;
+    void resizeEvent(QResizeEvent *ev) override;
+
+private:
+    void applyLayerShell();
+    void applyMask();
+
+    bool m_layerVisible = false;
+    bool m_anchorTop = false;
+    bool m_anchorBottom = false;
+    bool m_anchorLeft = false;
+    bool m_anchorRight = false;
+
+    int m_marginTop = 0;
+    int m_marginBottom = 0;
+    int m_marginLeft = 0;
+    int m_marginRight = 0;
+
+    int m_exclusiveZone = 0;
+    QString m_layer = QStringLiteral("top");
+    QString m_keyboardFocus = QStringLiteral("none");
+    QString m_scope = QStringLiteral("expressive-shell");
+
+    bool m_maskEnabled = false;
+    QRect m_maskRect;
+    bool m_complete = false;
+};
