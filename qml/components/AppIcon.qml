@@ -19,7 +19,7 @@ Item {
 
     readonly property bool showBadge: root.effectiveSource.length === 0
         || iconImg.status === Image.Error
-        || (iconImg.status === Image.Ready && (iconImg.implicitWidth <= 0 || iconImg.implicitHeight <= 0))
+        || (iconImg.status === Image.Ready && (iconImg.implicitWidth <= 1 || iconImg.implicitHeight <= 1))
 
     Image {
         id: iconImg

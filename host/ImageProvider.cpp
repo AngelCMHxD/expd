@@ -1,8 +1,13 @@
 #include "ImageProvider.h"
 
+#include <QCoreApplication>
 #include <QFileInfo>
+#include <QHash>
 #include <QIcon>
 #include <QImageReader>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QThread>
 #include <QUrl>
 
 ExpressiveImageProvider::ExpressiveImageProvider(ShellBridge *bridge)
@@ -30,6 +35,44 @@ static QImage loadFileScaled(const QString &path, const QSize &requestedSize)
     return reader.read();
 }
 
+// QIcon / QPixmap are only safe on the GUI thread. Qt Quick calls requestImage() from its
+// QQuickPixmapReader worker thread, so theme icons are rasterized on the GUI thread (blocking
+// hop) and memoized to keep subsequent lookups lock-cheap.
+static QImage themeIconOnGuiThread(const QString &name, int target)
+{
+    static QMutex cacheMutex;
+    static QHash<QString, QImage> cache;
+    const QString key = name + QLatin1Char('@') + QString::number(target);
+    {
+        QMutexLocker lock(&cacheMutex);
+        const auto it = cache.constFind(key);
+        if (it != cache.constEnd()) {
+            return it.value();
+        }
+    }
+
+    QImage result;
+    auto work = [&]() {
+        const QIcon icon = QIcon::fromTheme(name);
+        if (!icon.isNull()) {
+            result = icon.pixmap(QSize(target, target)).toImage();
+        }
+    };
+    QCoreApplication *app = QCoreApplication::instance();
+    if (!app) {
+        return {};
+    }
+    if (QThread::currentThread() == app->thread()) {
+        work();
+    } else {
+        QMetaObject::invokeMethod(app, work, Qt::BlockingQueuedConnection);
+    }
+
+    QMutexLocker lock(&cacheMutex);
+    cache.insert(key, result);
+    return result;
+}
+
 static QImage loadThemeOrFileIcon(const QString &iconSpec, const QSize &requestedSize)
 {
     if (iconSpec.isEmpty()) {
@@ -42,11 +85,7 @@ static QImage loadThemeOrFileIcon(const QString &iconSpec, const QSize &requeste
     if (iconSpec.startsWith(QLatin1Char('/')) && QFileInfo::exists(iconSpec)) {
         return loadFileScaled(iconSpec, QSize(target, target));
     }
-    QIcon icon = QIcon::fromTheme(iconSpec);
-    if (!icon.isNull()) {
-        return icon.pixmap(QSize(target, target)).toImage();
-    }
-    return {};
+    return themeIconOnGuiThread(iconSpec, target);
 }
 
 QImage ExpressiveImageProvider::requestImage(
@@ -94,6 +133,13 @@ QImage ExpressiveImageProvider::requestImage(
         img = loadThemeOrFileIcon(decoded.mid(5), requestedSize);
     } else if (decoded.startsWith(QLatin1String("file/"))) {
         img = loadFileScaled(decoded.mid(5), requestedSize);
+    }
+
+    // Return a 1x1 transparent sentinel instead of a null QImage so Qt Quick doesn't spam
+    // "Failed to get image from provider" warnings for apps without installed icons.
+    if (img.isNull()) {
+        img = QImage(1, 1, QImage::Format_RGBA8888);
+        img.fill(Qt::transparent);
     }
 
     if (size) {
