@@ -8,17 +8,22 @@ A Material 3 Expressive (Android 17 Desktop / Googlebook OS inspired) Wayland de
 
 ## Features
 
-- Bar: Clock + Calendar shade, workspace + scratchpad indicators, media pill (with a visualizer behind it!! :D), background apps, notifications and control center
-- Dock: Can be fixed, pop-up or disabled (auto-hides on fullscreen). Has pinned and running apps. You can right-click on the launcher or bar to pin or unpin an app
-- Launcher: App grid with search, keyboard navigation, and optional sorting by most opened apps
-- Control Center (Quick Settings): Well, it's quick settings, no need to explain much. It follows the design principle of Android 17, plus a System Monitor page (CPU, GPU, RAM, network graphs & system info)
+- Bar: Clock + Calendar shade, workspace + scratchpad indicators (with mouse-wheel scrolling on workspaces), media pill (with a visualizer behind it!! :D), background apps, keyboard layout indicator (auto-shown when multiple layouts are configured), notifications and control center (right-click the status cluster to cycle dock mode)
+- Dock: Can be fixed, pop-up or disabled (auto-hides on fullscreen). Has pinned and running apps, multi-window count badges & click-to-cycle between open windows, and native drag-and-drop to pin/reorder apps or drop files onto a dock app ("Open with <App>"). You can also right-click on the launcher or bar to pin or unpin an app
+- Launcher: Spotlight/Raycast-style hybrid with Grid/List view toggle (`Tab`), category filter chips, fuzzy search with highlighted matches, keyboard navigation, optional sorting by most opened apps, inline calculator (`= expr` or auto-detected math with arbitrary-precision integers), `!bangs` with autocomplete, shell command runner (`> cmd` in background or terminal), web search (`? query`), quick system commands, and dragging apps to the Dock or Desktop
+- Control Center (Quick Settings): Well, it's quick settings, no need to explain much. It follows the design principle of Android 17, plus a System Monitor page (CPU, GPU, RAM, network graphs & system info), Wi-Fi Hotspot creation/management, multi-interface Ethernet view (IPv4, link speed, USB tethering), per-app audio volume/mute mixer + input/output device pickers, Caffeine (customizable awake durations), `swayidle` auto-lock/sleep settings, battery low/critical alerts, live customization of Quick Settings tiles & drag-and-drop Top Bar ordering + hiding tray icons, wallpaper auto-rotation (random/alphabetical, preset or custom interval) & Matugen color scheme selector, built-in update checker/updater + restart button, and optional systemd scope isolation for launched apps (OOM-safe)
 - Night Light: Scheduled color temperature control in Quick Settings with custom time/intensity stops. Optional (prefers `wl-gammarelay-rs` for flicker-free live updates, with `gammastep` / `wlsunset` / `hyprsunset` fallback)
 - Desktop Widgets: Customizable widgets on the wallpaper layer (Clock & Actions, Digital/Analog clocks, System Monitor, Media / Media Card, Calendar, Agenda, Notifications Feed, Battery & Power, Quick Toggles, Storage & RAM, Audio). Right-click any widget (or use the settings button) to open the grid-snapping edit mode
-- Notifications: Has a `org.freedesktop.Notifications` server with per-app grouping, image previews, action rows, and collapsible notifs
-- Screenshot & Annotation Tool: Frozen fullscreen region picker with pen, highlighter, line, arrows, rectangle, circle, text, numbered markers, eraser, color picker, eyedropper, undo/redo, and automatic clipboard copy + save. Optional.
+- Desktop Icons: Icons on the wallpaper layer with grid snapping, configurable icon scale (`S` / `M` / `L` / `XL`), automatic widget avoidance, rubber-band multi-select, right-click context menu, overflow popup when the grid fills up, and native Wayland drag-and-drop (drag apps from Launcher/Dock to create `.desktop` shortcuts, or drop external files onto the desktop or folders)
+- Umbriel Compositor Settings GUI: Built-in visual editor for `~/.config/umbriel/config.toml` with live search (including synonyms) across 8 sections: Layout (scrolling, dwindle, master, stacking, tab groups, struts), Appearance (borders, blur, shadows, title/tab bars), Effects & Animations (shaders, elastic window drag physics), Overview & Hot Corners, Input, Keybinds (with live key-combo recorder), Displays (interactive drag-to-arrange monitor canvas with edge snapping, scale, modes, VRR, HDR), and System & Autostart commands
+- Notifications: Has a `org.freedesktop.Notifications` server with per-app grouping, image previews, action rows, collapsible notifs, and an Android 17-style overflow shelf pill when notifications extend below the fold
+- Screenshot & Annotation Tool: Frozen fullscreen region picker with Instant screenshot mode (`Copy` / `Save` / `Both` on release), configurable capture delay & delayed retake popup, configurable `Ctrl`/`Shift` modifiers for 1:1 square lock and drag-to-move selection, window snapping, pen, highlighter, line, arrows, rectangle, circle, text, numbered markers, eraser, color picker, eyedropper, undo/redo, and automatic clipboard copy + save. Optional.
+- Screen Recording: Region video recording powered by `wf-recorder` with `MP4` / `GIF` output, selectable FPS (`5–120`), CRF quality slider (`0–51`), and system + microphone audio toggles. Optional.
 - Calendar + Google Calendar: Has some colored event dots and your agenda synced via GNOME Online Accounts (`goa-daemon`). Optional.
-- Lock Screen & Polkit Agent: Lock screen that also has `fprintd` fingerprint verification. A polkit dialog is also avaiable, with fingerprint support too. Optional.
+- Lock Screen & Polkit Agent: Lock screen that also has `fprintd` fingerprint verification. A polkit dialog is also available, with fingerprint support too. Optional.
 - Clipboard History: This is pretty much `cliphist` but with a pretty interface, kinda barebones. Supports image previews. Optional.
+- Emoji Picker: Search and copy emojis quickly.
+- Color Picker: Standalone screen color picker / eyedropper overlay.
 - Dynamic Material 3 Theming: `matugen` palette extraction from your active wallpaper, and uses Noctalia-compatible app templates. Matugen is kinda coupled, so best to have it :P
 
 ---
@@ -27,7 +32,7 @@ A Material 3 Expressive (Android 17 Desktop / Googlebook OS inspired) Wayland de
 
 ### Core (please make sure you have these :c)
 ```bash
-sudo pacman -S quickshell matugen python python-pillow python-numpy pipewire wireplumber libpulse networkmanager bluez-utils brightnessctl zenity
+sudo pacman -S quickshell matugen python python-pillow python-numpy pipewire wireplumber libpulse networkmanager bluez-utils brightnessctl zenity libnotify xdg-utils
 ```
 
 ### Optional (features might not be available, but overall the shell still works)
@@ -86,9 +91,13 @@ Commands follow `qs ipc call shell <command> [arg]`:
 | `toggle launcher` | Toggle the app launcher |
 | `toggle wallpapers` | Toggle the wallpaper picker |
 | `toggle clipboard` | Toggle clipboard history |
+| `toggle emoji` | Toggle Emoji picker |
 | `toggle screenshot` | Open screenshot & annotation overlay |
+| `toggle colorpicker` | Open color picker overlay |
+| `toggle record` | Toggle screen recorder |
 | `toggle quicksettings` | Toggle Control Center |
 | `toggle sysmon` | Toggle the System Monitor inside Control Center |
+| `toggle umbriel` | Toggle Umbriel compositor settings GUI |
 | `toggle notifications` | Toggle Notifications shade |
 | `toggle calendar` | Toggle Calendar & agenda shade |
 | `toggle keyboard` | Toggle Keyboard layout picker |
@@ -96,11 +105,15 @@ Commands follow `qs ipc call shell <command> [arg]`:
 | `toggle session` | Toggle Power / Session overlay |
 | `toggle theme` | Switch between Dark and Light mode |
 | `toggle widgets` | Show/hide desktop widgets |
+| `toggle icons` | Show/hide desktop icons |
 | `toggle awww` | Toggle animated (`awww`) vs static wallpaper |
 | `lock` | Lock the session immediately |
 | `nextWallpaper` | Switch to the next wallpaper |
 | `cycleDock` | Cycle dock mode (`always` → `popup` → `off`) |
 | `setDock <mode>` | Set dock mode (`always`, `popup`, or `off`) |
+| `restart` | Restart the shell |
+| `checkUpdates` | Check for shell updates |
+| `updateShell` | Update the shell |
 
 ---
 
@@ -111,6 +124,8 @@ It has a GUI settings panel, you probably won't get lost there :D
 ---
 
 ## Config Layout
+
+The shell source itself is split into `components/`, `services/`, `theme/`, and `scripts/`.
 
 Everything is inside `~/.config/expressive-shell/`: 
 
