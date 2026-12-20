@@ -13,6 +13,7 @@ Window {
     signal closedDone()
     signal requestOpenOverlay(string name)
     signal requestOpenQsPage(string page)
+    signal requestCapture(string mode)
 
     title: "Expressive Shell Settings"
     width: 820
@@ -157,11 +158,20 @@ Window {
                                     width: parent.width
                                     height: 38
                                     radius: 19
-                                    color: (!selected && navM.containsMouse) ? Theme.surfaceContainerHigh : "transparent"
+                                    color: "transparent"
                                     scale: navM.pressed ? 0.96 : 1.0
 
-                                    Behavior on color { ColorAnimation { duration: Motion.fast } }
                                     Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                                    // Subtle hover tint (only when unselected; fades via opacity so it never flashes black)
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        radius: parent.radius
+                                        visible: !navBtn.selected
+                                        color: Theme.alpha(Theme.fgSurface, 0.08)
+                                        opacity: navM.containsMouse ? 1.0 : 0.0
+                                        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutQuad } }
+                                    }
 
                                     RowLayout {
                                         anchors.fill: parent
@@ -306,6 +316,7 @@ Window {
                             ScreenshotsTab {
                                 visible: win.activeTab === "screenshots"
                                 Layout.fillWidth: true
+                                onStartCapture: mode => win.requestCapture(mode)
                             }
 
                             PowerTab {
