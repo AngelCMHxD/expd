@@ -12,6 +12,32 @@ pub struct ShellConfig {
     pub dock: DockConfig,
     pub wallpaper: WallpaperConfig,
     pub launcher: LauncherConfig,
+    pub night_light: NightLightConfig,
+    pub screenshots: ScreenshotsConfig,
+    pub power: PowerConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NightLightConfig {
+    pub enabled: bool,
+    pub temperature_k: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenshotsConfig {
+    pub dir: String,
+    pub format: String,
+    pub copy_to_clipboard: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PowerConfig {
+    pub battery_warn_threshold: u32,
+    pub idle_lock_sec: u32,
+    pub idle_suspend_sec: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +103,38 @@ impl Default for ShellConfig {
             dock: DockConfig::default(),
             wallpaper: WallpaperConfig::default(),
             launcher: LauncherConfig::default(),
+            night_light: NightLightConfig::default(),
+            screenshots: ScreenshotsConfig::default(),
+            power: PowerConfig::default(),
+        }
+    }
+}
+
+impl Default for NightLightConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            temperature_k: 4000,
+        }
+    }
+}
+
+impl Default for ScreenshotsConfig {
+    fn default() -> Self {
+        Self {
+            dir: "~/Pictures/Screenshots".to_string(),
+            format: "png".to_string(),
+            copy_to_clipboard: true,
+        }
+    }
+}
+
+impl Default for PowerConfig {
+    fn default() -> Self {
+        Self {
+            battery_warn_threshold: 20,
+            idle_lock_sec: 300,
+            idle_suspend_sec: 900,
         }
     }
 }

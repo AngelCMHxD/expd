@@ -130,7 +130,73 @@ fn config_json(c: &ShellConfig) -> Value {
         "sortByUsage": c.launcher.sort_by_usage,
         "launchCounts": c.launcher.launch_counts,
         "wallpaperDir": c.wallpaper.dir,
+        "rotateIntervalSec": c.wallpaper.rotate_interval_sec,
+        "rotateOrder": c.wallpaper.rotate_order,
+        "morphDampingRatio": c.motion.morph_damping_ratio,
+        "morphStiffness": c.motion.morph_stiffness,
+        "popDampingRatio": c.motion.pop_damping_ratio,
+        "popStiffness": c.motion.pop_stiffness,
+        "nightLightEnabled": c.night_light.enabled,
+        "nightLightTemp": c.night_light.temperature_k,
+        "screenshotDir": c.screenshots.dir,
+        "screenshotFormat": c.screenshots.format,
+        "screenshotCopyClipboard": c.screenshots.copy_to_clipboard,
+        "batteryWarnThreshold": c.power.battery_warn_threshold,
+        "idleLockSec": c.power.idle_lock_sec,
+        "idleSuspendSec": c.power.idle_suspend_sec,
     })
+}
+
+fn has_bin(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
+}
+
+fn deps_json(installing: &str) -> Value {
+    json!({
+        "matugen": has_bin("matugen"),
+        "awww": has_bin("awww"),
+        "hyprsunset": has_bin("hyprsunset"),
+        "wlsunset": has_bin("wlsunset"),
+        "grim": has_bin("grim"),
+        "slurp": has_bin("slurp"),
+        "wlCopy": has_bin("wl-copy"),
+        "wfRecorder": has_bin("wf-recorder"),
+        "swappy": has_bin("swappy"),
+        "hyprpicker": has_bin("hyprpicker"),
+        "cliphist": has_bin("cliphist"),
+        "pkexec": has_bin("pkexec"),
+        "pacman": has_bin("pacman"),
+        "installing": installing,
+    })
+}
+
+fn apply_night_light(enabled: bool, temp_k: u32) {
+    let _ = std::process::Command::new("pkill")
+        .args(["-x", "wlsunset"])
+        .status();
+    let _ = std::process::Command::new("pkill")
+        .args(["-x", "hyprsunset"])
+        .status();
+    if !enabled {
+        return;
+    }
+    let temp = temp_k.clamp(2000, 6500);
+    if has_bin("hyprsunset") {
+        let _ = std::process::Command::new("hyprsunset")
+            .args(["-t", &temp.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    } else if has_bin("wlsunset") {
+        let _ = std::process::Command::new("wlsunset")
+            .args(["-T", "6500", "-t", &temp.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
 }
 
 fn umbriel_json(st: &UmbrielState) -> Value {
@@ -364,9 +430,10 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         expressive_core::sysmon::spawn_sysmon(&h, move |v| s.emit("sysmon", &v))
     };
 
-    // Emit initial palette, config, and desktop catalog synchronously so QML Frame 1 is styled!
+    // Emit initial palette, config, deps, and desktop catalog synchronously so QML Frame 1 is styled!
     sink.emit("palette", &palette_json(&Palette::load(cfg.appearance.dark_mode)));
     sink.emit("config", &config_json(&cfg));
+    sink.emit("deps", &deps_json(""));
     sink.emit("apps", &apps_json(&catalog));
 
     let cfg_arc = Arc::new(Mutex::new(cfg));
@@ -1323,6 +1390,150 @@ pub extern "C" fn es_core_dispatch(
         // System monitor (always sampled; shipped to the UI only while viewing)
         "sysmon.start" => core.sysmon.set_viewing(true),
         "sysmon.stop" => core.sysmon.set_viewing(false),
+
+        // Generic live config updates (persisted to config.toml and re-emitted to QML)
+        "config.set" => {
+            if let Ok(mut c) = core.cfg.lock() {
+                if let Some(v) = payload.get("use24hClock").and_then(Value::as_bool) {
+                    c.appearance.use_24h_clock = v;
+                }
+                if let Some(v) = payload.get("fontSans").and_then(Value::as_str)
+                    && !v.trim().is_empty()
+                {
+                    c.appearance.font_sans = v.trim().to_string();
+                }
+                if let Some(v) = payload.get("fontMono").and_then(Value::as_str)
+                    && !v.trim().is_empty()
+                {
+                    c.appearance.font_mono = v.trim().to_string();
+                }
+                if let Some(v) = payload.get("sortByUsage").and_then(Value::as_bool) {
+                    c.launcher.sort_by_usage = v;
+                }
+                if let Some(v) = payload.get("wallpaperDir").and_then(Value::as_str)
+                    && !v.trim().is_empty()
+                {
+                    c.wallpaper.dir = v.trim().to_string();
+                }
+                if let Some(v) = payload.get("rotateIntervalSec").and_then(Value::as_u64) {
+                    c.wallpaper.rotate_interval_sec = v.clamp(30, 86_400);
+                }
+                if let Some(v) = payload.get("rotateOrder").and_then(Value::as_str)
+                    && (v == "random" || v == "alphabetical")
+                {
+                    c.wallpaper.rotate_order = v.to_string();
+                }
+                if let Some(v) = payload.get("morphDampingRatio").and_then(Value::as_f64) {
+                    c.motion.morph_damping_ratio = v.clamp(0.35, 1.5);
+                }
+                if let Some(v) = payload.get("morphStiffness").and_then(Value::as_f64) {
+                    c.motion.morph_stiffness = v.clamp(120.0, 900.0);
+                }
+                if let Some(v) = payload.get("popDampingRatio").and_then(Value::as_f64) {
+                    c.motion.pop_damping_ratio = v.clamp(0.35, 1.5);
+                }
+                if let Some(v) = payload.get("popStiffness").and_then(Value::as_f64) {
+                    c.motion.pop_stiffness = v.clamp(120.0, 900.0);
+                }
+                if payload.get("resetMotion").and_then(Value::as_bool).unwrap_or(false) {
+                    c.motion = expressive_core::config::MotionConfig::default();
+                }
+                if let Some(v) = payload.get("nightLightEnabled").and_then(Value::as_bool) {
+                    c.night_light.enabled = v;
+                }
+                if let Some(v) = payload.get("nightLightTemp").and_then(Value::as_u64) {
+                    c.night_light.temperature_k = (v as u32).clamp(2000, 6500);
+                }
+                if let Some(v) = payload.get("screenshotDir").and_then(Value::as_str)
+                    && !v.trim().is_empty()
+                {
+                    c.screenshots.dir = v.trim().to_string();
+                }
+                if let Some(v) = payload.get("screenshotFormat").and_then(Value::as_str)
+                    && matches!(v, "png" | "jpg" | "webp")
+                {
+                    c.screenshots.format = v.to_string();
+                }
+                if let Some(v) = payload.get("screenshotCopyClipboard").and_then(Value::as_bool) {
+                    c.screenshots.copy_to_clipboard = v;
+                }
+                if let Some(v) = payload.get("batteryWarnThreshold").and_then(Value::as_u64) {
+                    c.power.battery_warn_threshold = (v as u32).clamp(5, 40);
+                }
+                if let Some(v) = payload.get("idleLockSec").and_then(Value::as_u64) {
+                    c.power.idle_lock_sec = v as u32;
+                }
+                if let Some(v) = payload.get("idleSuspendSec").and_then(Value::as_u64) {
+                    c.power.idle_suspend_sec = v as u32;
+                }
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+            }
+        }
+        "deps.refresh" => {
+            core.sink.emit("deps", &deps_json(""));
+        }
+        "deps.install" => {
+            if !has_bin("pkexec") || !has_bin("pacman") {
+                return;
+            }
+            let pkgs: Vec<String> = payload
+                .get("packages")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|p| {
+                            !p.is_empty()
+                                && !p.starts_with('-')
+                                && p.chars()
+                                    .all(|ch| ch.is_ascii_alphanumeric() || "-_.+".contains(ch))
+                        })
+                        .map(|s| s.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if pkgs.is_empty() {
+                return;
+            }
+            let primary = pkgs[0].clone();
+            let sink = core.sink;
+            sink.emit("deps", &deps_json(&primary));
+            h.spawn(async move {
+                let mut cmd = tokio::process::Command::new("pkexec");
+                cmd.args(["pacman", "-S", "--needed", "--noconfirm"]);
+                cmd.args(&pkgs);
+                cmd.stdout(std::process::Stdio::null());
+                cmd.stderr(std::process::Stdio::null());
+                let _ = cmd.status().await;
+                sink.emit("deps", &deps_json(""));
+            });
+        }
+        "nightlight.apply" => {
+            let (enabled, temp) = if let Ok(mut c) = core.cfg.lock() {
+                if let Some(v) = payload.get("enabled").and_then(Value::as_bool) {
+                    c.night_light.enabled = v;
+                }
+                if let Some(v) = payload.get("temp").and_then(Value::as_u64) {
+                    c.night_light.temperature_k = (v as u32).clamp(2000, 6500);
+                }
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+                (c.night_light.enabled, c.night_light.temperature_k)
+            } else {
+                (false, 4000)
+            };
+            h.spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || apply_night_light(enabled, temp)).await;
+            });
+        }
+        "theme.regenerate" => {
+            let cur = core.wallpaper.snapshot().current;
+            let dark = core.dark_mode.load(Ordering::Relaxed);
+            if !cur.is_empty() {
+                core.wallpaper.apply_wallpaper(&cur, dark, true);
+            }
+        }
 
         // Wallpaper
         "wallpaper.refresh" => core.wallpaper.refresh_list(),
