@@ -1,0 +1,863 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Effects
+import Expressive 1.0
+import "../theme"
+
+// M3 Expressive Lock Screen backed by Rust PAM + parallel fprintd-verify.
+// Features the top-right status readout, pulsing fingerprint icon above the clock,
+// hidden-until-typing frosted unlock card, and shape-morphing password dots.
+LayerWindow {
+    id: lockWin
+
+    signal unlockedDone()
+
+    readonly property var st: Core.lockState || ({})
+    readonly property bool isLocked: Boolean(st.locked)
+    readonly property bool authenticating: Boolean(st.authenticating)
+    readonly property bool fprintActive: Boolean(st.fprintActive)
+    readonly property string hint: String(st.hint || "")
+    readonly property string errorText: String(st.error || "")
+    readonly property bool serverError: Boolean(st.isError)
+    readonly property int shakeTick: Number(st.shakeTick || 0)
+    readonly property string user: String(st.user || "user")
+    readonly property string wallPath: (Core.wallpaper && Core.wallpaper.current) ? String(Core.wallpaper.current) : ""
+    readonly property bool use24h: Boolean(Core.config && Core.config.use24hClock)
+
+    // Live status bar properties
+    readonly property bool micMuted: Boolean(Core.audio && Core.audio.micMuted)
+    readonly property bool hasBattery: Boolean(Core.battery && Core.battery.hasBattery)
+    readonly property int batteryPercent: (Core.battery && Core.battery.percent !== undefined) ? Core.battery.percent : 100
+    readonly property bool batteryCharging: Boolean(Core.battery && Core.battery.charging)
+    readonly property bool hasWifi: Boolean(Core.network && Core.network.hasWifi)
+    readonly property bool wifiEnabled: Boolean(Core.network && Core.network.wifiEnabled)
+    readonly property bool wifiConnected: Boolean(Core.network && Core.network.wifiConnected)
+    readonly property int wifiStrength: (Core.network && Core.network.wifiStrength !== undefined) ? Core.network.wifiStrength : 0
+
+    property bool localErrorCleared: false
+    readonly property bool isError: serverError && !localErrorCleared
+    property bool activeView: false
+    property string clockTime: ""
+    property string clockDate: ""
+
+    layerVisible: true
+    anchorTop: true
+    anchorBottom: true
+    anchorLeft: true
+    anchorRight: true
+    exclusiveZone: -1
+    layer: "overlay"
+    keyboardFocus: "exclusive"
+    scope: "expressive-lock"
+
+    function updateClock() {
+        const d = new Date();
+        clockTime = d.toLocaleTimeString(Qt.locale("en_US"), use24h ? "HH:mm" : "h:mm");
+        clockDate = d.toLocaleDateString(Qt.locale("en_US"), "dddd, MMMM d");
+    }
+
+    function submitPassword() {
+        if (authenticating || pwInput.text.length === 0) return;
+        localErrorCleared = false;
+        const val = pwInput.text;
+        pwInput.text = "";
+        Core.dispatch("lock.submit", { password: val });
+    }
+
+    onShakeTickChanged: {
+        if (shakeTick > 0) {
+            localErrorCleared = false;
+            pwInput.text = "";
+            pwInput.forceActiveFocus();
+        }
+    }
+
+    onIsLockedChanged: {
+        if (!isLocked && !unlockAnim.running) {
+            activeView = false;
+            lockAnim.stop();
+            unlockAnim.restart();
+        }
+    }
+
+    Component.onCompleted: {
+        updateClock();
+        root.opacity = 0.0;
+        lockAnim.restart();
+        activeView = true;
+        focusTimer.restart();
+    }
+
+    Timer {
+        interval: 1000
+        running: true
+        repeat: true
+        onTriggered: lockWin.updateClock()
+    }
+
+    Timer {
+        id: focusTimer
+        interval: 50
+        onTriggered: pwInput.forceActiveFocus()
+    }
+
+    NumberAnimation {
+        id: lockAnim
+        target: root
+        property: "opacity"
+        from: 0.0
+        to: 1.0
+        duration: 240
+        easing.type: Easing.OutCubic
+    }
+
+    SequentialAnimation {
+        id: unlockAnim
+        NumberAnimation {
+            target: root
+            property: "opacity"
+            to: 0.0
+            duration: 200
+            easing.type: Easing.InCubic
+        }
+        ScriptAction {
+            script: lockWin.unlockedDone()
+        }
+    }
+
+    Item {
+        id: root
+        anchors.fill: parent
+        opacity: 0.0
+
+        // Wallpaper backdrop
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.surface
+        }
+
+        Image {
+            id: lockBgImg
+            anchors.fill: parent
+            visible: lockWin.wallPath.length > 0
+            source: lockWin.wallPath.length > 0 ? ("file://" + lockWin.wallPath) : ""
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            smooth: true
+        }
+
+        // Smooth wallpaper blur when the unlock card appears (typing / authenticating / error)
+        MultiEffect {
+            anchors.fill: lockBgImg
+            source: lockBgImg
+            blurEnabled: true
+            blurMax: 60
+            blur: authCard.authVisible ? 0.85 : 0.0
+            visible: lockBgImg.visible && blur > 0.01
+            Behavior on blur { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+        }
+
+        // Atmospheric scrim
+        Rectangle {
+            anchors.fill: parent
+            color: Qt.rgba(0, 0, 0, 0.44)
+        }
+
+        // Top-right live status readout
+        RowLayout {
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.topMargin: 22
+            anchors.rightMargin: 26
+            spacing: 12
+            z: 5
+
+            VectorIcon {
+                visible: lockWin.micMuted
+                name: "mic"
+                iconSize: 16
+                color: Theme.error
+                stateMuted: true
+            }
+
+            VectorIcon {
+                name: lockWin.hasWifi ? "wifi" : "ethernet"
+                iconSize: 16
+                color: Theme.fgSurface
+                stateEnabled: lockWin.wifiEnabled
+                stateConnected: lockWin.wifiConnected
+                stateStrength: lockWin.wifiStrength
+            }
+
+            RowLayout {
+                visible: lockWin.hasBattery
+                Layout.alignment: Qt.AlignVCenter
+                spacing: 6
+
+                Canvas {
+                    id: lockBatCanvas
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 16
+                    Layout.alignment: Qt.AlignVCenter
+                    antialiasing: true
+                    property color fgCol: Theme.fgSurface
+                    property color accCol: Theme.primary
+                    property int pct: lockWin.batteryPercent
+                    property bool charging: lockWin.batteryCharging
+                    property real fillFrac: Math.max(0, Math.min(1, pct / 100.0))
+                    property real boltT: charging ? 1.0 : 0.0
+
+                    Behavior on fillFrac { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                    Behavior on boltT { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping } }
+                    onFgColChanged: requestPaint()
+                    onAccColChanged: requestPaint()
+                    onPctChanged: requestPaint()
+                    onChargingChanged: requestPaint()
+                    onFillFracChanged: requestPaint()
+                    onBoltTChanged: requestPaint()
+
+                    function roundedRect(ctx, x, y, w, h, r) {
+                        const rr = Math.min(r, w * 0.5, h * 0.5);
+                        ctx.beginPath();
+                        ctx.moveTo(x + rr, y);
+                        ctx.lineTo(x + w - rr, y);
+                        ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+                        ctx.lineTo(x + w, y + h - rr);
+                        ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+                        ctx.lineTo(x + rr, y + h);
+                        ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+                        ctx.lineTo(x, y + rr);
+                        ctx.quadraticCurveTo(x, y, x + rr, y);
+                        ctx.closePath();
+                    }
+
+                    function boltPath(ctx) {
+                        ctx.beginPath();
+                        ctx.moveTo(0.8, -5.0);
+                        ctx.lineTo(-3.2, 0.5);
+                        ctx.lineTo(-0.3, 0.5);
+                        ctx.lineTo(-1.0, 5.0);
+                        ctx.lineTo(3.2, -0.7);
+                        ctx.lineTo(0.3, -0.7);
+                        ctx.closePath();
+                    }
+
+                    onPaint: {
+                        const ctx = getContext("2d");
+                        ctx.clearRect(0, 0, width, height);
+
+                        const cy = height * 0.5;
+                        const bodyW = 23.0;
+                        const bodyH = 12.0;
+                        const bx = 0.7;
+                        const by = cy - bodyH * 0.5;
+
+                        ctx.strokeStyle = Qt.rgba(fgCol.r, fgCol.g, fgCol.b, 0.86);
+                        ctx.lineWidth = 1.32;
+                        roundedRect(ctx, bx, by, bodyW, bodyH, 3.5);
+                        ctx.stroke();
+
+                        ctx.fillStyle = Qt.rgba(fgCol.r, fgCol.g, fgCol.b, 0.86);
+                        roundedRect(ctx, bx + bodyW + 1.2, cy - 2.5, 2.0, 5.0, 1.0);
+                        ctx.fill();
+
+                        const fillW = Math.max(1.8, (bodyW - 4.2) * fillFrac);
+                        let fc = accCol;
+                        let fa = 0.92;
+                        if (charging) {
+                            fc = Qt.rgba(0.30, 0.85, 0.40, 1.0);
+                            fa = 0.95;
+                        } else if (pct <= 20) {
+                            fc = Qt.rgba(1.0, 0.45, 0.42, 1.0);
+                            fa = 0.95;
+                        }
+                        ctx.fillStyle = Qt.rgba(fc.r, fc.g, fc.b, fa);
+                        roundedRect(ctx, bx + 2.1, by + 2.1, fillW, bodyH - 4.2, 2.0);
+                        ctx.fill();
+
+                        if (boltT > 0.02) {
+                            ctx.save();
+                            ctx.translate(bx + bodyW * 0.5, cy);
+                            const sc = 0.4 + 0.6 * boltT;
+                            ctx.scale(sc, sc);
+                            ctx.lineJoin = "round";
+                            ctx.lineCap = "round";
+
+                            ctx.globalCompositeOperation = "destination-out";
+                            ctx.strokeStyle = "rgba(0,0,0,1)";
+                            ctx.lineWidth = 2.6;
+                            boltPath(ctx);
+                            ctx.stroke();
+                            ctx.fill();
+
+                            ctx.globalCompositeOperation = "source-over";
+                            ctx.fillStyle = Qt.rgba(fgCol.r, fgCol.g, fgCol.b, Math.min(1.0, boltT));
+                            boltPath(ctx);
+                            ctx.fill();
+                            ctx.restore();
+                        }
+                    }
+                }
+
+                Text {
+                    Layout.alignment: Qt.AlignVCenter
+                    verticalAlignment: Text.AlignVCenter
+                    text: lockWin.batteryPercent + "%"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+            }
+        }
+
+        // Spring-entered main layout (independently anchored for zero layout shifts)
+        Item {
+            anchors.fill: parent
+            scale: lockWin.activeView ? 1.0 : 0.88
+            transform: Translate {
+                y: lockWin.activeView ? 0 : 18
+                Behavior on y { SpringAnimation { spring: 7.5; damping: 0.38; epsilon: 0.05 } }
+            }
+            Behavior on scale { SpringAnimation { spring: 7.5; damping: 0.38; epsilon: 0.004 } }
+
+            // Top: Pulsing fingerprint icon + Giant M3E Clock & Date
+            ColumnLayout {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.round(parent.height * 0.14)
+                spacing: 2
+
+                Item {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredHeight: 36
+                    Layout.preferredWidth: Math.max(36, fpTopRow.implicitWidth)
+
+                    Row {
+                        id: fpTopRow
+                        anchors.centerIn: parent
+                        spacing: 8
+                        readonly property bool fpShown: lockWin.fprintActive || lockWin.hint.length > 0
+                        visible: opacity > 0.01
+                        opacity: fpShown ? 1.0 : 0.0
+                        Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+
+                        Text {
+                            id: fpTopIcon
+                            text: "󰈷"
+                            color: lockWin.hint.length > 0 ? Theme.error : Theme.primary
+                            font.family: Theme.fontMono
+                            font.pixelSize: 28
+                            anchors.verticalCenter: parent.verticalCenter
+
+                            SequentialAnimation on opacity {
+                                running: lockWin.fprintActive && lockWin.hint.length === 0
+                                loops: Animation.Infinite
+                                NumberAnimation { from: 1.0; to: 0.45; duration: 1100; easing.type: Easing.InOutSine }
+                                NumberAnimation { from: 0.45; to: 1.0; duration: 1100; easing.type: Easing.InOutSine }
+                                onStopped: fpTopIcon.opacity = 1.0
+                            }
+                        }
+
+                        Text {
+                            visible: lockWin.hint.length > 0
+                            text: lockWin.hint
+                            color: Theme.error
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Core.dispatch("lock.retryFprint", {})
+                    }
+                }
+
+                Text {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: lockWin.clockTime
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 84
+                    font.weight: Font.Bold
+                }
+
+                Text {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: lockWin.clockDate
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 16
+                    font.weight: Font.Medium
+                }
+            }
+
+            // Middle: Frosted M3E Unlock Card (hidden until typing, authenticating, or error)
+            Rectangle {
+                id: authCard
+                readonly property bool authVisible: pwInput.text.length > 0
+                    || lockWin.authenticating
+                    || lockWin.isError
+
+                anchors.centerIn: parent
+                width: 340
+                height: authCol.implicitHeight + 36
+                radius: 28
+                color: Theme.alpha(Theme.surfaceContainer, 0.84)
+                border.width: 1
+                border.color: lockWin.isError ? Theme.error : Theme.glassBorder
+                clip: true
+
+                transformOrigin: Item.Center
+                opacity: authVisible ? 1.0 : 0.0
+                scale: authVisible ? 1.0 : 0.86
+
+                Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                Behavior on height { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                Behavior on border.color { ColorAnimation { duration: Motion.fast } }
+
+                ColumnLayout {
+                    id: authCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 18
+                    spacing: 14
+
+                    // User badge row
+                    RowLayout {
+                        Layout.alignment: Qt.AlignHCenter
+                        spacing: 10
+
+                        Rectangle {
+                            Layout.preferredWidth: 34
+                            Layout.preferredHeight: 34
+                            radius: 17
+                            color: Theme.primaryContainer
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: Theme.initialForName(lockWin.user)
+                                color: Theme.fgPrimaryContainer
+                                font.family: Theme.fontSans
+                                font.pixelSize: 15
+                                font.weight: Font.Bold
+                            }
+                        }
+
+                        Text {
+                            text: lockWin.user
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    // Pill password input (tints softly on error, M3E shape-morphing dots)
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 46
+                        radius: 23
+                        color: lockWin.isError
+                            ? Theme.alpha(Theme.error, 0.16)
+                            : Theme.surfaceContainerHigh
+                        border.width: (pwInput.activeFocus || lockWin.isError) ? 1.5 : 1
+                        border.color: lockWin.isError
+                            ? Theme.error
+                            : (pwInput.activeFocus ? Theme.primary : Theme.glassBorder)
+                        Behavior on color { ColorAnimation { duration: Motion.medium } }
+                        Behavior on border.color { ColorAnimation { duration: Motion.fast } }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 6
+                            anchors.rightMargin: 6
+                            spacing: 8
+
+                            // Left spacer so dots & placeholder sit dead-center
+                            Item {
+                                Layout.preferredWidth: 34
+                                Layout.preferredHeight: 34
+                            }
+
+                            Item {
+                                id: dotsArea
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+
+                                property int shapeCounter: 0
+                                ListModel { id: pwDotsModel }
+
+                                function syncDots(len) {
+                                    if (len < pwDotsModel.count) {
+                                        while (pwDotsModel.count > len) {
+                                            pwDotsModel.remove(pwDotsModel.count - 1);
+                                        }
+                                        return;
+                                    }
+                                    for (let i = 0; i < pwDotsModel.count; i++) {
+                                        if (!pwDotsModel.get(i).morphed) {
+                                            pwDotsModel.setProperty(i, "morphed", true);
+                                        }
+                                    }
+                                    while (pwDotsModel.count < len) {
+                                        pwDotsModel.append({
+                                            shapeKind: (shapeCounter++) % 5,
+                                            morphed: false
+                                        });
+                                    }
+                                }
+
+                                TextInput {
+                                    id: pwInput
+                                    anchors.fill: parent
+                                    echoMode: TextInput.Password
+                                    opacity: 0
+                                    enabled: !lockWin.authenticating
+
+                                    onTextChanged: {
+                                        dotsArea.syncDots(text.length);
+                                        if (text.length > 0 && lockWin.isError) {
+                                            lockWin.localErrorCleared = true;
+                                        }
+                                    }
+
+                                    Keys.onReturnPressed: lockWin.submitPassword()
+                                    Keys.onEnterPressed: lockWin.submitPassword()
+                                    Keys.onEscapePressed: {
+                                        text = "";
+                                        lockWin.localErrorCleared = true;
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.IBeamCursor
+                                    onClicked: pwInput.forceActiveFocus()
+                                }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    visible: pwInput.text.length === 0
+                                    text: lockWin.isError ? "Try again..." : "Enter password..."
+                                    color: lockWin.isError ? Theme.error : Theme.fgSurfaceVariant
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 13
+                                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                }
+
+                                Row {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    x: width > parent.width ? (parent.width - width) : Math.round((parent.width - width) / 2)
+                                    spacing: 5
+                                    Behavior on x { SpringAnimation { spring: 9.0; damping: 0.45; epsilon: 0.1 } }
+
+                                    Repeater {
+                                        model: pwDotsModel
+                                        delegate: Item {
+                                            id: dotCell
+                                            required property int shapeKind
+                                            required property bool morphed
+                                            required property int index
+
+                                            width: morphed ? 8 : 15
+                                            height: 16
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            Behavior on width { SpringAnimation { spring: 9.0; damping: 0.45; epsilon: 0.05 } }
+
+                                            property bool popped: false
+                                            Component.onCompleted: popped = true
+
+                                            Timer {
+                                                interval: 340
+                                                running: !dotCell.morphed
+                                                onTriggered: {
+                                                    if (dotCell.index >= 0 && dotCell.index < pwDotsModel.count) {
+                                                        pwDotsModel.setProperty(dotCell.index, "morphed", true);
+                                                    }
+                                                }
+                                            }
+
+                                            Canvas {
+                                                anchors.centerIn: parent
+                                                width: 16
+                                                height: 16
+                                                property color fillColor: Theme.primary
+                                                scale: (!dotCell.morphed && dotCell.popped) ? 1.0 : 0.25
+                                                opacity: (!dotCell.morphed && dotCell.popped) ? 1.0 : 0.0
+                                                visible: opacity > 0.02
+                                                Behavior on scale { SpringAnimation { spring: 9.5; damping: 0.34; epsilon: 0.005 } }
+                                                Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                                                onFillColorChanged: requestPaint()
+                                                Component.onCompleted: requestPaint()
+
+                                                onPaint: {
+                                                    const ctx = getContext("2d");
+                                                    ctx.clearRect(0, 0, width, height);
+                                                    const cx = width / 2, cy = height / 2;
+                                                    ctx.fillStyle = fillColor;
+                                                    ctx.beginPath();
+                                                    const steps = dotCell.shapeKind === 2 ? 72 : 64;
+                                                    for (let i = 0; i <= steps; i++) {
+                                                        const t = (i / steps) * Math.PI * 2;
+                                                        let px = cx, py = cy;
+                                                        if (dotCell.shapeKind === 0) {
+                                                            const r = 5.4 + 1.9 * Math.cos(4 * t);
+                                                            px = cx + r * Math.cos(t); py = cy + r * Math.sin(t);
+                                                        } else if (dotCell.shapeKind === 1) {
+                                                            const c = Math.cos(t), s = Math.sin(t);
+                                                            const r = 6.8 / Math.pow(Math.pow(Math.abs(c), 1.45) + Math.pow(Math.abs(s), 1.45), 1 / 1.45);
+                                                            px = cx + r * c; py = cy + r * s;
+                                                        } else if (dotCell.shapeKind === 2) {
+                                                            const r = 5.7 + 1.3 * Math.cos(6 * t);
+                                                            px = cx + r * Math.cos(t); py = cy + r * Math.sin(t);
+                                                        } else if (dotCell.shapeKind === 3) {
+                                                            const r = 5.5 + 1.7 * Math.cos(3 * t - Math.PI / 2);
+                                                            px = cx + r * Math.cos(t); py = cy + r * Math.sin(t);
+                                                        } else {
+                                                            const c = Math.cos(t), s = Math.sin(t);
+                                                            const r = 6.2 / Math.pow(Math.pow(Math.abs(c), 4) + Math.pow(Math.abs(s), 4), 0.25);
+                                                            px = cx + r * c; py = cy + r * s;
+                                                        }
+                                                        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+                                                    }
+                                                    ctx.closePath();
+                                                    ctx.fill();
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                anchors.centerIn: parent
+                                                width: 7
+                                                height: 7
+                                                radius: 3.5
+                                                color: Theme.fgSurface
+                                                scale: dotCell.morphed ? 1.0 : 0.2
+                                                opacity: dotCell.morphed ? 1.0 : 0.0
+                                                Behavior on scale { SpringAnimation { spring: 9.0; damping: 0.42; epsilon: 0.005 } }
+                                                Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Submit button (morphs circle -> squircle while authenticating)
+                            Rectangle {
+                                Layout.preferredWidth: 34
+                                Layout.preferredHeight: 34
+                                radius: lockWin.authenticating ? 10 : 17
+                                color: lockWin.isError
+                                    ? Theme.error
+                                    : ((pwInput.text.length > 0 || lockWin.authenticating) ? Theme.primary : Theme.surfaceContainerHighest)
+                                scale: subM.pressed ? 0.90 : 1.0
+                                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                                Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: lockWin.isError ? "󰀦" : "󰁔"
+                                    color: lockWin.isError
+                                        ? Theme.fgError
+                                        : (pwInput.text.length > 0 ? Theme.fgPrimary : Theme.fgSurfaceVariant)
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 16
+                                }
+
+                                MouseArea {
+                                    id: subM
+                                    anchors.fill: parent
+                                    enabled: !lockWin.authenticating
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: lockWin.submitPassword()
+                                }
+                            }
+                        }
+                    }
+
+                    // Error text inside card
+                    Text {
+                        visible: lockWin.isError && lockWin.errorText.length > 0
+                        Layout.alignment: Qt.AlignHCenter
+                        text: lockWin.errorText
+                        color: Theme.error
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                }
+            }
+        }
+
+        // Bottom-right circular power icon pills (with "Are you sure?" confirmation bubble)
+        RowLayout {
+            id: powerRow
+            anchors.bottom: parent.bottom
+            anchors.right: parent.right
+            anchors.bottomMargin: 24
+            anchors.rightMargin: 28
+            spacing: 10
+
+            property string pendingAction: ""
+            property int focusedIndex: -1
+            property bool confirmFocused: false
+
+            function runAction(action) {
+                powerRow.pendingAction = "";
+                powerRow.confirmFocused = false;
+                powerRow.focusedIndex = -1;
+                if (action === "suspend") Core.dispatch("session.suspend", {});
+                else if (action === "reboot") Core.dispatch("session.reboot", {});
+                else if (action === "poweroff") Core.dispatch("session.poweroff", {});
+            }
+
+            Timer {
+                id: confirmDismissTimer
+                interval: 5000
+                onTriggered: {
+                    powerRow.pendingAction = "";
+                    powerRow.confirmFocused = false;
+                }
+            }
+
+            Repeater {
+                model: [
+                    { icon: "󰤄", action: "suspend", label: "Sleep" },
+                    { icon: "󰜉", action: "reboot", label: "Restart" },
+                    { icon: "󰐥", action: "poweroff", label: "Shut down" }
+                ]
+
+                delegate: Rectangle {
+                    id: powerPill
+                    required property var modelData
+                    required property int index
+                    readonly property bool isDanger: modelData.action === "poweroff"
+                    readonly property bool confirming: powerRow.pendingAction === modelData.action
+                    readonly property bool isFocused: powerRow.focusedIndex === index
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 40
+                    radius: pm.pressed ? 12 : 20
+                    color: (pm.containsMouse || confirming || isFocused)
+                        ? (isDanger ? Theme.error : Theme.primaryContainer)
+                        : Theme.alpha(Theme.surfaceContainerHigh, 0.8)
+                    border.width: isFocused ? 2 : 1
+                    border.color: isFocused ? (isDanger ? Theme.fgError : Theme.primary) : Theme.glassBorder
+                    scale: pm.pressed ? 0.92 : 1.0
+                    Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    Behavior on radius { NumberAnimation { duration: Motion.fast } }
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: powerPill.modelData.icon
+                        color: (pm.containsMouse || powerPill.confirming || powerPill.isFocused) && powerPill.isDanger
+                            ? Theme.fgError
+                            : Theme.fgSurface
+                        font.family: Theme.fontMono
+                        font.pixelSize: 17
+                    }
+
+                    MouseArea {
+                        id: pm
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (powerPill.confirming) {
+                                powerRow.pendingAction = "";
+                                confirmDismissTimer.stop();
+                            } else {
+                                powerRow.pendingAction = powerPill.modelData.action;
+                                powerRow.confirmFocused = false;
+                                confirmDismissTimer.restart();
+                            }
+                        }
+                    }
+
+                    // "Are you sure?" confirmation bubble above the pill
+                    Rectangle {
+                        anchors.right: parent.right
+                        anchors.bottom: parent.top
+                        anchors.bottomMargin: 10
+                        width: confirmCol.implicitWidth + 24
+                        height: confirmCol.implicitHeight + 20
+                        radius: 18
+                        color: Theme.glassSurfaceHigh
+                        border.width: 1
+                        border.color: Theme.glassBorder
+
+                        visible: opacity > 0.01
+                        opacity: powerPill.confirming ? 1.0 : 0.0
+                        scale: powerPill.confirming ? 1.0 : 0.88
+                        transformOrigin: Item.BottomRight
+                        Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                        ColumnLayout {
+                            id: confirmCol
+                            anchors.centerIn: parent
+                            spacing: 8
+
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: "Are you sure?"
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
+
+                            Rectangle {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.preferredHeight: 34
+                                Layout.preferredWidth: confirmRow.implicitWidth + 28
+                                radius: confirmM.pressed ? 12 : 17
+                                color: powerPill.isDanger
+                                    ? (confirmM.containsMouse ? Qt.lighter(Theme.error, 1.12) : Theme.error)
+                                    : (confirmM.containsMouse ? Qt.lighter(Theme.primary, 1.12) : Theme.primary)
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                Behavior on radius { NumberAnimation { duration: Motion.fast } }
+
+                                RowLayout {
+                                    id: confirmRow
+                                    anchors.centerIn: parent
+                                    spacing: 7
+
+                                    Text {
+                                        text: powerPill.modelData.icon
+                                        color: powerPill.isDanger ? Theme.fgError : Theme.fgPrimary
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 15
+                                    }
+                                    Text {
+                                        text: powerPill.modelData.label
+                                        color: powerPill.isDanger ? Theme.fgError : Theme.fgPrimary
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: confirmM
+                                    anchors.fill: parent
+                                    enabled: powerPill.confirming
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: powerRow.runAction(powerPill.modelData.action)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -140,6 +140,9 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "emoji") {
         m_emojiResults = doc.object().toVariantMap();
         emit emojiResultsChanged();
+    } else if (topic == "lock") {
+        m_lockState = doc.object().toVariantMap();
+        emit lockStateChanged();
     } else if (topic == "toast") {
         emit toastEvent(doc.object().toVariantMap());
     } else if (topic == "trayMenu") {

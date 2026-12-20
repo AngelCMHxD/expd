@@ -47,6 +47,7 @@ target_link_libraries(expressive-shell PRIVATE
     "${RUST_FFI_LIB}"
     ${PIPEWIRE_LIBRARIES}
     ${PULSE_LIBRARIES}
+    pam
     pthread
     dl
     m

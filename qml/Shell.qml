@@ -33,6 +33,7 @@ QtObject {
     property var polkitWin: null
     property var clipWin: null
     property var emojiWin: null
+    property var lockWin: null
     property var osdWin: null
     property var toastWin: null
     property var menuWin: null
@@ -301,6 +302,19 @@ QtObject {
         emojiWin = emojiComp.createObject(shellRoot, {});
     }
 
+    property Component lockComp: Component {
+        LockScreen {
+            id: lkObj
+            onUnlockedDone: {
+                if (shellRoot.lockWin === lkObj) {
+                    shellRoot.lockWin = null;
+                }
+                lkObj.destroy();
+                Core.trimHeap();
+            }
+        }
+    }
+
     property Component emojiComp: Component {
         EmojiPickerPopup {
             id: emObj
@@ -502,6 +516,15 @@ QtObject {
             }
         }
 
+        function onLockStateChanged() {
+            const locked = Boolean(Core.lockState && Core.lockState.locked);
+            if (locked && !shellRoot.lockWin) {
+                shellRoot.closeOverlay();
+                if (shellRoot.menuWin) shellRoot.menuWin.closeMenu();
+                shellRoot.lockWin = lockComp.createObject(shellRoot, {});
+            }
+        }
+
         function onIpcCommand(cmd) {
             if (cmd === "close") {
                 shellRoot.closeOverlay();
@@ -522,6 +545,8 @@ QtObject {
                 shellRoot.openClipboard();
             } else if (cmd === "emoji" || cmd === "toggle emoji") {
                 shellRoot.openEmoji();
+            } else if (cmd === "lock") {
+                Core.dispatch("session.lock", {});
             } else if (cmd === "toggle launcher" || cmd === "launcher") {
                 shellRoot.toggleOverlay("launcher");
             } else if (cmd === "toggle wallpapers" || cmd === "wallpapers") {

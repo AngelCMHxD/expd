@@ -88,6 +88,7 @@ pub struct EsCore {
     clipboard: Arc<expressive_core::clipboard::ClipboardHandle>,
     emoji: Arc<expressive_core::emoji::EmojiHandle>,
     idle: Arc<expressive_core::idle::IdleHandle>,
+    lock: Arc<expressive_core::lock::LockHandle>,
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
@@ -448,6 +449,14 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         cfg.power.idle_lock_sec,
         cfg.power.idle_suspend_sec,
     );
+    let lock_handle = {
+        let s = sink;
+        expressive_core::lock::LockHandle::spawn(&h, move |st| {
+            if let Ok(v) = serde_json::to_value(st) {
+                s.emit("lock", &v);
+            }
+        })
+    };
     let clipboard_handle = {
         let s = sink;
         expressive_core::clipboard::ClipboardHandle::spawn(&h, move |list| {
@@ -950,6 +959,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         clipboard: clipboard_handle,
         emoji: emoji_handle,
         idle: idle_handle,
+        lock: lock_handle,
         mpris_cmd_tx: mpris_handle.cmd_tx,
         umbriel_rx,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
@@ -1863,11 +1873,17 @@ pub extern "C" fn es_core_dispatch(
             }
         }
 
-        // Session (native logind D-Bus)
+        // Session (native logind D-Bus + built-in PAM lock screen)
         "session.lock" => {
-            h.spawn(async {
-                let _ = logind::lock_session().await;
-            });
+            core.lock.lock();
+        }
+        "lock.submit" => {
+            if let Some(pw) = payload.get("password").and_then(Value::as_str) {
+                core.lock.submit_password(pw.to_string());
+            }
+        }
+        "lock.retryFprint" => {
+            core.lock.retry_fprint();
         }
         "session.suspend" => {
             h.spawn(async {
