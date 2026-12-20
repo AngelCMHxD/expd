@@ -87,6 +87,7 @@ pub struct EsCore {
     polkit: Arc<expressive_core::polkit::PolkitHandle>,
     clipboard: Arc<expressive_core::clipboard::ClipboardHandle>,
     emoji: Arc<expressive_core::emoji::EmojiHandle>,
+    idle: Arc<expressive_core::idle::IdleHandle>,
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
@@ -442,6 +443,11 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         })
     };
     let emoji_handle = expressive_core::emoji::EmojiHandle::new();
+    let idle_handle = expressive_core::idle::IdleHandle::spawn(
+        side_by_side,
+        cfg.power.idle_lock_sec,
+        cfg.power.idle_suspend_sec,
+    );
     let clipboard_handle = {
         let s = sink;
         expressive_core::clipboard::ClipboardHandle::spawn(&h, move |list| {
@@ -943,6 +949,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         polkit: polkit_handle,
         clipboard: clipboard_handle,
         emoji: emoji_handle,
+        idle: idle_handle,
         mpris_cmd_tx: mpris_handle.cmd_tx,
         umbriel_rx,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
@@ -1551,11 +1558,17 @@ pub extern "C" fn es_core_dispatch(
                 if let Some(v) = payload.get("batteryWarnThreshold").and_then(Value::as_u64) {
                     c.power.battery_warn_threshold = (v as u32).clamp(5, 40);
                 }
+                let mut idle_dirty = false;
                 if let Some(v) = payload.get("idleLockSec").and_then(Value::as_u64) {
                     c.power.idle_lock_sec = v as u32;
+                    idle_dirty = true;
                 }
                 if let Some(v) = payload.get("idleSuspendSec").and_then(Value::as_u64) {
                     c.power.idle_suspend_sec = v as u32;
+                    idle_dirty = true;
+                }
+                if idle_dirty {
+                    core.idle.apply(c.power.idle_lock_sec, c.power.idle_suspend_sec);
                 }
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
