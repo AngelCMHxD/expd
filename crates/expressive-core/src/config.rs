@@ -23,6 +23,7 @@ pub struct ShellConfig {
 pub struct BarConfig {
     pub top_bar_items: Vec<String>,
     pub qs_tiles: Vec<String>,
+    pub qs_tile_spans: HashMap<String, u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,6 +131,20 @@ impl Default for ShellConfig {
 
 impl Default for BarConfig {
     fn default() -> Self {
+        let qs_tiles = vec![
+            "wifi".to_string(),
+            "bluetooth".to_string(),
+            "mic".to_string(),
+            "theme".to_string(),
+            "dnd".to_string(),
+            "ppd".to_string(),
+            "audio".to_string(),
+            "visualizer".to_string(),
+        ];
+        let mut qs_tile_spans = HashMap::new();
+        for id in &qs_tiles {
+            qs_tile_spans.insert(id.clone(), 2);
+        }
         Self {
             top_bar_items: vec![
                 "media".to_string(),
@@ -138,16 +153,8 @@ impl Default for BarConfig {
                 "notifications".to_string(),
                 "status".to_string(),
             ],
-            qs_tiles: vec![
-                "wifi".to_string(),
-                "bluetooth".to_string(),
-                "mic".to_string(),
-                "theme".to_string(),
-                "dnd".to_string(),
-                "ppd".to_string(),
-                "audio".to_string(),
-                "visualizer".to_string(),
-            ],
+            qs_tiles,
+            qs_tile_spans,
         }
     }
 }

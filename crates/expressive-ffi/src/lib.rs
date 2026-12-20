@@ -130,6 +130,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "pinnedApps": c.dock.pinned_apps,
         "topBarItems": c.bar.top_bar_items,
         "qsTiles": c.bar.qs_tiles,
+        "qsTileSpans": c.bar.qs_tile_spans,
         "sortByUsage": c.launcher.sort_by_usage,
         "launchCounts": c.launcher.launch_counts,
         "wallpaperDir": c.wallpaper.dir,
@@ -1459,6 +1460,13 @@ pub extern "C" fn es_core_dispatch(
                         c.bar.qs_tiles = list;
                     }
                 }
+                if let Some(obj) = payload.get("qsTileSpans").and_then(Value::as_object) {
+                    for (k, v) in obj {
+                        if let Some(sp) = v.as_u64() {
+                            c.bar.qs_tile_spans.insert(k.clone(), if sp <= 1 { 1 } else { 2 });
+                        }
+                    }
+                }
                 if let Some(v) = payload.get("morphDampingRatio").and_then(Value::as_f64) {
                     c.motion.morph_damping_ratio = v.clamp(0.35, 1.5);
                 }
@@ -1676,6 +1684,40 @@ pub extern "C" fn es_core_dispatch(
                 && let Ok(mut c) = core.cfg.lock()
             {
                 c.screenshots.color_picker_format = fmt.to_string();
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+            }
+        }
+        "qs.saveLayout" => {
+            const KNOWN: [&str; 8] = [
+                "wifi", "bluetooth", "mic", "theme", "dnd", "ppd", "audio", "visualizer",
+            ];
+            if let Ok(mut c) = core.cfg.lock() {
+                if let Some(arr) = payload.get("tiles").and_then(Value::as_array) {
+                    let mut next = Vec::new();
+                    for item in arr {
+                        if let Some(id) = item.as_str()
+                            && KNOWN.contains(&id)
+                            && !next.iter().any(|s: &String| s == id)
+                        {
+                            next.push(id.to_string());
+                        }
+                    }
+                    if !next.is_empty() {
+                        c.bar.qs_tiles = next;
+                    }
+                }
+                if let Some(obj) = payload.get("spans").and_then(Value::as_object) {
+                    for (k, v) in obj {
+                        if KNOWN.contains(&k.as_str())
+                            && let Some(sp) = v.as_u64()
+                        {
+                            c.bar
+                                .qs_tile_spans
+                                .insert(k.clone(), if sp <= 1 { 1 } else { 2 });
+                        }
+                    }
+                }
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
             }

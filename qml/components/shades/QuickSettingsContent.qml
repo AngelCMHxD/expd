@@ -19,7 +19,39 @@ Item {
     signal tooltipDismissed(var target, bool immediate)
 
     readonly property real preferredWidth: activePage === "sysmon" ? 500 : 372
-    readonly property real preferredHeight: (activePage === "" ? mainCol.implicitHeight : subPageCol.implicitHeight) + 32
+    readonly property real preferredHeight: (activePage === "" ? mainCol.implicitHeight : (activePage === "edit" ? editTilesPage.implicitHeight : subPageCol.implicitHeight)) + 32
+
+    // Live QS tile order & 1x1 / 2x1 spans persisted in Rust config.toml
+    readonly property var qsTileOrder: {
+        const raw = (Core.config && Core.config.qsTiles && Core.config.qsTiles.length !== undefined)
+            ? Core.config.qsTiles
+            : ["wifi", "bluetooth", "mic", "theme", "dnd", "ppd", "audio", "visualizer"];
+        const out = [];
+        for (let i = 0; i < raw.length; i++) out.push(String(raw[i]));
+        return out;
+    }
+    readonly property var qsTileSpans: (Core.config && Core.config.qsTileSpans) ? Core.config.qsTileSpans : ({})
+    function qsTileSpan(id) {
+        return Number(qsTileSpans[id] || 2) <= 1 ? 1 : 2;
+    }
+    readonly property var packedQsTiles: {
+        const cols = 4;
+        let col = 0;
+        let row = 0;
+        const map = {};
+        for (let i = 0; i < qsTileOrder.length; i++) {
+            const id = qsTileOrder[i];
+            if (id === "ppd" && !hasPowerProfiles) continue;
+            const sp = qsTileSpan(id);
+            if (col + sp > cols) {
+                row += 1;
+                col = 0;
+            }
+            map[id] = { col: col, row: row, span: sp };
+            col += sp;
+        }
+        return { map: map, rows: row + 1 };
+    }
 
     readonly property bool isDark: Boolean(Core.config && Core.config.darkMode)
     readonly property bool isDnd: Boolean(Core.notifications && Core.notifications.dnd)
@@ -300,8 +332,11 @@ Item {
             }
             HeaderIconBtn {
                 iconName: "customize"
-                tip: "Bar & Dock"
-                onTriggered: qsRoot.openSettings("barDock")
+                tip: "Edit tiles"
+                onTriggered: {
+                    editTilesPage.loadFromConfig();
+                    qsRoot.openSubPage("edit");
+                }
             }
             HeaderIconBtn {
                 iconName: "sysmon"
@@ -442,121 +477,171 @@ Item {
             }
         }
 
-        // 2-Column Expressive Control Center Tile Grid
-        GridLayout {
+        // 4-Column Dynamic Quick Settings Tile Grid (supports 1x1 compact & 2x1 wide tiles)
+        Item {
+            id: dynamicQsGrid
             Layout.fillWidth: true
-            columns: 2
-            columnSpacing: 10
-            rowSpacing: 10
+            readonly property real gap: 10
+            readonly property real rowH: 58
+            readonly property real colW: (width - gap * 3) / 4
+            Layout.preferredHeight: qsRoot.packedQsTiles.rows * rowH + Math.max(0, qsRoot.packedQsTiles.rows - 1) * gap
 
-            // Wi-Fi / Ethernet SplitTile
-            SplitTile {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 62
-                iconName: qsRoot.hasWifi ? "wifi" : "ethernet"
-                iconEnabled: qsRoot.wifiEnabled
-                iconConnected: qsRoot.wifiConnected
-                iconStrength: qsRoot.wifiStrength
-                label: qsRoot.hasWifi ? "Wi-Fi" : "Ethernet"
-                sublabel: qsRoot.hasWifi
-                    ? (qsRoot.wifiConnected
-                        ? qsRoot.activeSsid
-                        : (qsRoot.wifiEnabled ? "Networks available" : "Off"))
-                    : (qsRoot.ethConnected ? "Connected" : "Disconnected")
-                active: qsRoot.hasWifi ? qsRoot.wifiEnabled : qsRoot.ethConnected
-                onToggleClicked: if (qsRoot.hasWifi) Core.dispatch("network.toggleWifi", {})
-                onMenuClicked: qsRoot.openSubPage("wifi")
-            }
+            Repeater {
+                model: qsRoot.qsTileOrder
+                delegate: Item {
+                    id: dynSlot
+                    required property string modelData
+                    readonly property var info: qsRoot.packedQsTiles.map[modelData] || null
+                    visible: info !== null
+                    readonly property bool isWide: info ? info.span >= 2 : true
+                    readonly property real tileW: info ? (info.span * dynamicQsGrid.colW + (info.span - 1) * dynamicQsGrid.gap) : 0
 
-            // Bluetooth SplitTile
-            SplitTile {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 62
-                iconName: "bluetooth"
-                iconPowered: qsRoot.btPowered
-                iconConnected: qsRoot.btConnectedName.length > 0
-                label: "Bluetooth"
-                sublabel: !qsRoot.btAvailable
-                    ? "Unavailable"
-                    : (qsRoot.btPowered
-                        ? (qsRoot.btConnectedName || "On")
-                        : "Off")
-                active: qsRoot.btPowered
-                onToggleClicked: Core.dispatch("bluetooth.togglePower", {})
-                onMenuClicked: qsRoot.openSubPage("bluetooth")
-            }
+                    x: info ? info.col * (dynamicQsGrid.colW + dynamicQsGrid.gap) : 0
+                    y: info ? info.row * (dynamicQsGrid.rowH + dynamicQsGrid.gap) : 0
+                    width: tileW
+                    height: dynamicQsGrid.rowH
 
-            // Microphone WideTile
-            WideTile {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 58
-                iconName: "mic"
-                iconMuted: qsRoot.micMuted
-                label: "Microphone"
-                sublabel: qsRoot.micMuted ? "Muted" : "Active"
-                active: !qsRoot.micMuted
-                onClicked: Core.dispatch("audio.toggleMicMute", {})
-            }
+                    Behavior on x { SpringAnimation { spring: Motion.spatialSpring; damping: 0.72; epsilon: 0.4 } }
+                    Behavior on y { SpringAnimation { spring: Motion.spatialSpring; damping: 0.72; epsilon: 0.4 } }
+                    Behavior on width { SpringAnimation { spring: Motion.spatialSpring; damping: 0.72; epsilon: 0.4 } }
 
-            // Dark / Light Theme WideTile
-            WideTile {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 58
-                iconName: "themeSwitch"
-                iconDark: qsRoot.isDark
-                label: qsRoot.isDark ? "Dark theme" : "Light theme"
-                active: qsRoot.isDark
-                onClicked: Core.dispatch("theme.toggleDark", {})
-            }
+                    readonly property string iconName: {
+                        if (modelData === "wifi") return qsRoot.hasWifi ? "wifi" : "ethernet";
+                        if (modelData === "bluetooth") return "bluetooth";
+                        if (modelData === "mic") return "mic";
+                        if (modelData === "theme") return "themeSwitch";
+                        if (modelData === "dnd") return "bell";
+                        if (modelData === "ppd") return "powerProfile";
+                        if (modelData === "audio") return "volume";
+                        return "visualizer";
+                    }
+                    readonly property bool isActive: {
+                        if (modelData === "wifi") return qsRoot.hasWifi ? qsRoot.wifiEnabled : qsRoot.ethConnected;
+                        if (modelData === "bluetooth") return qsRoot.btPowered;
+                        if (modelData === "mic") return !qsRoot.micMuted;
+                        if (modelData === "theme") return qsRoot.isDark;
+                        if (modelData === "dnd") return qsRoot.isDnd;
+                        if (modelData === "ppd") return qsRoot.powerProfile !== "balanced";
+                        if (modelData === "audio") return !qsRoot.muted;
+                        return qsRoot.vizOn;
+                    }
+                    readonly property string tileLabel: {
+                        if (modelData === "wifi") return qsRoot.hasWifi ? "Wi-Fi" : "Ethernet";
+                        if (modelData === "bluetooth") return "Bluetooth";
+                        if (modelData === "mic") return "Microphone";
+                        if (modelData === "theme") return qsRoot.isDark ? "Dark theme" : "Light theme";
+                        if (modelData === "dnd") return "Do Not Disturb";
+                        if (modelData === "ppd") return "Power";
+                        if (modelData === "audio") return "Sound";
+                        return "Visualizer";
+                    }
+                    readonly property string tileSublabel: {
+                        if (modelData === "wifi") return qsRoot.hasWifi ? (qsRoot.wifiConnected ? qsRoot.activeSsid : (qsRoot.wifiEnabled ? "Networks available" : "Off")) : (qsRoot.ethConnected ? "Connected" : "Disconnected");
+                        if (modelData === "bluetooth") return !qsRoot.btAvailable ? "Unavailable" : (qsRoot.btPowered ? (qsRoot.btConnectedName || "On") : "Off");
+                        if (modelData === "mic") return qsRoot.micMuted ? "Muted" : "Active";
+                        if (modelData === "dnd") return qsRoot.isDnd ? "Notifications muted" : "Notifications on";
+                        if (modelData === "ppd") return qsRoot.powerProfileLabel;
+                        if (modelData === "audio") return qsRoot.muted ? "Muted" : (Math.round(qsRoot.volume * 100) + "%");
+                        if (modelData === "visualizer") return qsRoot.vizOn ? "Top bar bars" : "Off";
+                        return "";
+                    }
+                    readonly property bool isSplit: modelData === "wifi" || modelData === "bluetooth" || modelData === "audio"
 
-            // Do Not Disturb WideTile
-            WideTile {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 58
-                iconName: "bell"
-                iconDnd: qsRoot.isDnd
-                label: "Do Not Disturb"
-                sublabel: qsRoot.isDnd ? "Notifications muted" : "Notifications on"
-                active: qsRoot.isDnd
-                onClicked: Core.dispatch("notifications.toggleDnd", {})
-            }
+                    function triggerToggle() {
+                        if (modelData === "wifi") { if (qsRoot.hasWifi) Core.dispatch("network.toggleWifi", {}); }
+                        else if (modelData === "bluetooth") Core.dispatch("bluetooth.togglePower", {});
+                        else if (modelData === "mic") Core.dispatch("audio.toggleMicMute", {});
+                        else if (modelData === "theme") Core.dispatch("theme.toggleDark", {});
+                        else if (modelData === "dnd") Core.dispatch("notifications.toggleDnd", {});
+                        else if (modelData === "ppd") Core.dispatch("power.cycle", {});
+                        else if (modelData === "audio") Core.dispatch("audio.toggleMute", {});
+                        else if (modelData === "visualizer") Core.dispatch("media.setVisualizer", { enabled: !qsRoot.vizOn });
+                    }
 
-            // Power Profile WideTile
-            WideTile {
-                visible: qsRoot.hasPowerProfiles
-                Layout.fillWidth: true
-                Layout.preferredHeight: 58
-                iconName: "powerProfile"
-                iconMode: qsRoot.powerProfile
-                label: "Power"
-                sublabel: qsRoot.powerProfileLabel
-                active: qsRoot.powerProfile !== "balanced"
-                onClicked: Core.dispatch("power.cycle", {})
-            }
+                    // Wide (2x1): full SplitTile or WideTile
+                    SplitTile {
+                        visible: dynSlot.isWide && dynSlot.isSplit
+                        anchors.fill: parent
+                        iconName: dynSlot.iconName
+                        iconEnabled: qsRoot.wifiEnabled
+                        iconConnected: dynSlot.modelData === "bluetooth" ? qsRoot.btConnectedName.length > 0 : qsRoot.wifiConnected
+                        iconStrength: qsRoot.wifiStrength
+                        iconPowered: qsRoot.btPowered
+                        iconVolume: qsRoot.volume
+                        iconMuted: qsRoot.muted
+                        label: dynSlot.tileLabel
+                        sublabel: dynSlot.tileSublabel
+                        active: dynSlot.isActive
+                        onToggleClicked: dynSlot.triggerToggle()
+                        onMenuClicked: qsRoot.openSubPage(dynSlot.modelData)
+                    }
 
-            // Sound SplitTile
-            SplitTile {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 58
-                iconName: "volume"
-                iconVolume: qsRoot.volume
-                iconMuted: qsRoot.muted
-                label: "Sound"
-                sublabel: qsRoot.muted ? "Muted" : (Math.round(qsRoot.volume * 100) + "%")
-                active: !qsRoot.muted
-                onToggleClicked: Core.dispatch("audio.toggleMute", {})
-                onMenuClicked: qsRoot.openSubPage("audio")
-            }
+                    WideTile {
+                        visible: dynSlot.isWide && !dynSlot.isSplit
+                        anchors.fill: parent
+                        iconName: dynSlot.iconName
+                        iconMuted: qsRoot.micMuted
+                        iconDark: qsRoot.isDark
+                        iconDnd: qsRoot.isDnd
+                        iconMode: qsRoot.powerProfile
+                        label: dynSlot.tileLabel
+                        sublabel: dynSlot.tileSublabel
+                        active: dynSlot.isActive
+                        onClicked: dynSlot.triggerToggle()
+                    }
 
-            // Visualizer WideTile
-            WideTile {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 58
-                iconName: "visualizer"
-                label: "Visualizer"
-                sublabel: qsRoot.vizOn ? "Top bar bars" : "Off"
-                active: qsRoot.vizOn
-                onClicked: Core.dispatch("media.setVisualizer", { enabled: !qsRoot.vizOn })
+                    // Compact (1x1): circular icon pill with hover tooltip
+                    Rectangle {
+                        visible: !dynSlot.isWide
+                        anchors.fill: parent
+                        radius: height / 2
+                        color: dynSlot.isActive ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                        scale: compactM.pressed ? 0.92 : 1.0
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            color: Theme.alpha(Theme.fgSurface, 0.08)
+                            opacity: compactM.containsMouse ? 1.0 : 0.0
+                            Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+                        }
+
+                        VectorIcon {
+                            anchors.centerIn: parent
+                            name: dynSlot.iconName
+                            iconSize: 18
+                            color: dynSlot.isActive ? Theme.fgPrimaryContainer : Theme.fgSurface
+                            stateEnabled: qsRoot.wifiEnabled
+                            stateConnected: dynSlot.modelData === "bluetooth" ? qsRoot.btConnectedName.length > 0 : qsRoot.wifiConnected
+                            stateStrength: qsRoot.wifiStrength
+                            statePowered: qsRoot.btPowered
+                            stateVolume: qsRoot.volume
+                            stateMuted: dynSlot.modelData === "mic" ? qsRoot.micMuted : qsRoot.muted
+                            stateDark: qsRoot.isDark
+                            stateDnd: qsRoot.isDnd
+                            stateMode: qsRoot.powerProfile
+                        }
+
+                        MouseArea {
+                            id: compactM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            cursorShape: Qt.PointingHandCursor
+                            onContainsMouseChanged: {
+                                if (containsMouse) qsRoot.tooltipRequested(parent, dynSlot.tileLabel);
+                                else qsRoot.tooltipDismissed(parent, false);
+                            }
+                            onClicked: mouse => {
+                                qsRoot.tooltipDismissed(parent, true);
+                                if (mouse.button === Qt.RightButton && dynSlot.isSplit) qsRoot.openSubPage(dynSlot.modelData);
+                                else dynSlot.triggerToggle();
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -590,11 +675,25 @@ Item {
     }
 
     // =========================================================================
+    // PAGE 3: A17 Edit Tiles Page (Rearrange, Resize 1x1/2x1, Add/Remove, Undo)
+    // =========================================================================
+    QsEditTilesPage {
+        id: editTilesPage
+        qs: qsRoot
+        visible: qsRoot.activePage === "edit"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 16
+        onRequestBack: qsRoot.goBackPage()
+    }
+
+    // =========================================================================
     // PAGE 2: Inline Subpages (Wi-Fi, Bluetooth, Audio)
     // =========================================================================
     ColumnLayout {
         id: subPageCol
-        visible: qsRoot.activePage !== ""
+        visible: qsRoot.activePage !== "" && qsRoot.activePage !== "edit"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
