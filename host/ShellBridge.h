@@ -29,6 +29,7 @@ class ShellBridge : public QObject
     Q_PROPERTY(QVariantMap wallpaper READ wallpaper NOTIFY wallpaperChanged)
     Q_PROPERTY(QVariantList apps READ apps NOTIFY appsChanged)
     Q_PROPERTY(QVariantMap stats READ stats NOTIFY statsChanged)
+    Q_PROPERTY(QVariantMap sysmon READ sysmon NOTIFY sysmonChanged)
 
 public:
     explicit ShellBridge(bool sideBySide, QObject *parent = nullptr);
@@ -55,6 +56,7 @@ public:
     QVariantMap wallpaper() const { return m_wallpaper; }
     QVariantList apps() const { return m_apps; }
     QVariantMap stats() const { return m_stats; }
+    QVariantMap sysmon() const { return m_sysmon; }
 
     Q_INVOKABLE void dispatch(const QString &action, const QVariantMap &payload = {});
     Q_INVOKABLE QString resolveIcon(const QString &appId) const;
@@ -80,6 +82,7 @@ signals:
     void wallpaperChanged();
     void appsChanged();
     void statsChanged();
+    void sysmonChanged();
 
     void ipcCommand(const QString &command);
     void toastEvent(const QVariantMap &event);
@@ -117,4 +120,5 @@ private:
     QVariantMap m_wallpaper;
     QVariantList m_apps;
     QVariantMap m_stats;
+    QVariantMap m_sysmon;
 };

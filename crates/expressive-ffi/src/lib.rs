@@ -83,6 +83,7 @@ pub struct EsCore {
     calendar: Arc<CalendarHandle>,
     tray: Arc<TrayHandle>,
     wallpaper: Arc<WallpaperHandle>,
+    sysmon: Arc<expressive_core::sysmon::SysMonHandle>,
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
@@ -358,6 +359,10 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     let bang_catalog = BangCatalog::spawn(&h);
     let wallpaper_handle = WallpaperHandle::spawn(&cfg.wallpaper, &h);
     let catalog = Arc::new(AppCatalog::scan());
+    let sysmon_handle = {
+        let s = sink;
+        expressive_core::sysmon::spawn_sysmon(&h, move |v| s.emit("sysmon", &v))
+    };
 
     // Emit initial palette, config, and desktop catalog synchronously so QML Frame 1 is styled!
     sink.emit("palette", &palette_json(&Palette::load(cfg.appearance.dark_mode)));
@@ -846,6 +851,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         calendar: cal_handle,
         tray: tray_handle,
         wallpaper: wallpaper_handle,
+        sysmon: sysmon_handle,
         mpris_cmd_tx: mpris_handle.cmd_tx,
         umbriel_rx,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
@@ -1313,6 +1319,10 @@ pub extern "C" fn es_core_dispatch(
                 }),
             );
         }
+
+        // System monitor (always sampled; shipped to the UI only while viewing)
+        "sysmon.start" => core.sysmon.set_viewing(true),
+        "sysmon.stop" => core.sysmon.set_viewing(false),
 
         // Wallpaper
         "wallpaper.refresh" => core.wallpaper.refresh_list(),

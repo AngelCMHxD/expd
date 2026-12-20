@@ -48,6 +48,22 @@ QtObject {
         activeOverlay = name;
     }
 
+    // Open Quick Settings directly on a subpage (`wifi`, `bluetooth`, `audio`, `sysmon`, ...)
+    function openQsPage(page) {
+        if (menuWin) menuWin.closeMenu();
+        if (shadeWin) {
+            shadeWin.qsInitialPage = "";
+            shadeWin.qsInitialPage = page;
+        }
+        if (activeOverlay !== "qs") {
+            activeOverlay = "qs";
+            if (shadeWin) {
+                shadeWin.qsInitialPage = "";
+                shadeWin.qsInitialPage = page;
+            }
+        }
+    }
+
     function closeOverlay() {
         activeOverlay = "";
     }
@@ -334,6 +350,8 @@ QtObject {
                 shellRoot.toggleOverlay("wallpapers");
             } else if (cmd === "toggle session" || cmd === "session") {
                 shellRoot.toggleOverlay("session");
+            } else if (cmd.startsWith("qs ")) {
+                shellRoot.openQsPage(cmd.slice(3).trim());
             } else if (cmd === "toggle qs" || cmd === "toggle quicksettings") {
                 shellRoot.toggleOverlay("qs");
             } else if (cmd === "toggle calendar") {

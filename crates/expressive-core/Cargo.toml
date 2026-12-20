@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 dirs.workspace = true
+libc.workspace = true
 libpulse-binding.workspace = true
 notify.workspace = true
 pipewire.workspace = true

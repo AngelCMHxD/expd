@@ -171,7 +171,7 @@ LayerWindow {
             if (shadeWin.renderedShade === "media") return 396;
             if (shadeWin.renderedShade === "keyboard") return 312;
             if (shadeWin.renderedShade === "notifications") return 388;
-            if (shadeWin.renderedShade === "qs") return 372;
+            if (shadeWin.renderedShade === "qs") return qsContent.preferredWidth;
             return 372;
         }
         readonly property real targetH: {

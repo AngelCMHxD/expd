@@ -11,6 +11,7 @@ pub mod mpris;
 pub mod network;
 pub mod notifications;
 pub mod power_profiles;
+pub mod sysmon;
 pub mod theme;
 pub mod tray;
 pub mod umbriel;

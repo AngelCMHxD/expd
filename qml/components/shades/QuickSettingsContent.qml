@@ -17,6 +17,7 @@ Item {
     signal tooltipRequested(var target, string text)
     signal tooltipDismissed(var target, bool immediate)
 
+    readonly property real preferredWidth: activePage === "sysmon" ? 500 : 372
     readonly property real preferredHeight: (activePage === "" ? mainCol.implicitHeight : subPageCol.implicitHeight) + 32
 
     readonly property bool isDark: Boolean(Core.config && Core.config.darkMode)
@@ -87,6 +88,11 @@ Item {
         activePage = "";
         mainPageSlideAnim.restart();
     }
+
+    // The Rust sampler only runs while the System page is actually on screen.
+    readonly property bool monitoring: activePage === "sysmon" && visible
+    onMonitoringChanged: Core.dispatch(monitoring ? "sysmon.start" : "sysmon.stop", {})
+    Component.onDestruction: Core.dispatch("sysmon.stop", {})
 
     onInitialPageChanged: {
         if (initialPage && initialPage.length > 0) {
@@ -298,8 +304,8 @@ Item {
             }
             HeaderIconBtn {
                 iconName: "sysmon"
-                tip: "Live PSS " + ((Core.stats && Core.stats.pss) ? Number(Core.stats.pss).toFixed(1) + " MiB" : "")
-                onTriggered: {}
+                tip: "System monitor"
+                onTriggered: qsRoot.openSubPage("sysmon")
             }
             HeaderIconBtn {
                 iconName: "lock"
@@ -629,8 +635,9 @@ Item {
                 Layout.fillWidth: true
                 text: qsRoot.activePage === "wifi"
                     ? (qsRoot.hasWifi ? "Wi-Fi" : "Ethernet")
-                    : (qsRoot.activePage === "bluetooth" ? "Bluetooth" : "Sound & Mixer")
-                color: Theme.fgSurface
+                    : (qsRoot.activePage === "bluetooth" ? "Bluetooth"
+                        : (qsRoot.activePage === "sysmon" ? "System" : "Sound & Mixer"))
+                color: qsRoot.activePage === "sysmon" ? Theme.primary : Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 15
                 font.weight: Font.DemiBold
@@ -1310,6 +1317,12 @@ Item {
                     }
                 }
             }
+        }
+
+        // ── System Monitor Subpage ──
+        SystemMonitorPage {
+            visible: qsRoot.activePage === "sysmon"
+            Layout.fillWidth: true
         }
     }
 }
