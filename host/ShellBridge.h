@@ -34,6 +34,7 @@ class ShellBridge : public QObject
     Q_PROPERTY(QVariantMap sysmon READ sysmon NOTIFY sysmonChanged)
     Q_PROPERTY(QVariantMap recording READ recording NOTIFY recordingChanged)
     Q_PROPERTY(QVariantMap polkit READ polkit NOTIFY polkitChanged)
+    Q_PROPERTY(QVariantList clipboard READ clipboard NOTIFY clipboardChanged)
 
 public:
     explicit ShellBridge(bool sideBySide, QObject *parent = nullptr);
@@ -64,6 +65,7 @@ public:
     QVariantMap sysmon() const { return m_sysmon; }
     QVariantMap recording() const { return m_recording; }
     QVariantMap polkit() const { return m_polkit; }
+    QVariantList clipboard() const { return m_clipboard; }
 
     Q_INVOKABLE void dispatch(const QString &action, const QVariantMap &payload = {});
     Q_INVOKABLE QString resolveIcon(const QString &appId) const;
@@ -98,6 +100,7 @@ signals:
     void sysmonChanged();
     void recordingChanged();
     void polkitChanged();
+    void clipboardChanged();
 
     void ipcCommand(const QString &command);
     void toastEvent(const QVariantMap &event);
@@ -139,5 +142,6 @@ private:
     QVariantMap m_sysmon;
     QVariantMap m_recording;
     QVariantMap m_polkit;
+    QVariantList m_clipboard;
     QImage m_frozenFrame;
 };

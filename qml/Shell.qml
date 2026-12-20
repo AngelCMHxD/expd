@@ -31,6 +31,7 @@ QtObject {
     property var captureWin: null
     property var recPillWin: null
     property var polkitWin: null
+    property var clipWin: null
     property var osdWin: null
     property var toastWin: null
     property var menuWin: null
@@ -279,6 +280,29 @@ QtObject {
         }
     }
 
+    function openClipboard() {
+        closeOverlay();
+        if (menuWin) menuWin.closeMenu();
+        if (clipWin) {
+            clipWin.closeAnimated();
+            return;
+        }
+        clipWin = clipComp.createObject(shellRoot, {});
+    }
+
+    property Component clipComp: Component {
+        ClipboardPopup {
+            id: cpObj
+            onClosedDone: {
+                if (shellRoot.clipWin === cpObj) {
+                    shellRoot.clipWin = null;
+                }
+                cpObj.destroy();
+                Core.trimHeap();
+            }
+        }
+    }
+
     property Component polkitComp: Component {
         PolkitOverlay {
             id: pkObj
@@ -470,6 +494,8 @@ QtObject {
                 shellRoot.openCapture("colorpicker");
             } else if (cmd === "test-polkit" || cmd === "polkit-test") {
                 Core.dispatch("polkit.test", {});
+            } else if (cmd === "clipboard" || cmd === "toggle clipboard") {
+                shellRoot.openClipboard();
             } else if (cmd === "toggle launcher" || cmd === "launcher") {
                 shellRoot.toggleOverlay("launcher");
             } else if (cmd === "toggle wallpapers" || cmd === "wallpapers") {

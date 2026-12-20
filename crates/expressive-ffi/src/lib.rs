@@ -85,6 +85,7 @@ pub struct EsCore {
     wallpaper: Arc<WallpaperHandle>,
     sysmon: Arc<expressive_core::sysmon::SysMonHandle>,
     polkit: Arc<expressive_core::polkit::PolkitHandle>,
+    clipboard: Arc<expressive_core::clipboard::ClipboardHandle>,
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
@@ -436,6 +437,14 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         expressive_core::polkit::PolkitHandle::spawn(&h, side_by_side, move |st| {
             if let Ok(v) = serde_json::to_value(st) {
                 s.emit("polkit", &v);
+            }
+        })
+    };
+    let clipboard_handle = {
+        let s = sink;
+        expressive_core::clipboard::ClipboardHandle::spawn(&h, move |list| {
+            if let Ok(v) = serde_json::to_value(list) {
+                s.emit("clipboard", &v);
             }
         })
     };
@@ -930,6 +939,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         wallpaper: wallpaper_handle,
         sysmon: sysmon_handle,
         polkit: polkit_handle,
+        clipboard: clipboard_handle,
         mpris_cmd_tx: mpris_handle.cmd_tx,
         umbriel_rx,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
@@ -1690,6 +1700,22 @@ pub extern "C" fn es_core_dispatch(
         }
         "polkit.test" => {
             core.polkit.trigger_mock();
+        }
+        "clipboard.list" => {
+            core.clipboard.emit_list();
+        }
+        "clipboard.pick" => {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                core.clipboard.pick(id);
+            }
+        }
+        "clipboard.delete" => {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                core.clipboard.delete(id);
+            }
+        }
+        "clipboard.clear" => {
+            core.clipboard.clear();
         }
         "capture.notify" => {
             let title = payload.get("title").and_then(Value::as_str).unwrap_or("Capture").to_string();
