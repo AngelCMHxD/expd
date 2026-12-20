@@ -95,6 +95,7 @@ LayerWindow {
             body: entry.body || "",
             time: entry.timeLabel || "",
             hasDefaultAction: Boolean(entry.hasDefaultAction),
+            actionsJson: JSON.stringify(entry.actions || []),
             closing: false
         });
     }
@@ -232,13 +233,19 @@ LayerWindow {
                 required property string body
                 required property string time
                 required property bool hasDefaultAction
+                required property string actionsJson
                 required property bool closing
                 required property int index
+
+                readonly property var actions: {
+                    try { return JSON.parse(actionsJson); }
+                    catch (e) { return []; }
+                }
 
                 property bool appeared: false
                 readonly property bool activeState: appeared && !closing
                 readonly property bool isCollapsedOverflow: !toastWin.stackExpanded && index >= 2
-                readonly property real cardHeight: Math.max(64, row.implicitHeight + 24)
+                readonly property real cardHeight: Math.max(58, cardCol.implicitHeight + 20)
 
                 onCardHeightChanged: toastWin.layoutRev++
                 Component.onCompleted: {
@@ -249,7 +256,7 @@ LayerWindow {
                 z: 200 - index
                 width: toastStack.width
                 height: cardHeight
-                radius: Theme.radiusLarge
+                radius: 22
                 color: Theme.glassSurfaceHigh
                 border.width: 1
                 border.color: Theme.glassBorder
@@ -332,84 +339,89 @@ LayerWindow {
                     }
                 }
 
-                RowLayout {
-                    id: row
+                ColumnLayout {
+                    id: cardCol
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.margins: 14
-                    spacing: 12
+                    anchors.top: parent.top
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 10
+                    anchors.topMargin: 10
+                    spacing: 6
                     opacity: toastCard.isCollapsedOverflow ? 0.0 : 1.0
                     Behavior on opacity { NumberAnimation { duration: 140 } }
 
-                    Item {
-                        Layout.preferredWidth: 40
-                        Layout.preferredHeight: 40
-
-                        ClippingRect {
-                            anchors.centerIn: parent
-                            width: 38
-                            height: 38
-                            radius: toastCard.isContextImage ? 19 : 12
-                            color: Theme.primaryContainer
-
-                            Image {
-                                id: toastIconImg
-                                anchors.fill: parent
-                                anchors.margins: toastCard.isContextImage ? 0 : 5
-                                visible: toastCard.iconSource.length > 0 && status === Image.Ready
-                                source: toastCard.iconSource
-                                fillMode: toastCard.isContextImage ? Image.PreserveAspectCrop : Image.PreserveAspectFit
-                                sourceSize.width: 76
-                                sourceSize.height: 76
-                                asynchronous: true
-                                smooth: true
-                                mipmap: true
-                            }
-
-                            Text {
-                                anchors.centerIn: parent
-                                visible: !toastIconImg.visible
-                                text: "󰂚"
-                                color: Theme.fgPrimaryContainer
-                                font.family: Theme.fontMono
-                                font.pixelSize: 16
-                            }
-                        }
-
-                        Rectangle {
-                            visible: toastCard.isContextImage && toastCard.appBadgeSource.length > 0 && toastBadgeImg.status === Image.Ready
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            width: 17
-                            height: 17
-                            radius: 8.5
-                            color: Theme.surfaceContainerHigh
-                            border.width: 1.5
-                            border.color: Theme.surfaceContainer
-
-                            Image {
-                                id: toastBadgeImg
-                                anchors.centerIn: parent
-                                width: 11
-                                height: 11
-                                sourceSize.width: 22
-                                sourceSize.height: 22
-                                asynchronous: true
-                                smooth: true
-                                mipmap: true
-                                source: toastCard.appBadgeSource
-                            }
-                        }
-                    }
-
-                    ColumnLayout {
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        spacing: 2
+                        spacing: 10
 
-                        RowLayout {
+                        // Compact 34x34 icon / context avatar with optional corner app badge
+                        Item {
+                            Layout.preferredWidth: 34
+                            Layout.preferredHeight: 34
+                            Layout.alignment: Qt.AlignTop
+                            Layout.topMargin: 1
+
+                            ClippingRect {
+                                anchors.fill: parent
+                                radius: toastCard.isContextImage ? 17 : 10
+                                color: Theme.primaryContainer
+
+                                Image {
+                                    id: toastIconImg
+                                    anchors.fill: parent
+                                    anchors.margins: toastCard.isContextImage ? 0 : 4
+                                    visible: toastCard.iconSource.length > 0 && status === Image.Ready && implicitWidth > 1 && implicitHeight > 1
+                                    source: toastCard.iconSource
+                                    fillMode: toastCard.isContextImage ? Image.PreserveAspectCrop : Image.PreserveAspectFit
+                                    sourceSize.width: 68
+                                    sourceSize.height: 68
+                                    asynchronous: true
+                                    smooth: true
+                                    mipmap: true
+                                }
+
+                                VectorIcon {
+                                    anchors.centerIn: parent
+                                    visible: !toastIconImg.visible
+                                    name: "bell"
+                                    iconSize: 16
+                                    color: Theme.fgPrimaryContainer
+                                }
+                            }
+
+                            Rectangle {
+                                visible: toastCard.isContextImage && toastCard.appBadgeSource.length > 0 && toastBadgeImg.status === Image.Ready && toastBadgeImg.implicitWidth > 1 && toastBadgeImg.implicitHeight > 1
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                width: 15
+                                height: 15
+                                radius: 7.5
+                                color: Theme.surfaceContainerHigh
+                                border.width: 1.5
+                                border.color: Theme.surfaceContainer
+
+                                Image {
+                                    id: toastBadgeImg
+                                    anchors.centerIn: parent
+                                    width: 9
+                                    height: 9
+                                    sourceSize.width: 18
+                                    sourceSize.height: 18
+                                    asynchronous: true
+                                    smooth: true
+                                    mipmap: true
+                                    source: toastCard.appBadgeSource
+                                }
+                            }
+                        }
+
+                        // Compact text column: subtle appName · summary / body
+                        ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: 2
+
                             Text {
                                 Layout.fillWidth: true
                                 text: toastCard.summary || toastCard.appName
@@ -419,90 +431,139 @@ LayerWindow {
                                 font.pixelSize: 12
                                 font.weight: Font.DemiBold
                             }
+
                             Text {
-                                text: toastCard.time
+                                Layout.fillWidth: true
+                                visible: toastCard.body.length > 0
+                                text: toastCard.body
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
                                 color: Theme.fgSurfaceVariant
                                 font.family: Theme.fontSans
-                                font.pixelSize: 10
+                                font.pixelSize: 11
                             }
-                        }
 
-                        Text {
-                            Layout.fillWidth: true
-                            visible: toastCard.body.length > 0
-                            text: toastCard.body
-                            wrapMode: Text.WordWrap
-                            maximumLineCount: 3
-                            elide: Text.ElideRight
-                            color: Theme.fgSurfaceVariant
-                            font.family: Theme.fontSans
-                            font.pixelSize: 11
-                        }
-                    }
+                            // Compact pill action buttons right under the text
+                            Flow {
+                                visible: toastCard.actions && toastCard.actions.length > 0
+                                Layout.fillWidth: true
+                                Layout.topMargin: 4
+                                spacing: 6
 
-                    Item {
-                        Layout.preferredWidth: 26
-                        Layout.preferredHeight: 26
+                                Repeater {
+                                    model: toastCard.actions || []
 
-                        Rectangle {
-                            anchors.fill: parent
-                            anchors.margins: 2
-                            radius: 11
-                            color: closeM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
-                            Behavior on color { ColorAnimation { duration: Motion.fast } }
-                        }
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        height: 24
+                                        width: actTxt.implicitWidth + 18
+                                        radius: 12
+                                        color: actBtnM.containsMouse
+                                            ? Theme.alpha(Theme.primaryContainer, 0.9)
+                                            : Theme.alpha(Theme.surfaceContainerHighest, 0.9)
+                                        scale: actBtnM.pressed ? 0.94 : 1.0
+                                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
 
-                        Canvas {
-                            id: ringCanvas
-                            anchors.fill: parent
-                            property real frac: toastCard.timeLeft
-                            property color ringColor: Theme.primary
-                            property color trackColor: Theme.alpha(Theme.fgSurfaceVariant, 0.22)
+                                        Text {
+                                            id: actTxt
+                                            anchors.centerIn: parent
+                                            text: modelData.label || ""
+                                            color: actBtnM.containsMouse ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 11
+                                            font.weight: Font.DemiBold
+                                        }
 
-                            onFracChanged: requestPaint()
-                            onRingColorChanged: requestPaint()
-                            Component.onCompleted: requestPaint()
-
-                            onPaint: {
-                                const ctx = getContext("2d");
-                                ctx.clearRect(0, 0, width, height);
-                                const cx = width / 2;
-                                const cy = height / 2;
-                                const r = (Math.min(width, height) / 2) - 1.6;
-
-                                ctx.strokeStyle = trackColor;
-                                ctx.lineWidth = 1.7;
-                                ctx.beginPath();
-                                ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                                ctx.stroke();
-
-                                if (frac > 0.005) {
-                                    ctx.strokeStyle = ringColor;
-                                    ctx.lineWidth = 1.7;
-                                    ctx.lineCap = "round";
-                                    ctx.beginPath();
-                                    const start = -Math.PI / 2;
-                                    ctx.arc(cx, cy, r, start, start + Math.PI * 2 * frac, false);
-                                    ctx.stroke();
+                                        MouseArea {
+                                            id: actBtnM
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            enabled: !toastCard.isCollapsedOverflow
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                Core.dispatch("notifications.invokeAction", { id: toastCard.uid, actionId: modelData.id || "" });
+                                                toastWin.markClosing(toastCard.uid);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        Text {
-                            anchors.centerIn: parent
-                            text: "󰅖"
-                            color: closeM.containsMouse ? Theme.fgSurface : Theme.fgSurfaceVariant
-                            font.family: Theme.fontMono
-                            font.pixelSize: 11
-                        }
+                        // Centered countdown ring + VectorIcon close button in top-right
+                        Item {
+                            Layout.preferredWidth: 24
+                            Layout.preferredHeight: 24
+                            Layout.alignment: Qt.AlignTop
 
-                        MouseArea {
-                            id: closeM
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: !toastCard.isCollapsedOverflow
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: toastWin.markClosing(toastCard.uid)
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: 2
+                                radius: 10
+                                color: closeM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            }
+
+                            Canvas {
+                                id: ringCanvas
+                                anchors.fill: parent
+                                property real frac: toastCard.timeLeft
+                                property color ringColor: Theme.primary
+                                property color trackColor: Theme.alpha(Theme.fgSurfaceVariant, 0.22)
+                                property color closeColor: closeM.containsMouse ? Theme.fgSurface : Theme.fgSurfaceVariant
+
+                                onFracChanged: requestPaint()
+                                onRingColorChanged: requestPaint()
+                                onCloseColorChanged: requestPaint()
+                                Component.onCompleted: requestPaint()
+
+                                onPaint: {
+                                    const ctx = getContext("2d");
+                                    ctx.clearRect(0, 0, width, height);
+                                    const cx = width / 2;
+                                    const cy = height / 2;
+                                    const r = (Math.min(width, height) / 2) - 1.5;
+
+                                    ctx.strokeStyle = trackColor;
+                                    ctx.lineWidth = 1.6;
+                                    ctx.beginPath();
+                                    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+                                    ctx.stroke();
+
+                                    if (frac > 0.005) {
+                                        ctx.strokeStyle = ringColor;
+                                        ctx.lineWidth = 1.6;
+                                        ctx.lineCap = "round";
+                                        ctx.beginPath();
+                                        const start = -Math.PI / 2;
+                                        ctx.arc(cx, cy, r, start, start + Math.PI * 2 * frac, false);
+                                        ctx.stroke();
+                                    }
+
+                                    // Crisp dead-center X stroke
+                                    const xr = 3.0;
+                                    ctx.strokeStyle = closeColor;
+                                    ctx.lineWidth = 1.25;
+                                    ctx.lineCap = "round";
+                                    ctx.beginPath();
+                                    ctx.moveTo(cx - xr, cy - xr);
+                                    ctx.lineTo(cx + xr, cy + xr);
+                                    ctx.moveTo(cx + xr, cy - xr);
+                                    ctx.lineTo(cx - xr, cy + xr);
+                                    ctx.stroke();
+                                }
+                            }
+
+                            MouseArea {
+                                id: closeM
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                enabled: !toastCard.isCollapsedOverflow
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: toastWin.markClosing(toastCard.uid)
+                            }
                         }
                     }
                 }

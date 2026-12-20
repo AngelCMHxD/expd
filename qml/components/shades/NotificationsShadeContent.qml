@@ -63,7 +63,7 @@ Item {
             isContextImage: isCtx,
             summary: n.summary || "",
             body: n.body || "",
-            actions: Array.isArray(n.actions) ? n.actions : [],
+            actions: n.actions || [],
             hasDefaultAction: Boolean(n.hasDefaultAction),
             time: n.timeLabel || ""
         };
@@ -386,7 +386,7 @@ Item {
                                     Image {
                                         id: shelfIconImg
                                         anchors.fill: parent
-                                        visible: shelfSlot.appIcon.length > 0 && status === Image.Ready
+                                        visible: shelfSlot.appIcon.length > 0 && status === Image.Ready && implicitWidth > 1 && implicitHeight > 1
                                         source: shelfSlot.appIcon
                                         fillMode: Image.PreserveAspectFit
                                         sourceSize.width: 36

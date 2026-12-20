@@ -236,7 +236,7 @@ Item {
                         id: singleIconImg
                         anchors.fill: parent
                         anchors.margins: (grpSlot.firstItem && grpSlot.firstItem.isContextImage) ? 0 : 4
-                        visible: grpSlot.firstItem !== null && (grpSlot.firstItem.iconSource || "").length > 0 && status === Image.Ready
+                        visible: grpSlot.firstItem !== null && (grpSlot.firstItem.iconSource || "").length > 0 && status === Image.Ready && implicitWidth > 1 && implicitHeight > 1
                         source: grpSlot.firstItem ? (grpSlot.firstItem.iconSource || "") : ""
                         fillMode: (grpSlot.firstItem && grpSlot.firstItem.isContextImage) ? Image.PreserveAspectCrop : Image.PreserveAspectFit
                         sourceSize.width: 72
@@ -260,7 +260,7 @@ Item {
                     visible: grpSlot.firstItem !== null
                         && grpSlot.firstItem.isContextImage
                         && (grpSlot.firstItem.appBadgeSource || "").length > 0
-                        && singleBadgeImg.status === Image.Ready
+                        && singleBadgeImg.status === Image.Ready && singleBadgeImg.implicitWidth > 1 && singleBadgeImg.implicitHeight > 1
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     width: 16
@@ -475,7 +475,7 @@ Item {
                     id: grpAppImg
                     anchors.fill: parent
                     anchors.margins: 4
-                    visible: grpSlot.appIcon.length > 0 && status === Image.Ready
+                    visible: grpSlot.appIcon.length > 0 && status === Image.Ready && implicitWidth > 1 && implicitHeight > 1
                     source: grpSlot.appIcon
                     fillMode: Image.PreserveAspectFit
                     sourceSize.width: 72
@@ -681,7 +681,7 @@ Item {
                             id: expAppImg
                             anchors.fill: parent
                             anchors.margins: 4
-                            visible: grpSlot.appIcon.length > 0 && status === Image.Ready
+                            visible: grpSlot.appIcon.length > 0 && status === Image.Ready && implicitWidth > 1 && implicitHeight > 1
                             source: grpSlot.appIcon
                             fillMode: Image.PreserveAspectFit
                             sourceSize.width: 72
