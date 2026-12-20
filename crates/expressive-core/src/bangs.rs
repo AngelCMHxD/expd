@@ -650,6 +650,295 @@ impl<'a> MathParser<'a> {
     }
 }
 
+// ── Exact Arbitrary-Precision Integer Arithmetic (+, -, *, ^, ()) ──
+
+#[derive(Clone)]
+struct BigInt {
+    neg: bool,
+    /// Little-endian base-10 digits? Actually big-endian ASCII bytes for simplicity & exact formatting.
+    mag: Vec<u8>,
+}
+
+impl BigInt {
+    fn from_bytes(digits: &[u8]) -> Self {
+        let first_nz = digits.iter().position(|&b| b != b'0').unwrap_or(digits.len());
+        if first_nz == digits.len() {
+            Self {
+                neg: false,
+                mag: vec![0],
+            }
+        } else {
+            Self {
+                neg: false,
+                mag: digits[first_nz..].iter().map(|b| b - b'0').collect(),
+            }
+        }
+    }
+
+    fn norm(neg: bool, mut mag: Vec<u8>) -> Self {
+        let first_nz = mag.iter().position(|&d| d != 0).unwrap_or(mag.len());
+        if first_nz == mag.len() {
+            return Self {
+                neg: false,
+                mag: vec![0],
+            };
+        }
+        mag.drain(0..first_nz);
+        Self { neg, mag }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.mag.len() == 1 && self.mag[0] == 0
+    }
+
+    fn cmp_mag(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+        a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+    }
+
+    fn add_mag(a: &[u8], b: &[u8]) -> Vec<u8> {
+        let mut i = a.len();
+        let mut j = b.len();
+        let mut carry = 0u8;
+        let mut out = Vec::with_capacity(a.len().max(b.len()) + 1);
+        while i > 0 || j > 0 || carry > 0 {
+            let da = if i > 0 {
+                i -= 1;
+                a[i]
+            } else {
+                0
+            };
+            let db = if j > 0 {
+                j -= 1;
+                b[j]
+            } else {
+                0
+            };
+            let s = da + db + carry;
+            out.push(s % 10);
+            carry = s / 10;
+        }
+        out.reverse();
+        out
+    }
+
+    fn sub_mag(a: &[u8], b: &[u8]) -> Vec<u8> {
+        // Assumes a >= b
+        let mut i = a.len();
+        let mut j = b.len();
+        let mut borrow = 0i8;
+        let mut out = Vec::with_capacity(a.len());
+        while i > 0 {
+            i -= 1;
+            let da = a[i] as i8;
+            let db = if j > 0 {
+                j -= 1;
+                b[j] as i8
+            } else {
+                0
+            };
+            let mut d = da - db - borrow;
+            if d < 0 {
+                d += 10;
+                borrow = 1;
+            } else {
+                borrow = 0;
+            }
+            out.push(d as u8);
+        }
+        out.reverse();
+        out
+    }
+
+    fn mul_mag(a: &[u8], b: &[u8]) -> Vec<u8> {
+        if (a.len() == 1 && a[0] == 0) || (b.len() == 1 && b[0] == 0) {
+            return vec![0];
+        }
+        let mut res = vec![0u32; a.len() + b.len()];
+        for i in (0..a.len()).rev() {
+            let da = a[i] as u32;
+            for j in (0..b.len()).rev() {
+                let p = da * (b[j] as u32) + res[i + j + 1];
+                res[i + j + 1] = p % 10;
+                res[i + j] += p / 10;
+            }
+        }
+        res.into_iter().map(|d| d as u8).collect()
+    }
+
+    fn add(self, other: Self) -> Self {
+        if self.neg == other.neg {
+            Self::norm(self.neg, Self::add_mag(&self.mag, &other.mag))
+        } else {
+            match Self::cmp_mag(&self.mag, &other.mag) {
+                std::cmp::Ordering::Equal => Self::norm(false, vec![0]),
+                std::cmp::Ordering::Greater => {
+                    Self::norm(self.neg, Self::sub_mag(&self.mag, &other.mag))
+                }
+                std::cmp::Ordering::Less => {
+                    Self::norm(other.neg, Self::sub_mag(&other.mag, &self.mag))
+                }
+            }
+        }
+    }
+
+    fn sub(self, mut other: Self) -> Self {
+        other.neg = !other.neg;
+        self.add(other)
+    }
+
+    fn mul(self, other: Self) -> Self {
+        Self::norm(self.neg != other.neg, Self::mul_mag(&self.mag, &other.mag))
+    }
+
+    fn pow(self, exp: &Self) -> Option<Self> {
+        if exp.neg || exp.mag.len() > 4 {
+            return None;
+        }
+        let mut e = 0u32;
+        for &d in &exp.mag {
+            e = e * 10 + d as u32;
+        }
+        if e > 256 {
+            return None;
+        }
+        let mut result = Self::norm(false, vec![1]);
+        let mut base = self;
+        while e > 0 {
+            if (e & 1) == 1 {
+                result = result.mul(base.clone());
+            }
+            e >>= 1;
+            if e > 0 {
+                base = base.clone().mul(base);
+            }
+        }
+        Some(result)
+    }
+
+    fn to_string_exact(&self) -> String {
+        let mut s = String::with_capacity(self.mag.len() + usize::from(self.neg));
+        if self.neg && !self.is_zero() {
+            s.push('-');
+        }
+        for &d in &self.mag {
+            s.push((b'0' + d) as char);
+        }
+        s
+    }
+}
+
+struct BigIntParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> BigIntParser<'a> {
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn parse_expr(&mut self) -> Option<BigInt> {
+        let mut left = self.parse_term()?;
+        loop {
+            self.skip_ws();
+            match self.bytes.get(self.pos) {
+                Some(b'+') => {
+                    self.pos += 1;
+                    left = left.add(self.parse_term()?);
+                }
+                Some(b'-') => {
+                    self.pos += 1;
+                    left = left.sub(self.parse_term()?);
+                }
+                _ => break,
+            }
+        }
+        Some(left)
+    }
+
+    fn parse_term(&mut self) -> Option<BigInt> {
+        let mut left = self.parse_pow()?;
+        loop {
+            self.skip_ws();
+            if self.bytes.get(self.pos) == Some(&b'*') {
+                self.pos += 1;
+                left = left.mul(self.parse_pow()?);
+            } else {
+                break;
+            }
+        }
+        Some(left)
+    }
+
+    fn parse_pow(&mut self) -> Option<BigInt> {
+        let base = self.parse_unary()?;
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b'^') {
+            self.pos += 1;
+            let exp = self.parse_pow()?;
+            base.pow(&exp)
+        } else {
+            Some(base)
+        }
+    }
+
+    fn parse_unary(&mut self) -> Option<BigInt> {
+        self.skip_ws();
+        match self.bytes.get(self.pos) {
+            Some(b'-') => {
+                self.pos += 1;
+                let v = self.parse_unary()?;
+                Some(BigInt::norm(!v.neg, v.mag))
+            }
+            Some(b'+') => {
+                self.pos += 1;
+                self.parse_unary()
+            }
+            Some(b'(') => {
+                self.pos += 1;
+                let v = self.parse_expr()?;
+                self.skip_ws();
+                if self.bytes.get(self.pos) != Some(&b')') {
+                    return None;
+                }
+                self.pos += 1;
+                Some(v)
+            }
+            _ => {
+                let start = self.pos;
+                while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                    self.pos += 1;
+                }
+                if self.pos == start {
+                    return None;
+                }
+                Some(BigInt::from_bytes(&self.bytes[start..self.pos]))
+            }
+        }
+    }
+}
+
+fn eval_bigint_expr(s: &str) -> Option<String> {
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_digit() || b.is_ascii_whitespace() || matches!(b, b'+' | b'-' | b'*' | b'^' | b'(' | b')'))
+    {
+        return None;
+    }
+    let mut parser = BigIntParser {
+        bytes: s.as_bytes(),
+        pos: 0,
+    };
+    let out = parser.parse_expr()?;
+    parser.skip_ws();
+    if parser.pos != s.len() {
+        return None;
+    }
+    Some(out.to_string_exact())
+}
+
 pub fn eval_math(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let explicit = trimmed.starts_with('=');
@@ -663,6 +952,10 @@ pub fn eval_math(raw: &str) -> Option<String> {
             .any(|c| matches!(c, '+' | '-' | '*' | '/' | '^' | '%' | '(' | ')'))
     {
         return None;
+    }
+    // Exact arbitrary-precision fast path for pure integer +, -, *, ^, ()
+    if let Some(exact) = eval_bigint_expr(s) {
+        return Some(exact);
     }
     let toks = tokenize_math(s)?;
     if toks.is_empty() {
@@ -680,5 +973,33 @@ pub fn eval_math(raw: &str) -> Option<String> {
         let s = format!("{val:.10}");
         let trimmed = s.trim_end_matches('0').trim_end_matches('.');
         Some(trimmed.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::eval_math;
+
+    #[test]
+    fn exact_large_integer_math() {
+        assert_eq!(
+            eval_math("12+12222222222222222").as_deref(),
+            Some("12222222222222234")
+        );
+        assert_eq!(eval_math("2^64").as_deref(), Some("18446744073709551616"));
+        assert_eq!(eval_math("-(10 * 5) + 3").as_deref(), Some("-47"));
+    }
+
+    #[test]
+    fn float_and_functions() {
+        assert_eq!(eval_math("sqrt(81)").as_deref(), Some("9"));
+        assert_eq!(eval_math("=sqrt(81)").as_deref(), Some("9"));
+        assert_eq!(eval_math("10 / 4").as_deref(), Some("2.5"));
+    }
+
+    #[test]
+    fn rejects_plain_numbers_without_equals() {
+        assert_eq!(eval_math("42"), None);
+        assert_eq!(eval_math("=42").as_deref(), Some("42"));
     }
 }

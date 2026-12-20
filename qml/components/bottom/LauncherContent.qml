@@ -29,11 +29,13 @@ Item {
     // Latest Rust bang evaluation payload
     property var evalResult: ({ math: null, bang: null, suggestions: [] })
 
-    readonly property var localMath: Helpers.evalMath(trimmedQuery)
-    readonly property bool hasLocalMath: localMath !== null && localMath !== undefined && String(localMath).length > 0
+    readonly property bool hasRustMath: Boolean(
+        evalResult && String(evalResult.query || "").trim() === trimmedQuery
+        && evalResult.math !== null && evalResult.math !== undefined && String(evalResult.math).length > 0
+    )
     readonly property string queryMode: {
         if (trimmedQuery.startsWith("!") || (evalResult && evalResult.bang && evalResult.bang.entry)) return "bang";
-        if (trimmedQuery.startsWith("=") || hasLocalMath) return "calc";
+        if (trimmedQuery.startsWith("=") || hasRustMath) return "calc";
         if (trimmedQuery.startsWith(">")) return "run";
         if (trimmedQuery.startsWith("?")) return "web";
         return "search";
@@ -214,8 +216,6 @@ Item {
             return;
         }
 
-        const evalMathVal = Helpers.evalMath(q);
-        const mathOk = evalMathVal !== null && evalMathVal !== undefined && String(evalMathVal).length > 0;
         const ev = (evalResult && String(evalResult.query || "").trim() === q) ? evalResult : null;
 
         const next = [];
@@ -257,11 +257,9 @@ Item {
             return;
         }
 
-        // 3. Inline Calculator (synchronous 0ms evaluation + Rust fallback)
-        const calcVal = mathOk
-            ? String(evalMathVal)
-            : ((ev && ev.math !== null && ev.math !== undefined && String(ev.math).length > 0)
-                ? String(ev.math) : null);
+        // 3. Inline Calculator (evaluated in Rust with exact arbitrary-precision integers)
+        const calcVal = (ev && ev.math !== null && ev.math !== undefined && String(ev.math).length > 0)
+            ? String(ev.math) : null;
         if (calcVal !== null) {
             next.push(normalizeSearchRow({
                 kind: "calc",
