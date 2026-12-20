@@ -25,6 +25,14 @@ Canvas {
     property bool stateDark: true
     property string stateMode: "balanced"
 
+    // Smooth animated states for audio icons (only trigger repaints on volume/mic icons)
+    property real animVolume: stateVolume
+    property real animVolMute: (stateMuted || stateVolume <= 0.005) ? 1.0 : 0.0
+    property real animMicMute: stateMuted ? 1.0 : 0.0
+    Behavior on animVolume { NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
+    Behavior on animVolMute { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+    Behavior on animMicMute { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+
     width: iconSize
     height: iconSize
     antialiasing: true
@@ -41,6 +49,9 @@ Canvas {
     onStateConnTChanged: requestPaint()
     onStateVolumeChanged: requestPaint()
     onStateMutedChanged: requestPaint()
+    onAnimVolumeChanged: if (name === "volume") requestPaint()
+    onAnimVolMuteChanged: if (name === "volume") requestPaint()
+    onAnimMicMuteChanged: if (name === "mic") requestPaint()
     onStateDndChanged: requestPaint()
     onStateUnreadChanged: requestPaint()
     onStateDarkChanged: requestPaint()
@@ -229,10 +240,19 @@ Canvas {
         }
     }
 
+    function clamp01(v) {
+        return Math.max(0, Math.min(1, v));
+    }
+
     function drawVolume(ctx, fg, err, vol, muted) {
         const x0 = -7.0;
-        const isMuted = muted || vol <= 0.005;
-        const bodyCol = isMuted ? err : fg;
+        const m = clamp01(animVolMute);
+        const v = clamp01(animVolume);
+        const bodyCol = mixColor(fg, err, m);
+        const recoilX = -0.38 * Math.sin(m * Math.PI);
+
+        ctx.save();
+        ctx.translate(recoilX, 0);
 
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
@@ -257,71 +277,100 @@ Canvas {
         ctx.strokeStyle = rgba(bodyCol, 0.92);
         ctx.stroke();
 
-        if (isMuted) {
-            ctx.strokeStyle = rgba(err, 0.94);
-            ctx.lineWidth = 1.42;
-            ctx.beginPath();
-            ctx.moveTo(x0 + 9.4, -2.1); ctx.lineTo(x0 + 13.2, 2.1);
-            ctx.moveTo(x0 + 13.2, -2.1); ctx.lineTo(x0 + 9.4, 2.1);
-            ctx.stroke();
-        } else {
+        // Sound waves fade, expand, and sweep smoothly with volume & mute state
+        const waveVis = 1.0 - m;
+        if (waveVis > 0.01) {
             const ox = x0 + 7.2;
+            const w1 = clamp01(v / 0.22);
+            const w2 = clamp01((v - 0.36) / 0.28);
+
             ctx.lineWidth = 1.42;
-            ctx.strokeStyle = rgba(fg, vol > 0.005 ? 0.92 : 0.25);
+            const r1 = 2.85 - (1.0 - w1 * waveVis) * 0.65;
+            const a1 = 0.42 + 0.30 * w1;
+            const op1 = (0.25 + 0.67 * w1) * waveVis;
+            ctx.strokeStyle = rgba(fg, op1);
             ctx.beginPath();
-            ctx.arc(ox, 0, 2.85, -0.72, 0.72);
+            ctx.arc(ox, 0, r1, -a1, a1);
             ctx.stroke();
 
-            ctx.strokeStyle = rgba(fg, vol >= 0.45 ? 0.92 : 0.25);
+            const r2 = 5.45 - (1.0 - w2 * waveVis) * 0.85;
+            const a2 = 0.48 + 0.30 * w2;
+            const op2 = (0.22 + 0.70 * w2) * waveVis;
+            ctx.strokeStyle = rgba(fg, op2);
             ctx.beginPath();
-            ctx.arc(ox, 0, 5.45, -0.78, 0.78);
+            ctx.arc(ox, 0, r2, -a2, a2);
             ctx.stroke();
         }
+
+        // Staggered mute X stroke draw-in / retract
+        if (m > 0.01) {
+            const t1 = clamp01(m / 0.62);
+            const t2 = clamp01((m - 0.28) / 0.72);
+            ctx.strokeStyle = rgba(err, 0.94 * clamp01(m * 1.4));
+            ctx.lineWidth = 1.42;
+            if (t1 > 0.01) {
+                ctx.beginPath();
+                ctx.moveTo(x0 + 9.4, -2.1);
+                ctx.lineTo(x0 + 9.4 + (13.2 - 9.4) * t1, -2.1 + 4.2 * t1);
+                ctx.stroke();
+            }
+            if (t2 > 0.01) {
+                ctx.beginPath();
+                ctx.moveTo(x0 + 13.2, -2.1);
+                ctx.lineTo(x0 + 13.2 - (13.2 - 9.4) * t2, -2.1 + 4.2 * t2);
+                ctx.stroke();
+            }
+        }
+
+        ctx.restore();
     }
 
     function drawMic(ctx, fg, muted) {
-        function paintMic(aMul) {
-            ctx.lineCap = "round";
-            ctx.lineJoin = "round";
-            ctx.lineWidth = 1.32;
-            ctx.fillStyle = rgba(fg, 0.24 * aMul);
-            roundedRect(ctx, -1.9, -5.2, 3.8, 6.1, 1.9);
-            ctx.fill();
-            ctx.strokeStyle = rgba(fg, 0.92 * aMul);
-            roundedRect(ctx, -1.9, -5.2, 3.8, 6.1, 1.9);
-            ctx.stroke();
+        const m = clamp01(animMicMute);
+        const aMul = 1.0 - 0.28 * m;
 
-            ctx.beginPath();
-            ctx.arc(0, -1.0, 3.7, 0, Math.PI);
-            ctx.stroke();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.32;
+        ctx.fillStyle = rgba(fg, 0.24 * aMul);
+        roundedRect(ctx, -1.9, -5.2, 3.8, 6.1, 1.9);
+        ctx.fill();
+        ctx.strokeStyle = rgba(fg, 0.92 * aMul);
+        roundedRect(ctx, -1.9, -5.2, 3.8, 6.1, 1.9);
+        ctx.stroke();
 
-            ctx.beginPath();
-            ctx.moveTo(0, 2.7); ctx.lineTo(0, 4.9);
-            ctx.moveTo(-2.1, 4.9); ctx.lineTo(2.1, 4.9);
-            ctx.stroke();
-        }
+        ctx.beginPath();
+        ctx.arc(0, -1.0, 3.7, 0, Math.PI);
+        ctx.stroke();
 
-        if (!muted) {
-            paintMic(1.0);
-        } else {
-            paintMic(0.72);
+        ctx.beginPath();
+        ctx.moveTo(0, 2.7); ctx.lineTo(0, 4.9);
+        ctx.moveTo(-2.1, 4.9); ctx.lineTo(2.1, 4.9);
+        ctx.stroke();
+
+        if (m > 0.01) {
+            const x1 = -4.6;
+            const y1 = -4.5;
+            const x2 = x1 + 9.2 * m;
+            const y2 = y1 + 9.0 * m;
+
             ctx.save();
             ctx.globalCompositeOperation = "destination-out";
             ctx.lineCap = "round";
             ctx.lineWidth = 2.8;
             ctx.strokeStyle = "rgba(0,0,0,1)";
             ctx.beginPath();
-            ctx.moveTo(-4.6, -4.5);
-            ctx.lineTo(4.6, 4.5);
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
             ctx.stroke();
             ctx.restore();
 
-            ctx.strokeStyle = rgba(fg, 0.95);
+            ctx.strokeStyle = rgba(fg, 0.95 * clamp01(m * 1.3));
             ctx.lineCap = "round";
             ctx.lineWidth = 1.38;
             ctx.beginPath();
-            ctx.moveTo(-4.6, -4.5);
-            ctx.lineTo(4.6, 4.5);
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
             ctx.stroke();
         }
     }
