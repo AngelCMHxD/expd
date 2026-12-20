@@ -27,9 +27,39 @@ QtObject {
     // Lazy dynamic instances — destroyed on close + Core.trimHeap() to keep idle RAM flat!
     property var shadeWin: null
     property var bottomWin: null
+    property var settingsWin: null
     property var osdWin: null
     property var toastWin: null
     property var menuWin: null
+
+    function openSettings(tab) {
+        closeOverlay();
+        if (menuWin) menuWin.closeMenu();
+        let t = (tab && tab.length > 0) ? String(tab) : "general";
+        const low = t.toLowerCase();
+        if (low === "bardock" || low === "dock" || low === "bar") t = "barDock";
+        else if (low === "nightlight" || low === "night") t = "nightLight";
+        else if (low === "screenshot" || low === "screenshots") t = "screenshots";
+        else if (low === "template" || low === "templates") t = "templates";
+        if (!settingsWin) {
+            settingsWin = settingsComp.createObject(shellRoot, { activeTab: t });
+        } else {
+            settingsWin.selectTab(t);
+            settingsWin.raise();
+            settingsWin.requestActivate();
+        }
+    }
+
+    function toggleSettings(tab) {
+        if (settingsWin) {
+            const obj = settingsWin;
+            settingsWin = null;
+            obj.destroy();
+            Core.trimHeap();
+        } else {
+            openSettings(tab);
+        }
+    }
 
     // OSD startup arming (suppresses initial PipeWire / Backlight state burst at boot)
     property bool osdArmed: false
@@ -171,6 +201,7 @@ QtObject {
             id: shadeObj
             onRequestClose: shellRoot.closeOverlay()
             onRequestOpenOverlay: name => shellRoot.openOverlay(name)
+            onRequestOpenSettings: tab => shellRoot.openSettings(tab)
             onClosedDone: {
                 if (shellRoot.shadeWin === shadeObj) {
                     shellRoot.shadeWin = null;
@@ -186,12 +217,28 @@ QtObject {
             id: bottomObj
             onRequestClose: shellRoot.closeOverlay()
             onRequestOpenOverlay: name => shellRoot.openOverlay(name)
+            onRequestOpenSettings: tab => shellRoot.openSettings(tab)
             onRequestAppMenu: (appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX)
             onClosedDone: {
                 if (shellRoot.bottomWin === bottomObj) {
                     shellRoot.bottomWin = null;
                 }
                 bottomObj.destroy();
+                Core.trimHeap();
+            }
+        }
+    }
+
+    property Component settingsComp: Component {
+        SettingsWindow {
+            id: settingsObj
+            onRequestOpenOverlay: name => shellRoot.openOverlay(name)
+            onRequestOpenQsPage: page => shellRoot.openQsPage(page)
+            onClosedDone: {
+                if (shellRoot.settingsWin === settingsObj) {
+                    shellRoot.settingsWin = null;
+                }
+                settingsObj.destroy();
                 Core.trimHeap();
             }
         }
@@ -350,6 +397,10 @@ QtObject {
                 shellRoot.toggleOverlay("wallpapers");
             } else if (cmd === "toggle session" || cmd === "session") {
                 shellRoot.toggleOverlay("session");
+            } else if (cmd === "toggle settings" || cmd === "settings") {
+                shellRoot.toggleSettings("general");
+            } else if (cmd.startsWith("settings ")) {
+                shellRoot.openSettings(cmd.slice("settings ".length).trim());
             } else if (cmd.startsWith("qs ")) {
                 shellRoot.openQsPage(cmd.slice(3).trim());
             } else if (cmd === "toggle qs" || cmd === "toggle quicksettings") {

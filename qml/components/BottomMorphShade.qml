@@ -13,6 +13,7 @@ LayerWindow {
     property string dockMode: (Core.config && Core.config.dockMode) ? Core.config.dockMode : "popup"
     signal requestClose()
     signal requestOpenOverlay(string name)
+    signal requestOpenSettings(string tab)
     signal requestAppMenu(string appId, bool pinned, var wins, real anchorX)
     signal closedDone()
 
@@ -251,6 +252,7 @@ LayerWindow {
                     active: botWin.activeOverlay === "launcher"
                     onRequestClose: botWin.requestClose()
                     onRequestOpenOverlay: name => botWin.requestOpenOverlay(name)
+                    onRequestOpenSettings: tab => botWin.requestOpenSettings(tab)
                     onRequestAppMenu: (appId, pinned, wins, anchorX) => botWin.requestAppMenu(appId, pinned, wins, anchorX)
                 }
 

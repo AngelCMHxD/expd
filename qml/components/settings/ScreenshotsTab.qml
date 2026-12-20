@@ -1,0 +1,158 @@
+import QtQuick
+import QtQuick.Layouts
+import "../../theme"
+
+ColumnLayout {
+    id: root
+    spacing: 16
+
+    readonly property var cfg: Core.config || ({})
+    readonly property var deps: Core.deps || ({})
+    readonly property string saveDir: String(cfg.screenshotDir || "~/Pictures/Screenshots")
+    readonly property string format: String(cfg.screenshotFormat || "png")
+    readonly property bool copyClip: Boolean(cfg.screenshotCopyClipboard)
+
+    component TogglePill: Rectangle {
+        id: tp
+        property bool checked: false
+        signal toggled()
+        Layout.preferredWidth: 46; Layout.preferredHeight: 26; radius: 13
+        color: checked ? Theme.primary : Theme.surfaceContainerHighest
+        Behavior on color { ColorAnimation { duration: Motion.fast } }
+        Rectangle {
+            width: 20; height: 20; radius: 10; y: 3; x: tp.checked ? 23 : 3
+            color: tp.checked ? Theme.fgPrimary : Theme.fgSurfaceVariant
+            Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 } }
+        }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: tp.toggled() }
+    }
+
+    component SettingCard: Rectangle {
+        default property alias body: col.data
+        Layout.fillWidth: true; radius: 18
+        color: Theme.surfaceContainerLow
+        border.width: 1; border.color: Theme.alpha(Theme.outlineVariant, 0.35)
+        implicitHeight: col.implicitHeight + 28
+        ColumnLayout { id: col; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14; spacing: 12 }
+    }
+
+    ColumnLayout {
+        spacing: 2
+        Text { text: "Screenshots"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 22; font.weight: Font.DemiBold }
+        Text { text: "Capture directory, image format, and tool dependencies"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 12 }
+    }
+
+    SettingCard {
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            Text { Layout.preferredWidth: 100; text: "Save folder"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 12 }
+            Rectangle {
+                Layout.fillWidth: true; Layout.preferredHeight: 34; radius: 10
+                color: Theme.surfaceContainerHigh
+                border.width: dirInput.activeFocus ? 1.5 : 1
+                border.color: dirInput.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.4)
+                TextInput {
+                    id: dirInput
+                    anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 11
+                    text: root.saveDir
+                    onAccepted: Core.dispatch("config.set", { screenshotDir: text })
+                }
+            }
+            Rectangle {
+                Layout.preferredHeight: 34; Layout.preferredWidth: 64; radius: 10
+                color: svM.containsMouse ? Theme.primary : Theme.primaryContainer
+                Text { anchors.centerIn: parent; text: "Save"; color: svM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.DemiBold }
+                MouseArea { id: svM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { screenshotDir: dirInput.text }) }
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text { text: "Image format"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium }
+            Item { Layout.fillWidth: true }
+            Repeater {
+                model: ["png", "jpg", "webp"]
+                delegate: Rectangle {
+                    required property string modelData
+                    readonly property bool sel: root.format === modelData
+                    Layout.preferredHeight: 28; Layout.preferredWidth: 56; radius: 14
+                    color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                    Text { anchors.centerIn: parent; text: modelData.toUpperCase(); color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 10; font.weight: sel ? Font.DemiBold : Font.Medium }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { screenshotFormat: modelData }) }
+                }
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            ColumnLayout {
+                spacing: 1
+                Text { text: "Copy to clipboard"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                Text { text: "Automatically copy captures using wl-copy"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            Item { Layout.fillWidth: true }
+            TogglePill { checked: root.copyClip; onToggled: Core.dispatch("config.set", { screenshotCopyClipboard: !root.copyClip }) }
+        }
+    }
+
+    readonly property var missingCapturePkgs: {
+        const list = [];
+        if (!deps.grim) list.push("grim");
+        if (!deps.slurp) list.push("slurp");
+        if (!deps.wlCopy) list.push("wl-clipboard");
+        if (!deps.wfRecorder) list.push("wf-recorder");
+        if (!deps.hyprpicker) list.push("hyprpicker");
+        return list;
+    }
+
+    InstallDepBanner {
+        visible: root.missingCapturePkgs.length > 0
+        message: "Missing capture tools: " + root.missingCapturePkgs.map(p => "`" + p + "`").join(", ")
+        packages: root.missingCapturePkgs
+    }
+
+    // Dependency checks for capture tools
+    SettingCard {
+        RowLayout {
+            Layout.fillWidth: true
+            Text { text: "Capture dependencies"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+            Item { Layout.fillWidth: true }
+            Rectangle {
+                Layout.preferredHeight: 26; Layout.preferredWidth: rfTxt.implicitWidth + 16; radius: 13
+                color: rfM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                Text { id: rfTxt; anchors.centerIn: parent; text: "Refresh"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.Medium }
+                MouseArea { id: rfM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("deps.refresh", {}) }
+            }
+        }
+
+        Repeater {
+            model: [
+                { key: "grim", name: "grim", role: "Screenshot capture" },
+                { key: "slurp", name: "slurp", role: "Region selection" },
+                { key: "wlCopy", name: "wl-copy", role: "Clipboard copy (wl-clipboard)" },
+                { key: "wfRecorder", name: "wf-recorder", role: "Screen recording" },
+                { key: "hyprpicker", name: "hyprpicker", role: "Color picker" },
+                { key: "swappy", name: "swappy", role: "Optional annotation editor" }
+            ]
+            delegate: RowLayout {
+                required property var modelData
+                readonly property bool ok: Boolean(root.deps[modelData.key])
+                Layout.fillWidth: true
+                spacing: 8
+                Rectangle { width: 8; height: 8; radius: 4; color: ok ? "#52D874" : Theme.error }
+                Text { text: modelData.name; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 11; font.weight: Font.Medium }
+                Text { text: modelData.role; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+                Item { Layout.fillWidth: true }
+                Text { text: ok ? "Installed" : "Missing"; color: ok ? "#52D874" : Theme.error; font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.DemiBold }
+            }
+        }
+    }
+}

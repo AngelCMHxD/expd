@@ -1,0 +1,269 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls
+import "../../theme"
+
+ColumnLayout {
+    id: root
+    spacing: 16
+
+    readonly property var cfg: Core.config || ({})
+    readonly property bool isDark: Boolean(cfg.darkMode)
+    readonly property bool vizOn: Boolean(cfg.visualizerEnabled)
+
+    component TogglePill: Rectangle {
+        id: tp
+        property bool checked: false
+        signal toggled()
+        Layout.preferredWidth: 46
+        Layout.preferredHeight: 26
+        radius: 13
+        color: checked ? Theme.primary : Theme.surfaceContainerHighest
+        Behavior on color { ColorAnimation { duration: Motion.fast } }
+        Rectangle {
+            width: 20; height: 20; radius: 10; y: 3
+            x: tp.checked ? 23 : 3
+            color: tp.checked ? Theme.fgPrimary : Theme.fgSurfaceVariant
+            Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 } }
+            Behavior on color { ColorAnimation { duration: Motion.fast } }
+        }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: tp.toggled() }
+    }
+
+    component SettingCard: Rectangle {
+        default property alias body: col.data
+        Layout.fillWidth: true
+        radius: 18
+        color: Theme.surfaceContainerLow
+        border.width: 1
+        border.color: Theme.alpha(Theme.outlineVariant, 0.35)
+        implicitHeight: col.implicitHeight + 28
+        ColumnLayout {
+            id: col
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 14
+            spacing: 12
+        }
+    }
+
+    ColumnLayout {
+        spacing: 2
+        Text {
+            text: "Appearance"
+            color: Theme.fgSurface
+            font.family: Theme.fontSans
+            font.pixelSize: 22
+            font.weight: Font.DemiBold
+        }
+        Text {
+            text: "Theme mode, audio visualizer, and Material 3 palette"
+            color: Theme.fgSurfaceVariant
+            font.family: Theme.fontSans
+            font.pixelSize: 12
+        }
+    }
+
+    SettingCard {
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                spacing: 1
+                Text {
+                    text: "Dark mode"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: "Toggle Material 3 surface polarity across the shell"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+            }
+            Item { Layout.fillWidth: true }
+            TogglePill {
+                checked: root.isDark
+                onToggled: Core.dispatch("theme.toggleDark", {})
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                spacing: 1
+                Text {
+                    text: "Audio visualizer"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: "Show the live FFT spectrum bars in the top bar"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+            }
+            Item { Layout.fillWidth: true }
+            TogglePill {
+                checked: root.vizOn
+                onToggled: Core.dispatch("media.setVisualizer", { enabled: !root.vizOn })
+            }
+        }
+    }
+
+    // Active Material 3 Expressive palette swatches
+    SettingCard {
+        Text {
+            text: "Active palette"
+            color: Theme.fgSurface
+            font.family: Theme.fontSans
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Repeater {
+                model: [
+                    { label: "Primary", col: Theme.primary },
+                    { label: "Container", col: Theme.primaryContainer },
+                    { label: "Secondary", col: Theme.secondary },
+                    { label: "Tertiary", col: Theme.tertiary },
+                    { label: "Surface", col: Theme.surfaceContainerHigh },
+                    { label: "Error", col: Theme.error }
+                ]
+
+                delegate: ColumnLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 38
+                        radius: 10
+                        color: modelData.col
+                        border.width: 1
+                        border.color: Theme.alpha(Theme.outlineVariant, 0.3)
+                    }
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: modelData.label
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 10
+                    }
+                }
+            }
+        }
+    }
+
+    // Interactive motion spring sliders
+    SettingCard {
+        RowLayout {
+            Layout.fillWidth: true
+            ColumnLayout {
+                spacing: 1
+                Text {
+                    text: "Motion springs"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: "Tune M3 Expressive morph and pop spring physics live"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+            }
+            Item { Layout.fillWidth: true }
+            Rectangle {
+                Layout.preferredHeight: 30
+                Layout.preferredWidth: resetTxt.implicitWidth + 20
+                radius: 15
+                color: resetM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                Text {
+                    id: resetTxt
+                    anchors.centerIn: parent
+                    text: "Reset defaults"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                }
+                MouseArea {
+                    id: resetM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: Core.dispatch("config.set", { resetMotion: true })
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Text { text: "Morph stiffness"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            Item { Layout.fillWidth: true }
+            Text { text: Number(root.cfg.morphStiffness || 420).toFixed(0); color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 11 }
+        }
+        Slider {
+            Layout.fillWidth: true
+            from: 180; to: 800; stepSize: 10
+            value: Number(root.cfg.morphStiffness || 420)
+            onMoved: Core.dispatch("config.set", { morphStiffness: value })
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Text { text: "Morph damping"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            Item { Layout.fillWidth: true }
+            Text { text: Number(root.cfg.morphDampingRatio || 0.72).toFixed(2); color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 11 }
+        }
+        Slider {
+            Layout.fillWidth: true
+            from: 0.40; to: 1.20; stepSize: 0.02
+            value: Number(root.cfg.morphDampingRatio || 0.72)
+            onMoved: Core.dispatch("config.set", { morphDampingRatio: value })
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Text { text: "Pop stiffness"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            Item { Layout.fillWidth: true }
+            Text { text: Number(root.cfg.popStiffness || 480).toFixed(0); color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 11 }
+        }
+        Slider {
+            Layout.fillWidth: true
+            from: 180; to: 800; stepSize: 10
+            value: Number(root.cfg.popStiffness || 480)
+            onMoved: Core.dispatch("config.set", { popStiffness: value })
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Text { text: "Pop damping"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            Item { Layout.fillWidth: true }
+            Text { text: Number(root.cfg.popDampingRatio || 0.68).toFixed(2); color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 11 }
+        }
+        Slider {
+            Layout.fillWidth: true
+            from: 0.40; to: 1.20; stepSize: 0.02
+            value: Number(root.cfg.popDampingRatio || 0.68)
+            onMoved: Core.dispatch("config.set", { popDampingRatio: value })
+        }
+    }
+}

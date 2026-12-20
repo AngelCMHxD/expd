@@ -14,6 +14,7 @@ LayerWindow {
     property bool dockAlways: (Core.config && Core.config.dockMode === "always")
     signal requestClose()
     signal requestOpenOverlay(string name)
+    signal requestOpenSettings(string tab)
     signal closedDone()
 
     property string renderedShade: ""
@@ -352,6 +353,7 @@ LayerWindow {
                     initialPage: shadeWin.qsInitialPage
                     onRequestClose: shadeWin.requestClose()
                     onOpenOverlay: name => shadeWin.requestOpenOverlay(name)
+                    onOpenSettings: tab => shadeWin.requestOpenSettings(tab)
                     onTooltipRequested: (target, text) => shadeWin.showTooltip(target, text)
                     onTooltipDismissed: (target, immediate) => shadeWin.hideTooltip(target, immediate)
                 }

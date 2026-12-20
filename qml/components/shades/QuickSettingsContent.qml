@@ -14,6 +14,7 @@ Item {
 
     signal requestClose()
     signal openOverlay(string name)
+    signal openSettings(string tab)
     signal tooltipRequested(var target, string text)
     signal tooltipDismissed(var target, bool immediate)
 
@@ -294,13 +295,13 @@ Item {
             }
             HeaderIconBtn {
                 iconName: "settings"
-                tip: "Sound & mixer"
-                onTriggered: qsRoot.openSubPage("audio")
+                tip: "Settings"
+                onTriggered: qsRoot.openSettings("general")
             }
             HeaderIconBtn {
                 iconName: "customize"
-                tip: "Taskbar: " + (qsRoot.dockMode === "always" ? "Fixed" : (qsRoot.dockMode === "popup" ? "Pop-up" : "Off"))
-                onTriggered: qsRoot.cycleDockMode()
+                tip: "Bar & Dock"
+                onTriggered: qsRoot.openSettings("barDock")
             }
             HeaderIconBtn {
                 iconName: "sysmon"
