@@ -2,6 +2,7 @@
 
 #include "expressive_ffi.h"
 
+#include <QImage>
 #include <QObject>
 #include <QString>
 #include <QVariantList>
@@ -31,6 +32,7 @@ class ShellBridge : public QObject
     Q_PROPERTY(QVariantList apps READ apps NOTIFY appsChanged)
     Q_PROPERTY(QVariantMap stats READ stats NOTIFY statsChanged)
     Q_PROPERTY(QVariantMap sysmon READ sysmon NOTIFY sysmonChanged)
+    Q_PROPERTY(QVariantMap recording READ recording NOTIFY recordingChanged)
 
 public:
     explicit ShellBridge(bool sideBySide, QObject *parent = nullptr);
@@ -59,10 +61,16 @@ public:
     QVariantList apps() const { return m_apps; }
     QVariantMap stats() const { return m_stats; }
     QVariantMap sysmon() const { return m_sysmon; }
+    QVariantMap recording() const { return m_recording; }
 
     Q_INVOKABLE void dispatch(const QString &action, const QVariantMap &payload = {});
     Q_INVOKABLE QString resolveIcon(const QString &appId) const;
     Q_INVOKABLE void copyToClipboard(const QString &text) const;
+    Q_INVOKABLE bool captureFreeze(const QString &tmpPath);
+    Q_INVOKABLE QString saveCapturedRegion(int x, int y, int w, int h, int viewW, int viewH, const QString &dir, const QString &format, bool copyClip, const QVariantList &annotations = {});
+    Q_INVOKABLE QString samplePixelHex(int x, int y, int viewW, int viewH) const;
+    Q_INVOKABLE QVariantMap samplePixelInfo(int x, int y, int viewW, int viewH, int radius = 5) const;
+    Q_INVOKABLE void clearFrozenFrame();
     Q_INVOKABLE void trimHeap() const;
     Q_INVOKABLE void quit() const;
 
@@ -86,6 +94,7 @@ signals:
     void appsChanged();
     void statsChanged();
     void sysmonChanged();
+    void recordingChanged();
 
     void ipcCommand(const QString &command);
     void toastEvent(const QVariantMap &event);
@@ -125,4 +134,6 @@ private:
     QVariantList m_apps;
     QVariantMap m_stats;
     QVariantMap m_sysmon;
+    QVariantMap m_recording;
+    QImage m_frozenFrame;
 };

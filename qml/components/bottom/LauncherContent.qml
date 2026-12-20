@@ -13,6 +13,7 @@ Item {
     signal requestClose()
     signal requestOpenOverlay(string name)
     signal requestOpenSettings(string tab)
+    signal requestCapture(string mode)
     signal requestAppMenu(string appId, bool pinned, var wins, real anchorX)
 
     property string query: ""
@@ -46,6 +47,9 @@ Item {
 
     readonly property var systemCommands: [
         { id: "cmd:settings", name: "Shell Settings", desc: "Open Expressive Shell settings window", icon: "󰒓", keywords: "settings config preferences appearance dock" },
+        { id: "cmd:screenshot", name: "Screenshot", desc: "Capture region or fullscreen screenshot", icon: "󰄀", keywords: "screenshot capture snip image" },
+        { id: "cmd:record", name: "Screen Record", desc: "Record a screen region to MP4", icon: "󰑊", keywords: "record video screen capture wf-recorder" },
+        { id: "cmd:colorpicker", name: "Color Picker", desc: "Pick a pixel color hex from screen", icon: "󰈊", keywords: "color picker hex pipette eyedropper" },
         { id: "cmd:wallpapers", name: "Wallpapers", desc: "Browse wallpapers & theme palette", icon: "󰸉", keywords: "wallpaper background theme" },
         { id: "cmd:session", name: "Power & Session", desc: "Lock, suspend, reboot or shut down", icon: "󰐥", keywords: "power session shutdown logout" },
         { id: "cmd:dnd", name: "Toggle Do Not Disturb", desc: "Mute or unmute notification toasts", icon: "󰂛", keywords: "dnd notifications mute quiet" },
@@ -390,6 +394,9 @@ Item {
 
     function executeSystemCommand(cid) {
         if (cid === "cmd:settings") requestOpenSettings("general");
+        else if (cid === "cmd:screenshot") requestCapture("screenshot");
+        else if (cid === "cmd:record") requestCapture("record");
+        else if (cid === "cmd:colorpicker") requestCapture("colorpicker");
         else if (cid === "cmd:wallpapers") requestOpenOverlay("wallpapers");
         else if (cid === "cmd:session") requestOpenOverlay("session");
         else if (cid === "cmd:qs") requestOpenOverlay("qs");

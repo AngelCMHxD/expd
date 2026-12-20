@@ -14,6 +14,7 @@ LayerWindow {
     signal requestClose()
     signal requestOpenOverlay(string name)
     signal requestOpenSettings(string tab)
+    signal requestCapture(string mode)
     signal requestAppMenu(string appId, bool pinned, var wins, real anchorX)
     signal closedDone()
 
@@ -253,6 +254,7 @@ LayerWindow {
                     onRequestClose: botWin.requestClose()
                     onRequestOpenOverlay: name => botWin.requestOpenOverlay(name)
                     onRequestOpenSettings: tab => botWin.requestOpenSettings(tab)
+                    onRequestCapture: mode => botWin.requestCapture(mode)
                     onRequestAppMenu: (appId, pinned, wins, anchorX) => botWin.requestAppMenu(appId, pinned, wins, anchorX)
                 }
 

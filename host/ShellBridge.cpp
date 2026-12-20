@@ -1,7 +1,13 @@
 #include "ShellBridge.h"
 
 #include <QClipboard>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
 #include <QGuiApplication>
+#include <QPainter>
+#include <QPainterPath>
+#include <QProcess>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -11,6 +17,7 @@
 #ifdef __linux__
 #include <malloc.h>
 #endif
+#include <cmath>
 
 ShellBridge::ShellBridge(bool sideBySide, QObject *parent)
     : QObject(parent)
@@ -121,6 +128,9 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "sysmon") {
         m_sysmon = doc.object().toVariantMap();
         emit sysmonChanged();
+    } else if (topic == "recording") {
+        m_recording = doc.object().toVariantMap();
+        emit recordingChanged();
     } else if (topic == "toast") {
         emit toastEvent(doc.object().toVariantMap());
     } else if (topic == "trayMenu") {
@@ -166,6 +176,242 @@ void ShellBridge::copyToClipboard(const QString &text) const
     if (auto *cb = QGuiApplication::clipboard()) {
         cb->setText(text);
     }
+}
+
+bool ShellBridge::captureFreeze(const QString &tmpPath)
+{
+    QFile::remove(tmpPath);
+    const int rc = QProcess::execute(QStringLiteral("grim"), {tmpPath});
+    if (rc != 0) {
+        m_frozenFrame = QImage();
+        return false;
+    }
+    QImage img(tmpPath);
+    if (img.isNull()) {
+        m_frozenFrame = QImage();
+        return false;
+    }
+    m_frozenFrame = img;
+    return true;
+}
+
+static void paintAnnotationsOnImage(QImage &img, const QVariantList &annotations, const QRect &cropRect, double sx, double sy)
+{
+    if (annotations.isEmpty()) {
+        return;
+    }
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::TextAntialiasing, true);
+    p.translate(-cropRect.x(), -cropRect.y());
+
+    for (const QVariant &item : annotations) {
+        const QVariantMap s = item.toMap();
+        const QString tool = s.value(QStringLiteral("tool")).toString();
+        QColor col(s.value(QStringLiteral("color"), QStringLiteral("#FF4D4F")).toString());
+        if (tool == QLatin1String("highlighter")) {
+            col.setAlphaF(0.42);
+        }
+        const double w = s.value(QStringLiteral("width"), 4.0).toDouble() * ((sx + sy) * 0.5);
+        QPen pen(col, qMax(1.0, w), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        p.setPen(pen);
+        p.setBrush(Qt::NoBrush);
+
+        if (tool == QLatin1String("pen") || tool == QLatin1String("highlighter")) {
+            const QVariantList pts = s.value(QStringLiteral("points")).toList();
+            if (pts.size() == 1) {
+                const QVariantList pt = pts[0].toList();
+                if (pt.size() == 2) {
+                    p.setBrush(col);
+                    p.setPen(Qt::NoPen);
+                    p.drawEllipse(QPointF(pt[0].toDouble() * sx, pt[1].toDouble() * sy), w * 0.5, w * 0.5);
+                }
+            } else if (pts.size() >= 2) {
+                QPainterPath path;
+                const QVariantList p0 = pts[0].toList();
+                if (p0.size() == 2) {
+                    path.moveTo(p0[0].toDouble() * sx, p0[1].toDouble() * sy);
+                    for (int i = 1; i < pts.size(); ++i) {
+                        const QVariantList pi = pts[i].toList();
+                        if (pi.size() == 2) {
+                            path.lineTo(pi[0].toDouble() * sx, pi[1].toDouble() * sy);
+                        }
+                    }
+                    p.drawPath(path);
+                }
+            }
+        } else if (tool == QLatin1String("line")) {
+            p.drawLine(
+                QPointF(s.value(QStringLiteral("x1")).toDouble() * sx, s.value(QStringLiteral("y1")).toDouble() * sy),
+                QPointF(s.value(QStringLiteral("x2")).toDouble() * sx, s.value(QStringLiteral("y2")).toDouble() * sy)
+            );
+        } else if (tool == QLatin1String("arrow")) {
+            const double x1 = s.value(QStringLiteral("x1")).toDouble() * sx;
+            const double y1 = s.value(QStringLiteral("y1")).toDouble() * sy;
+            const double x2 = s.value(QStringLiteral("x2")).toDouble() * sx;
+            const double y2 = s.value(QStringLiteral("y2")).toDouble() * sy;
+            const double angle = std::atan2(y2 - y1, x2 - x1);
+            const double headLen = qMax(14.0 * ((sx + sy) * 0.5), w * 3.0);
+            p.drawLine(QPointF(x1, y1), QPointF(x2, y2));
+            p.drawLine(
+                QPointF(x2 - headLen * std::cos(angle - M_PI / 5.2), y2 - headLen * std::sin(angle - M_PI / 5.2)),
+                QPointF(x2, y2)
+            );
+            p.drawLine(
+                QPointF(x2 - headLen * std::cos(angle + M_PI / 5.2), y2 - headLen * std::sin(angle + M_PI / 5.2)),
+                QPointF(x2, y2)
+            );
+        } else if (tool == QLatin1String("rect")) {
+            const double x1 = s.value(QStringLiteral("x1")).toDouble() * sx;
+            const double y1 = s.value(QStringLiteral("y1")).toDouble() * sy;
+            const double x2 = s.value(QStringLiteral("x2")).toDouble() * sx;
+            const double y2 = s.value(QStringLiteral("y2")).toDouble() * sy;
+            p.drawRect(QRectF(QPointF(qMin(x1, x2), qMin(y1, y2)), QPointF(qMax(x1, x2), qMax(y1, y2))));
+        } else if (tool == QLatin1String("ellipse")) {
+            const double x1 = s.value(QStringLiteral("x1")).toDouble() * sx;
+            const double y1 = s.value(QStringLiteral("y1")).toDouble() * sy;
+            const double x2 = s.value(QStringLiteral("x2")).toDouble() * sx;
+            const double y2 = s.value(QStringLiteral("y2")).toDouble() * sy;
+            p.drawEllipse(QRectF(QPointF(qMin(x1, x2), qMin(y1, y2)), QPointF(qMax(x1, x2), qMax(y1, y2))));
+        } else if (tool == QLatin1String("text")) {
+            const double sz = s.value(QStringLiteral("size"), 24.0).toDouble() * ((sx + sy) * 0.5);
+            QFont f(QStringLiteral("sans-serif"));
+            f.setPixelSize(qMax(10, static_cast<int>(std::round(sz))));
+            f.setBold(true);
+            p.setFont(f);
+            p.setPen(col);
+            p.drawText(
+                QPointF(s.value(QStringLiteral("x")).toDouble() * sx, s.value(QStringLiteral("y")).toDouble() * sy + sz),
+                s.value(QStringLiteral("text")).toString()
+            );
+        } else if (tool == QLatin1String("number")) {
+            const double rad = s.value(QStringLiteral("radius"), 14.0).toDouble() * ((sx + sy) * 0.5);
+            const QPointF c(s.value(QStringLiteral("x")).toDouble() * sx, s.value(QStringLiteral("y")).toDouble() * sy);
+            p.setPen(Qt::NoPen);
+            p.setBrush(col);
+            p.drawEllipse(c, rad, rad);
+            const double luma = 0.299 * col.redF() + 0.587 * col.greenF() + 0.114 * col.blueF();
+            p.setPen(luma > 0.58 ? QColor(QStringLiteral("#111827")) : Qt::white);
+            QFont f(QStringLiteral("sans-serif"));
+            f.setPixelSize(qMax(10, static_cast<int>(std::round(rad * 1.15))));
+            f.setBold(true);
+            p.setFont(f);
+            p.drawText(QRectF(c.x() - rad, c.y() - rad, rad * 2, rad * 2), Qt::AlignCenter, QString::number(s.value(QStringLiteral("num"), 1).toInt()));
+        }
+    }
+}
+
+QString ShellBridge::saveCapturedRegion(
+    int x,
+    int y,
+    int w,
+    int h,
+    int viewW,
+    int viewH,
+    const QString &dir,
+    const QString &format,
+    bool copyClip,
+    const QVariantList &annotations
+)
+{
+    if (m_frozenFrame.isNull() || viewW <= 0 || viewH <= 0 || w <= 0 || h <= 0) {
+        return {};
+    }
+    const double sx = static_cast<double>(m_frozenFrame.width()) / viewW;
+    const double sy = static_cast<double>(m_frozenFrame.height()) / viewH;
+    QRect cropRect(
+        static_cast<int>(std::round(x * sx)),
+        static_cast<int>(std::round(y * sy)),
+        static_cast<int>(std::round(w * sx)),
+        static_cast<int>(std::round(h * sy))
+    );
+    cropRect = cropRect.intersected(m_frozenFrame.rect());
+    if (cropRect.isEmpty()) {
+        return {};
+    }
+
+    QImage cropped = m_frozenFrame.copy(cropRect);
+    paintAnnotationsOnImage(cropped, annotations, cropRect, sx, sy);
+
+    if (copyClip) {
+        if (auto *cb = QGuiApplication::clipboard()) {
+            cb->setImage(cropped);
+        }
+    }
+
+    QString outPath;
+    if (!dir.isEmpty()) {
+        QString expanded = dir;
+        if (expanded.startsWith(QLatin1String("~/"))) {
+            expanded = QDir::homePath() + expanded.mid(1);
+        }
+        QDir().mkpath(expanded);
+        const QString fmt = (format == QLatin1String("jpg") || format == QLatin1String("webp"))
+            ? format
+            : QStringLiteral("png");
+        const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss"));
+        outPath = expanded + QStringLiteral("/screenshot-") + stamp + QLatin1Char('.') + fmt;
+        cropped.save(outPath, fmt.toUpper().toLatin1().constData());
+    }
+
+    m_frozenFrame = QImage();
+    return outPath;
+}
+
+QVariantMap ShellBridge::samplePixelInfo(int x, int y, int viewW, int viewH, int radius) const
+{
+    QVariantMap out;
+    if (m_frozenFrame.isNull() || viewW <= 0 || viewH <= 0) {
+        return out;
+    }
+    const int r = qBound(1, radius, 8);
+    const int cx = qBound(0, static_cast<int>(std::round(x * static_cast<double>(m_frozenFrame.width()) / viewW)), m_frozenFrame.width() - 1);
+    const int cy = qBound(0, static_cast<int>(std::round(y * static_cast<double>(m_frozenFrame.height()) / viewH)), m_frozenFrame.height() - 1);
+    const QColor c = m_frozenFrame.pixelColor(cx, cy);
+    const QString hex = QStringLiteral("#%1%2%3")
+        .arg(c.red(), 2, 16, QLatin1Char('0'))
+        .arg(c.green(), 2, 16, QLatin1Char('0'))
+        .arg(c.blue(), 2, 16, QLatin1Char('0'))
+        .toUpper();
+
+    QVariantList grid;
+    grid.reserve((2 * r + 1) * (2 * r + 1));
+    for (int dy = -r; dy <= r; ++dy) {
+        for (int dx = -r; dx <= r; ++dx) {
+            const int px = qBound(0, cx + dx, m_frozenFrame.width() - 1);
+            const int py = qBound(0, cy + dy, m_frozenFrame.height() - 1);
+            const QColor pc = m_frozenFrame.pixelColor(px, py);
+            grid.append(pc.name());
+        }
+    }
+
+    out.insert(QStringLiteral("hex"), hex);
+    out.insert(QStringLiteral("r"), c.red());
+    out.insert(QStringLiteral("g"), c.green());
+    out.insert(QStringLiteral("b"), c.blue());
+    out.insert(QStringLiteral("size"), 2 * r + 1);
+    out.insert(QStringLiteral("grid"), grid);
+    return out;
+}
+
+QString ShellBridge::samplePixelHex(int x, int y, int viewW, int viewH) const
+{
+    if (m_frozenFrame.isNull() || viewW <= 0 || viewH <= 0) {
+        return QStringLiteral("#000000");
+    }
+    const int px = qBound(0, static_cast<int>(std::round(x * static_cast<double>(m_frozenFrame.width()) / viewW)), m_frozenFrame.width() - 1);
+    const int py = qBound(0, static_cast<int>(std::round(y * static_cast<double>(m_frozenFrame.height()) / viewH)), m_frozenFrame.height() - 1);
+    const QColor c = m_frozenFrame.pixelColor(px, py);
+    return QStringLiteral("#%1%2%3")
+        .arg(c.red(), 2, 16, QLatin1Char('0'))
+        .arg(c.green(), 2, 16, QLatin1Char('0'))
+        .arg(c.blue(), 2, 16, QLatin1Char('0'))
+        .toUpper();
+}
+
+void ShellBridge::clearFrozenFrame()
+{
+    m_frozenFrame = QImage();
 }
 
 void ShellBridge::trimHeap() const

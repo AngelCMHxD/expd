@@ -28,9 +28,41 @@ QtObject {
     property var shadeWin: null
     property var bottomWin: null
     property var settingsWin: null
+    property var captureWin: null
+    property var recPillWin: null
     property var osdWin: null
     property var toastWin: null
     property var menuWin: null
+
+    // Session-persistent color picker preferences & recent swatches
+    property string colorPickerFormat: "hex" // "hex" | "rgb" | "hsl"
+    property var recentPickedColors: []
+
+    function addPickedColor(hex) {
+        const up = String(hex || "").toUpperCase();
+        if (!up || up[0] !== "#") return;
+        const next = [up];
+        for (let i = 0; i < recentPickedColors.length; i++) {
+            const c = String(recentPickedColors[i]).toUpperCase();
+            if (c !== up && next.length < 6) next.push(c);
+        }
+        recentPickedColors = next;
+    }
+
+    function openCapture(mode) {
+        closeOverlay();
+        if (menuWin) menuWin.closeMenu();
+        if (captureWin) {
+            const old = captureWin;
+            captureWin = null;
+            old.destroy();
+        }
+        captureWin = captureComp.createObject(shellRoot, {
+            mode: mode || "screenshot",
+            colorFormat: shellRoot.colorPickerFormat,
+            recentColors: shellRoot.recentPickedColors
+        });
+    }
 
     function openSettings(tab) {
         closeOverlay();
@@ -218,6 +250,7 @@ QtObject {
             onRequestClose: shellRoot.closeOverlay()
             onRequestOpenOverlay: name => shellRoot.openOverlay(name)
             onRequestOpenSettings: tab => shellRoot.openSettings(tab)
+            onRequestCapture: mode => shellRoot.openCapture(mode)
             onRequestAppMenu: (appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX)
             onClosedDone: {
                 if (shellRoot.bottomWin === bottomObj) {
@@ -234,6 +267,7 @@ QtObject {
             id: settingsObj
             onRequestOpenOverlay: name => shellRoot.openOverlay(name)
             onRequestOpenQsPage: page => shellRoot.openQsPage(page)
+            onRequestCapture: mode => shellRoot.openCapture(mode)
             onClosedDone: {
                 if (shellRoot.settingsWin === settingsObj) {
                     shellRoot.settingsWin = null;
@@ -241,6 +275,30 @@ QtObject {
                 settingsObj.destroy();
                 Core.trimHeap();
             }
+        }
+    }
+
+    property Component captureComp: Component {
+        CaptureOverlay {
+            id: capObj
+            onColorFormatChangedByUser: fmt => { shellRoot.colorPickerFormat = fmt; }
+            onColorPicked: hex => {
+                shellRoot.addPickedColor(hex);
+                capObj.recentColors = shellRoot.recentPickedColors;
+            }
+            onClosedDone: {
+                if (shellRoot.captureWin === capObj) {
+                    shellRoot.captureWin = null;
+                }
+                capObj.destroy();
+                Core.trimHeap();
+            }
+        }
+    }
+
+    property Component recPillComp: Component {
+        RecordingPill {
+            id: recObj
         }
     }
 
@@ -283,7 +341,7 @@ QtObject {
                     Core.dispatch("dock.pinAppAt", { appId: entry.appId });
                 } else if (entry.id === "unpin") {
                     Core.dispatch("dock.unpinApp", { appId: entry.appId });
-                } else if (entry.id === "closeAll" && Array.isArray(entry.winIds)) {
+                } else if (entry.id === "closeAll" && entry.winIds && entry.winIds.length > 0) {
                     for (let i = 0; i < entry.winIds.length; i++) {
                         Core.dispatch("umbriel.closeWindow", { id: entry.winIds[i] });
                     }
@@ -387,10 +445,32 @@ QtObject {
             });
         }
 
+        function onRecordingChanged() {
+            const active = Boolean(Core.recording && Core.recording.active);
+            if (active && !shellRoot.recPillWin) {
+                shellRoot.recPillWin = recPillComp.createObject(shellRoot, {});
+            } else if (!active && shellRoot.recPillWin) {
+                const old = shellRoot.recPillWin;
+                shellRoot.recPillWin = null;
+                old.destroy();
+                Core.trimHeap();
+            }
+        }
+
         function onIpcCommand(cmd) {
             if (cmd === "close") {
                 shellRoot.closeOverlay();
                 if (shellRoot.menuWin) shellRoot.menuWin.closeMenu();
+                if (shellRoot.captureWin) shellRoot.captureWin.closeClean();
+            } else if (cmd === "screenshot" || cmd === "toggle screenshot") {
+                shellRoot.openCapture("screenshot");
+            } else if (cmd === "record" || cmd === "toggle record") {
+                if (Core.recording && Core.recording.active) Core.dispatch("capture.stopRecord", {});
+                else shellRoot.openCapture("record");
+            } else if (cmd === "stop-record") {
+                Core.dispatch("capture.stopRecord", {});
+            } else if (cmd === "colorpicker" || cmd === "toggle colorpicker" || cmd === "color") {
+                shellRoot.openCapture("colorpicker");
             } else if (cmd === "toggle launcher" || cmd === "launcher") {
                 shellRoot.toggleOverlay("launcher");
             } else if (cmd === "toggle wallpapers" || cmd === "wallpapers") {
