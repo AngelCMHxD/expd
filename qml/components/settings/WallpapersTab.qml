@@ -15,8 +15,10 @@ ColumnLayout {
     readonly property bool hasAwww: Boolean(wp.hasAwww)
     readonly property bool useAwww: Boolean(wp.useAwww)
     readonly property bool autoRotate: Boolean(wp.autoRotate)
+    readonly property string wallpaperDir: String(cfg.wallpaperDir || "~/Pictures/Wallpapers")
     readonly property string rotateOrder: String(cfg.rotateOrder || "random")
     readonly property int rotateIntervalSec: Number(cfg.rotateIntervalSec || 300)
+    readonly property string colorScheme: String(cfg.colorScheme || "scheme-vibrant")
 
     component TogglePill: Rectangle {
         id: tp
@@ -266,6 +268,91 @@ ColumnLayout {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: Core.dispatch("config.set", { rotateOrder: modelData })
                     }
+                }
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            Text { text: "Rotation interval"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12 }
+            Item { Layout.fillWidth: true }
+            Repeater {
+                model: [{ l: "1m", s: 60 }, { l: "5m", s: 300 }, { l: "15m", s: 900 }, { l: "30m", s: 1800 }, { l: "1h", s: 3600 }]
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool sel: root.rotateIntervalSec === modelData.s
+                    Layout.preferredHeight: 26; Layout.preferredWidth: ivTxt.implicitWidth + 14; radius: 13
+                    color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                    Text { id: ivTxt; anchors.centerIn: parent; text: modelData.l; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 10; font.weight: sel ? Font.DemiBold : Font.Medium }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { rotateIntervalSec: modelData.s }) }
+                }
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            Text { Layout.preferredWidth: 108; text: "Wallpapers folder"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 12 }
+            Rectangle {
+                Layout.fillWidth: true; Layout.preferredHeight: 34; radius: 10
+                color: Theme.surfaceContainerHigh
+                border.width: wpDirIn.activeFocus ? 1.5 : 1
+                border.color: wpDirIn.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.4)
+                TextInput {
+                    id: wpDirIn
+                    anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 11
+                    text: root.wallpaperDir
+                    onAccepted: Core.dispatch("config.set", { wallpaperDir: text })
+                }
+            }
+            Rectangle {
+                Layout.preferredHeight: 34; Layout.preferredWidth: 64; radius: 10
+                color: wpSvM.containsMouse ? Theme.primary : Theme.primaryContainer
+                Text { anchors.centerIn: parent; text: "Save"; color: wpSvM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.DemiBold }
+                MouseArea { id: wpSvM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { wallpaperDir: wpDirIn.text }) }
+            }
+        }
+    }
+
+    // Matugen color scheme selector
+    SettingCard {
+        ColumnLayout {
+            spacing: 1
+            Text { text: "Color scheme"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+            Text { text: "Matugen palette generation style"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
+            Repeater {
+                model: [
+                    { id: "scheme-tonal-spot", label: "Tonal Spot" },
+                    { id: "scheme-expressive", label: "Expressive" },
+                    { id: "scheme-vibrant", label: "Vibrant" },
+                    { id: "scheme-fidelity", label: "Fidelity" },
+                    { id: "scheme-content", label: "Content" },
+                    { id: "scheme-fruit-salad", label: "Fruit Salad" },
+                    { id: "scheme-rainbow", label: "Rainbow" },
+                    { id: "scheme-neutral", label: "Neutral" },
+                    { id: "scheme-monochrome", label: "Monochrome" }
+                ]
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool sel: root.colorScheme === modelData.id
+                    height: 30; width: schTxt.implicitWidth + 20; radius: 15
+                    color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                    border.width: sel ? 1 : 0
+                    border.color: Theme.alpha(Theme.primary, 0.45)
+                    Text { id: schTxt; anchors.centerIn: parent; text: modelData.label; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: sel ? Font.DemiBold : Font.Medium }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { colorScheme: modelData.id }) }
                 }
             }
         }

@@ -168,13 +168,10 @@ ColumnLayout {
             model: [
                 { key: "matugen", pkg: "matugen", name: "matugen", role: "Dynamic Material 3 palette" },
                 { key: "awww", pkg: "awww", name: "awww", role: "Animated wallpaper transitions" },
-                { key: "hyprsunset", pkg: "hyprsunset", name: "hyprsunset", role: "Night light (preferred)" },
-                { key: "wlsunset", pkg: "wlsunset", name: "wlsunset", role: "Night light (fallback)" },
-                { key: "grim", pkg: "grim", name: "grim", role: "Screenshot capture" },
-                { key: "slurp", pkg: "slurp", name: "slurp", role: "Region selection" },
+                { key: "wlsunset", pkg: "wlsunset", name: "wlsunset", role: "Night light" },
+                { key: "grim", pkg: "grim", name: "grim", role: "Screen capture & freeze" },
                 { key: "wlCopy", pkg: "wl-clipboard", name: "wl-copy", role: "Clipboard copy" },
                 { key: "wfRecorder", pkg: "wf-recorder", name: "wf-recorder", role: "Screen recording" },
-                { key: "hyprpicker", pkg: "hyprpicker", name: "hyprpicker", role: "Color picker" },
                 { key: "cliphist", pkg: "cliphist", name: "cliphist", role: "Clipboard history" }
             ]
             delegate: RowLayout {

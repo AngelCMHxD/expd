@@ -10,11 +10,19 @@ pub struct ShellConfig {
     pub motion: MotionConfig,
     pub media: MediaConfig,
     pub dock: DockConfig,
+    pub bar: BarConfig,
     pub wallpaper: WallpaperConfig,
     pub launcher: LauncherConfig,
     pub night_light: NightLightConfig,
     pub screenshots: ScreenshotsConfig,
     pub power: PowerConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BarConfig {
+    pub top_bar_items: Vec<String>,
+    pub qs_tiles: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +38,9 @@ pub struct ScreenshotsConfig {
     pub dir: String,
     pub format: String,
     pub copy_to_clipboard: bool,
+    pub delay_sec: u32,
+    /// `"shift"` or `"ctrl"`
+    pub move_key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +56,8 @@ pub struct PowerConfig {
 pub struct DockConfig {
     /// `"popup"`, `"always"`, or `"off"`
     pub mode: String,
+    /// `"none"`, `"name"`, or `"window"`
+    pub tooltips: String,
     pub pinned_apps: Vec<String>,
 }
 
@@ -57,6 +70,7 @@ pub struct WallpaperConfig {
     pub auto_rotate: bool,
     pub rotate_interval_sec: u64,
     pub rotate_order: String,
+    pub color_scheme: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,11 +115,36 @@ impl Default for ShellConfig {
             motion: MotionConfig::default(),
             media: MediaConfig::default(),
             dock: DockConfig::default(),
+            bar: BarConfig::default(),
             wallpaper: WallpaperConfig::default(),
             launcher: LauncherConfig::default(),
             night_light: NightLightConfig::default(),
             screenshots: ScreenshotsConfig::default(),
             power: PowerConfig::default(),
+        }
+    }
+}
+
+impl Default for BarConfig {
+    fn default() -> Self {
+        Self {
+            top_bar_items: vec![
+                "media".to_string(),
+                "tray".to_string(),
+                "keyboard".to_string(),
+                "notifications".to_string(),
+                "status".to_string(),
+            ],
+            qs_tiles: vec![
+                "wifi".to_string(),
+                "bluetooth".to_string(),
+                "mic".to_string(),
+                "theme".to_string(),
+                "dnd".to_string(),
+                "ppd".to_string(),
+                "audio".to_string(),
+                "visualizer".to_string(),
+            ],
         }
     }
 }
@@ -125,6 +164,8 @@ impl Default for ScreenshotsConfig {
             dir: "~/Pictures/Screenshots".to_string(),
             format: "png".to_string(),
             copy_to_clipboard: true,
+            delay_sec: 0,
+            move_key: "shift".to_string(),
         }
     }
 }
@@ -143,6 +184,7 @@ impl Default for DockConfig {
     fn default() -> Self {
         Self {
             mode: "popup".to_string(),
+            tooltips: "name".to_string(),
             pinned_apps: vec![
                 "helium".to_string(),
                 "dev.zed.Zed".to_string(),
@@ -162,6 +204,7 @@ impl Default for WallpaperConfig {
             auto_rotate: false,
             rotate_interval_sec: 300,
             rotate_order: "random".to_string(),
+            color_scheme: "scheme-vibrant".to_string(),
         }
     }
 }

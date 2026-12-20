@@ -9,6 +9,7 @@ ColumnLayout {
 
     readonly property var cfg: Core.config || ({})
     readonly property string dockMode: String(cfg.dockMode || "popup")
+    readonly property string dockTooltips: String(cfg.dockTooltips || "name")
     readonly property var pinnedApps: cfg.pinnedApps || []
 
     component SettingCard: Rectangle {
@@ -109,6 +110,26 @@ ColumnLayout {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: Core.dispatch("dock.setMode", { mode: modeCard.modelData.id })
                     }
+                }
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            Text { text: "Taskbar tooltips"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium }
+            Item { Layout.fillWidth: true }
+            Repeater {
+                model: [{ id: "none", label: "None" }, { id: "name", label: "Name" }, { id: "window", label: "Window" }]
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool sel: root.dockTooltips === modelData.id
+                    Layout.preferredHeight: 28; Layout.preferredWidth: ttTxt.implicitWidth + 18; radius: 14
+                    color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                    Text { id: ttTxt; anchors.centerIn: parent; text: modelData.label; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: sel ? Font.DemiBold : Font.Medium }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { dockTooltips: modelData.id }) }
                 }
             }
         }

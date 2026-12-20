@@ -14,6 +14,7 @@ pub struct WallpaperState {
     pub auto_rotate: bool,
     pub rotate_interval_sec: u64,
     pub rotate_order: String,
+    pub color_scheme: String,
 }
 
 impl WallpaperState {
@@ -72,6 +73,11 @@ impl WallpaperHandle {
             auto_rotate: cfg.auto_rotate,
             rotate_interval_sec: cfg.rotate_interval_sec.max(30),
             rotate_order: cfg.rotate_order.clone(),
+            color_scheme: if cfg.color_scheme.is_empty() {
+                "scheme-vibrant".to_string()
+            } else {
+                cfg.color_scheme.clone()
+            },
         };
 
         let boot_awww = if initial.use_awww && !initial.current.is_empty() {
@@ -171,15 +177,56 @@ impl WallpaperHandle {
         next
     }
 
+    pub fn set_dir(&self, raw_dir: &str) {
+        let dir = expand_tilde(raw_dir);
+        let list = scan_wallpapers_dir(&dir);
+        let mut s = self.state.lock().unwrap();
+        s.dir = dir.to_string_lossy().to_string();
+        s.wallpapers = list;
+        if s.current.is_empty()
+            && let Some(first) = s.wallpapers.first()
+        {
+            s.current = first.clone();
+        }
+        let _ = self.tx.send(s.clone());
+    }
+
+    pub fn set_rotate_interval(&self, sec: u64) {
+        let mut s = self.state.lock().unwrap();
+        s.rotate_interval_sec = sec.clamp(30, 86_400);
+        let _ = self.tx.send(s.clone());
+    }
+
+    pub fn set_rotate_order(&self, order: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.rotate_order = order.to_string();
+        let _ = self.tx.send(s.clone());
+    }
+
+    pub fn set_color_scheme(&self, scheme: &str, dark_mode: bool) {
+        let cur = {
+            let mut s = self.state.lock().unwrap();
+            s.color_scheme = scheme.to_string();
+            let _ = self.tx.send(s.clone());
+            s.current.clone()
+        };
+        if !cur.is_empty() {
+            let sch = scheme.to_string();
+            self.rt.spawn(async move {
+                apply_matugen_colors(&cur, dark_mode, &sch).await;
+            });
+        }
+    }
+
     pub fn apply_wallpaper(&self, path: &str, dark_mode: bool, update_colors: bool) {
         if path.is_empty() {
             return;
         }
-        let (use_awww, path_owned) = {
+        let (use_awww, path_owned, scheme) = {
             let mut s = self.state.lock().unwrap();
             s.current = path.to_string();
             let _ = self.tx.send(s.clone());
-            (s.use_awww && s.has_awww, path.to_string())
+            (s.use_awww && s.has_awww, path.to_string(), s.color_scheme.clone())
         };
 
         if use_awww {
@@ -192,7 +239,7 @@ impl WallpaperHandle {
         if update_colors {
             let p = path_owned;
             self.rt.spawn(async move {
-                apply_matugen_colors(&p, dark_mode).await;
+                apply_matugen_colors(&p, dark_mode, &scheme).await;
             });
         }
     }
@@ -361,11 +408,16 @@ async fn run_awww(path: &str, instant: bool) {
 
 /// Generate Material 3 Expressive colors directly with `matugen` (zero Python glue!)
 /// and write `~/.config/expressive-shell/colors.json` atomically so our `inotify` watcher reloads live.
-async fn apply_matugen_colors(wallpaper_path: &str, dark_mode: bool) {
+async fn apply_matugen_colors(wallpaper_path: &str, dark_mode: bool, scheme: &str) {
     if !find_in_path("matugen") {
         return;
     }
     let mode = if dark_mode { "dark" } else { "light" };
+    let scheme_arg = if scheme.starts_with("scheme-") {
+        scheme
+    } else {
+        "scheme-vibrant"
+    };
     let Ok(output) = tokio::process::Command::new("matugen")
         .args([
             "image",
@@ -373,7 +425,7 @@ async fn apply_matugen_colors(wallpaper_path: &str, dark_mode: bool) {
             "--mode",
             mode,
             "--type",
-            "scheme-vibrant",
+            scheme_arg,
             "--json",
             "hex",
             "--dry-run",

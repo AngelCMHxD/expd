@@ -9,8 +9,7 @@ ColumnLayout {
 
     readonly property var cfg: Core.config || ({})
     readonly property var deps: Core.deps || ({})
-    readonly property bool hasBackend: Boolean(deps.hyprsunset) || Boolean(deps.wlsunset)
-    readonly property string backendName: deps.hyprsunset ? "hyprsunset" : (deps.wlsunset ? "wlsunset" : "none")
+    readonly property bool hasBackend: Boolean(deps.wlsunset)
     readonly property bool enabledVal: Boolean(cfg.nightLightEnabled)
     readonly property int tempK: Number(cfg.nightLightTemp || 4000)
 
@@ -52,10 +51,9 @@ ColumnLayout {
         Text { text: "Warm color temperature filter for reduced eye strain"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 12 }
     }
 
-    // v1-style dependency install banner when neither hyprsunset nor wlsunset is installed
     InstallDepBanner {
         visible: !root.hasBackend
-        message: "Install `wlsunset` or `hyprsunset` to enable Night Light."
+        message: "Install `wlsunset` to enable Night Light."
         packages: ["wlsunset"]
     }
 
@@ -66,7 +64,7 @@ ColumnLayout {
             ColumnLayout {
                 spacing: 1
                 Text { text: "Enable Night Light"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
-                Text { text: root.hasBackend ? ("Backend: " + root.backendName) : "No backend installed"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+                Text { text: root.hasBackend ? "Backend: wlsunset" : "wlsunset not installed"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
             }
             Item { Layout.fillWidth: true }
             TogglePill {

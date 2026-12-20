@@ -126,12 +126,16 @@ fn config_json(c: &ShellConfig) -> Value {
         "use24hClock": c.appearance.use_24h_clock,
         "visualizerEnabled": c.media.visualizer_enabled,
         "dockMode": c.dock.mode,
+        "dockTooltips": c.dock.tooltips,
         "pinnedApps": c.dock.pinned_apps,
+        "topBarItems": c.bar.top_bar_items,
+        "qsTiles": c.bar.qs_tiles,
         "sortByUsage": c.launcher.sort_by_usage,
         "launchCounts": c.launcher.launch_counts,
         "wallpaperDir": c.wallpaper.dir,
         "rotateIntervalSec": c.wallpaper.rotate_interval_sec,
         "rotateOrder": c.wallpaper.rotate_order,
+        "colorScheme": c.wallpaper.color_scheme,
         "morphDampingRatio": c.motion.morph_damping_ratio,
         "morphStiffness": c.motion.morph_stiffness,
         "popDampingRatio": c.motion.pop_damping_ratio,
@@ -141,6 +145,8 @@ fn config_json(c: &ShellConfig) -> Value {
         "screenshotDir": c.screenshots.dir,
         "screenshotFormat": c.screenshots.format,
         "screenshotCopyClipboard": c.screenshots.copy_to_clipboard,
+        "screenshotDelaySec": c.screenshots.delay_sec,
+        "screenshotMoveKey": c.screenshots.move_key,
         "batteryWarnThreshold": c.power.battery_warn_threshold,
         "idleLockSec": c.power.idle_lock_sec,
         "idleSuspendSec": c.power.idle_suspend_sec,
@@ -177,20 +183,11 @@ fn apply_night_light(enabled: bool, temp_k: u32) {
     let _ = std::process::Command::new("pkill")
         .args(["-x", "wlsunset"])
         .status();
-    let _ = std::process::Command::new("pkill")
-        .args(["-x", "hyprsunset"])
-        .status();
     if !enabled {
         return;
     }
     let temp = temp_k.clamp(2000, 6500);
-    if has_bin("hyprsunset") {
-        let _ = std::process::Command::new("hyprsunset")
-            .args(["-t", &temp.to_string()])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-    } else if has_bin("wlsunset") {
+    if has_bin("wlsunset") {
         let _ = std::process::Command::new("wlsunset")
             .args(["-T", "6500", "-t", &temp.to_string()])
             .stdout(std::process::Stdio::null())
@@ -1413,15 +1410,52 @@ pub extern "C" fn es_core_dispatch(
                 if let Some(v) = payload.get("wallpaperDir").and_then(Value::as_str)
                     && !v.trim().is_empty()
                 {
-                    c.wallpaper.dir = v.trim().to_string();
+                    let dir_s = v.trim().to_string();
+                    c.wallpaper.dir = dir_s.clone();
+                    core.wallpaper.set_dir(&dir_s);
                 }
                 if let Some(v) = payload.get("rotateIntervalSec").and_then(Value::as_u64) {
-                    c.wallpaper.rotate_interval_sec = v.clamp(30, 86_400);
+                    let sec = v.clamp(30, 86_400);
+                    c.wallpaper.rotate_interval_sec = sec;
+                    core.wallpaper.set_rotate_interval(sec);
                 }
                 if let Some(v) = payload.get("rotateOrder").and_then(Value::as_str)
                     && (v == "random" || v == "alphabetical")
                 {
                     c.wallpaper.rotate_order = v.to_string();
+                    core.wallpaper.set_rotate_order(v);
+                }
+                if let Some(v) = payload.get("colorScheme").and_then(Value::as_str)
+                    && v.starts_with("scheme-")
+                {
+                    c.wallpaper.color_scheme = v.to_string();
+                    let dark = core.dark_mode.load(Ordering::Relaxed);
+                    core.wallpaper.set_color_scheme(v, dark);
+                }
+                if let Some(v) = payload.get("dockTooltips").and_then(Value::as_str)
+                    && matches!(v, "none" | "name" | "window")
+                {
+                    c.dock.tooltips = v.to_string();
+                }
+                if let Some(arr) = payload.get("topBarItems").and_then(Value::as_array) {
+                    let list: Vec<String> = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.to_string())
+                        .collect();
+                    if !list.is_empty() {
+                        c.bar.top_bar_items = list;
+                    }
+                }
+                if let Some(arr) = payload.get("qsTiles").and_then(Value::as_array) {
+                    let list: Vec<String> = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.to_string())
+                        .collect();
+                    if !list.is_empty() {
+                        c.bar.qs_tiles = list;
+                    }
                 }
                 if let Some(v) = payload.get("morphDampingRatio").and_then(Value::as_f64) {
                     c.motion.morph_damping_ratio = v.clamp(0.35, 1.5);
@@ -1456,6 +1490,14 @@ pub extern "C" fn es_core_dispatch(
                 }
                 if let Some(v) = payload.get("screenshotCopyClipboard").and_then(Value::as_bool) {
                     c.screenshots.copy_to_clipboard = v;
+                }
+                if let Some(v) = payload.get("screenshotDelaySec").and_then(Value::as_u64) {
+                    c.screenshots.delay_sec = (v as u32).min(30);
+                }
+                if let Some(v) = payload.get("screenshotMoveKey").and_then(Value::as_str)
+                    && (v == "shift" || v == "ctrl")
+                {
+                    c.screenshots.move_key = v.to_string();
                 }
                 if let Some(v) = payload.get("batteryWarnThreshold").and_then(Value::as_u64) {
                     c.power.battery_warn_threshold = (v as u32).clamp(5, 40);
@@ -1533,6 +1575,83 @@ pub extern "C" fn es_core_dispatch(
             if !cur.is_empty() {
                 core.wallpaper.apply_wallpaper(&cur, dark, true);
             }
+        }
+
+        // Screen recording (wf-recorder)
+        "capture.startRecord" => {
+            if !has_bin("wf-recorder") {
+                return;
+            }
+            let geometry = payload
+                .get("geometry")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let raw_dir = payload
+                .get("dir")
+                .and_then(Value::as_str)
+                .unwrap_or("~/Pictures/Screenshots")
+                .to_string();
+            let dir_path = if let Some(rest) = raw_dir.strip_prefix("~/")
+                && let Some(home) = std::env::var_os("HOME")
+            {
+                PathBuf::from(home).join(rest)
+            } else {
+                PathBuf::from(raw_dir)
+            };
+            let _ = std::fs::create_dir_all(&dir_path);
+            let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+            let out_file = dir_path.join(format!("recording-{stamp}.mp4"));
+            let out_str = out_file.to_string_lossy().to_string();
+            let sink = core.sink;
+            let nh = Arc::clone(&core.notifications);
+            h.spawn(async move {
+                let mut cmd = tokio::process::Command::new("wf-recorder");
+                if !geometry.is_empty() {
+                    cmd.args(["-g", &geometry]);
+                }
+                cmd.args(["-f", &out_str]);
+                cmd.stdout(std::process::Stdio::null());
+                cmd.stderr(std::process::Stdio::null());
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        sink.emit("recording", &json!({ "active": true, "path": out_str }));
+                        let _ = child.wait().await;
+                        sink.emit("recording", &json!({ "active": false, "path": out_str }));
+                        nh.push_local(
+                            "Screen Recorder",
+                            "media-record",
+                            "Recording saved",
+                            &out_str,
+                        )
+                        .await;
+                    }
+                    Err(e) => {
+                        sink.emit("recording", &json!({ "active": false, "path": "" }));
+                        nh.push_local(
+                            "Screen Recorder",
+                            "dialog-error",
+                            "Recording failed",
+                            &e.to_string(),
+                        )
+                        .await;
+                    }
+                }
+            });
+        }
+        "capture.stopRecord" => {
+            let _ = std::process::Command::new("pkill")
+                .args(["-INT", "-x", "wf-recorder"])
+                .status();
+        }
+        "capture.notify" => {
+            let title = payload.get("title").and_then(Value::as_str).unwrap_or("Capture").to_string();
+            let body = payload.get("body").and_then(Value::as_str).unwrap_or("").to_string();
+            let nh = Arc::clone(&core.notifications);
+            h.spawn(async move {
+                nh.push_local("Expressive Capture", "camera-photo", &title, &body).await;
+            });
         }
 
         // Wallpaper

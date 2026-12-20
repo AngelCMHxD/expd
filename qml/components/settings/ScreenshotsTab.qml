@@ -6,11 +6,15 @@ ColumnLayout {
     id: root
     spacing: 16
 
+    signal startCapture(string mode)
+
     readonly property var cfg: Core.config || ({})
     readonly property var deps: Core.deps || ({})
     readonly property string saveDir: String(cfg.screenshotDir || "~/Pictures/Screenshots")
     readonly property string format: String(cfg.screenshotFormat || "png")
     readonly property bool copyClip: Boolean(cfg.screenshotCopyClipboard)
+    readonly property int delaySec: Number(cfg.screenshotDelaySec || 0)
+    readonly property string moveKey: String(cfg.screenshotMoveKey || "shift")
 
     component TogglePill: Rectangle {
         id: tp
@@ -40,6 +44,48 @@ ColumnLayout {
         spacing: 2
         Text { text: "Screenshots"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 22; font.weight: Font.DemiBold }
         Text { text: "Capture directory, image format, and tool dependencies"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 12 }
+    }
+
+    // Quick launch capture actions
+    SettingCard {
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Repeater {
+                model: [
+                    { mode: "screenshot", label: "Take screenshot", primary: true },
+                    { mode: "record", label: "Record region", primary: false },
+                    { mode: "colorpicker", label: "Pick color", primary: false }
+                ]
+                delegate: Rectangle {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 36
+                    radius: 18
+                    color: modelData.primary
+                        ? (capBtnM.containsMouse ? Qt.lighter(Theme.primary, 1.08) : Theme.primary)
+                        : (capBtnM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: modelData.label
+                        color: modelData.primary ? Theme.fgPrimary : Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        id: capBtnM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.startCapture(modelData.mode)
+                    }
+                }
+            }
+        }
     }
 
     SettingCard {
@@ -101,15 +147,55 @@ ColumnLayout {
             Item { Layout.fillWidth: true }
             TogglePill { checked: root.copyClip; onToggled: Core.dispatch("config.set", { screenshotCopyClipboard: !root.copyClip }) }
         }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            Text { text: "Capture delay"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium }
+            Item { Layout.fillWidth: true }
+            Repeater {
+                model: [0, 2, 3, 5, 10]
+                delegate: Rectangle {
+                    required property int modelData
+                    readonly property bool sel: root.delaySec === modelData
+                    Layout.preferredHeight: 26; Layout.preferredWidth: dlTxt.implicitWidth + 14; radius: 13
+                    color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                    Text { id: dlTxt; anchors.centerIn: parent; text: modelData === 0 ? "Off" : (modelData + "s"); color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 10; font.weight: sel ? Font.DemiBold : Font.Medium }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { screenshotDelaySec: modelData }) }
+                }
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text { text: "Selection keys"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium }
+            Item { Layout.fillWidth: true }
+            Rectangle {
+                Layout.preferredHeight: 28; Layout.preferredWidth: mkTxt.implicitWidth + 20; radius: 14
+                color: Theme.primaryContainer
+                Text {
+                    id: mkTxt; anchors.centerIn: parent
+                    text: root.moveKey === "ctrl" ? "Ctrl: Move · Shift: 1:1" : "Shift: Move · Ctrl: 1:1"
+                    color: Theme.fgPrimaryContainer; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.DemiBold
+                }
+                MouseArea {
+                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                    onClicked: Core.dispatch("config.set", { screenshotMoveKey: root.moveKey === "ctrl" ? "shift" : "ctrl" })
+                }
+            }
+        }
     }
 
     readonly property var missingCapturePkgs: {
         const list = [];
         if (!deps.grim) list.push("grim");
-        if (!deps.slurp) list.push("slurp");
         if (!deps.wlCopy) list.push("wl-clipboard");
         if (!deps.wfRecorder) list.push("wf-recorder");
-        if (!deps.hyprpicker) list.push("hyprpicker");
         return list;
     }
 
@@ -133,14 +219,19 @@ ColumnLayout {
             }
         }
 
+        Text {
+            Layout.fillWidth: true
+            text: "Region selection, annotations, and the color picker loupe are built in."
+            color: Theme.fgSurfaceVariant
+            font.family: Theme.fontSans
+            font.pixelSize: 11
+        }
+
         Repeater {
             model: [
-                { key: "grim", name: "grim", role: "Screenshot capture" },
-                { key: "slurp", name: "slurp", role: "Region selection" },
+                { key: "grim", name: "grim", role: "Screen capture & freeze" },
                 { key: "wlCopy", name: "wl-copy", role: "Clipboard copy (wl-clipboard)" },
-                { key: "wfRecorder", name: "wf-recorder", role: "Screen recording" },
-                { key: "hyprpicker", name: "hyprpicker", role: "Color picker" },
-                { key: "swappy", name: "swappy", role: "Optional annotation editor" }
+                { key: "wfRecorder", name: "wf-recorder", role: "Screen recording" }
             ]
             delegate: RowLayout {
                 required property var modelData

@@ -42,7 +42,7 @@ ColumnLayout {
                 Text { text: "matugen"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 13; font.weight: Font.DemiBold }
                 Text {
                     text: root.hasMatugen
-                        ? "Installed · Generates ~/.config/expressive-shell/colors.json (scheme-vibrant)"
+                        ? ("Installed · Active scheme: " + String((Core.config && Core.config.colorScheme) || "scheme-vibrant"))
                         : "Missing · Install matugen for automatic wallpaper-based theming"
                     color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11
                 }
