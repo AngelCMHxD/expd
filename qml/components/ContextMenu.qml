@@ -25,10 +25,22 @@ LayerWindow {
     signal closedDone()
 
     property var menuStack: [] // array of item arrays
+    property var outgoingItems: []
+    property bool inSlide: false
+    property real slideT: 1.0
     property int subSlideDir: 1
     property bool morphEnabled: false
 
     readonly property var currentItems: menuStack.length === 0 ? rootItems : menuStack[menuStack.length - 1]
+
+    function startMenuSlide(prevList, dir) {
+        morphSlideAnim.stop();
+        subSlideDir = dir;
+        outgoingItems = prevList || [];
+        inSlide = outgoingItems.length > 0;
+        slideT = 0.0;
+        morphSlideAnim.start();
+    }
 
     layerVisible: true
     anchorTop: true
@@ -54,21 +66,24 @@ LayerWindow {
     function openMenu(opts) {
         const wasOpen = active && menuCard.state === "open";
         const prevX = anchorX;
+        const prevList = currentItems;
+        const nextItems = (opts.items && opts.items.length !== undefined) ? opts.items : [];
         menuStack = [];
         menuKind = opts.kind || "tray";
         trayService = opts.service || "";
         trayMenuPath = opts.menuPath || "";
         fromBottom = (opts.fromBottom !== undefined) ? opts.fromBottom : Core.sideBySide;
         anchorX = opts.x || 0;
-        rootItems = Array.isArray(opts.items) ? opts.items : [];
+        rootItems = nextItems;
         active = true;
 
         if (wasOpen) {
-            subSlideDir = anchorX >= prevX ? 1 : -1;
-            subSlideAnim.restart();
+            startMenuSlide(prevList, anchorX >= prevX ? 1 : -1);
         } else {
-            menuContentSlide.x = 0;
-            menuCol.opacity = 1.0;
+            morphSlideAnim.stop();
+            outgoingItems = [];
+            inSlide = false;
+            slideT = 1.0;
             openTrigger.restart();
         }
     }
@@ -90,9 +105,9 @@ LayerWindow {
 
         Keys.onEscapePressed: {
             if (menuWin.menuStack.length > 0) {
-                menuWin.subSlideDir = -1;
+                const prevList = menuWin.currentItems;
                 menuWin.menuStack = menuWin.menuStack.slice(0, menuWin.menuStack.length - 1);
-                subSlideAnim.restart();
+                menuWin.startMenuSlide(prevList, -1);
             } else {
                 menuWin.requestClose();
             }
@@ -182,26 +197,83 @@ LayerWindow {
                 }
             ]
 
-            ParallelAnimation {
-                id: subSlideAnim
-                NumberAnimation { target: menuContentSlide; property: "x"; from: menuWin.subSlideDir * 22; to: 0; duration: 190; easing.type: Easing.OutCubic }
-                NumberAnimation { target: menuCol; property: "opacity"; from: 0.0; to: 1.0; duration: 150; easing.type: Easing.OutQuad }
+            SequentialAnimation {
+                id: morphSlideAnim
+                NumberAnimation {
+                    target: menuWin
+                    property: "slideT"
+                    from: 0.0
+                    to: 1.0
+                    duration: 200
+                    easing.type: Easing.OutCubic
+                }
+                ScriptAction {
+                    script: {
+                        menuWin.inSlide = false;
+                        menuWin.outgoingItems = [];
+                        menuWin.slideT = 1.0;
+                    }
+                }
             }
 
             MouseArea { anchors.fill: parent }
 
             Flickable {
+                id: menuFlick
                 anchors.fill: parent
                 anchors.margins: 6
                 contentHeight: menuCol.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
 
+                // Outgoing menu ghost sliding out in sync with incoming menu
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 2
+                    visible: menuWin.inSlide
+                    opacity: 1.0 - 0.75 * menuWin.slideT
+                    transform: Translate { x: -menuWin.subSlideDir * menuWin.slideT * menuFlick.width }
+
+                    Repeater {
+                        model: menuWin.inSlide ? menuWin.outgoingItems : []
+                        delegate: Item {
+                            required property var modelData
+                            readonly property bool isVisible: modelData.visible !== false
+                            readonly property bool isSep: Boolean(modelData.isSeparator)
+                            visible: isVisible
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: isVisible ? (isSep ? 9 : 34) : 0
+
+                            Rectangle {
+                                visible: isSep
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left; anchors.right: parent.right
+                                anchors.leftMargin: 10; anchors.rightMargin: 10
+                                height: 1; color: Theme.glassBorder
+                            }
+                            Text {
+                                visible: !isSep
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left; anchors.right: parent.right
+                                anchors.leftMargin: 10; anchors.rightMargin: 10
+                                text: modelData.label || ""
+                                elide: Text.ElideRight
+                                color: modelData.danger ? Theme.error : Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                            }
+                        }
+                    }
+                }
+
                 ColumnLayout {
                     id: menuCol
                     width: parent.width
                     spacing: 2
-                    transform: Translate { id: menuContentSlide; x: 0 }
+                    opacity: menuWin.inSlide ? (0.35 + 0.65 * menuWin.slideT) : 1.0
+                    transform: Translate {
+                        x: menuWin.inSlide ? (menuWin.subSlideDir * (1.0 - menuWin.slideT) * menuFlick.width) : 0
+                    }
 
                     // Back button when inside a submenu
                     Rectangle {
@@ -235,9 +307,9 @@ LayerWindow {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                menuWin.subSlideDir = -1;
+                                const prevList = menuWin.currentItems;
                                 menuWin.menuStack = menuWin.menuStack.slice(0, menuWin.menuStack.length - 1);
-                                subSlideAnim.restart();
+                                menuWin.startMenuSlide(prevList, -1);
                             }
                         }
                     }
@@ -252,7 +324,7 @@ LayerWindow {
                             readonly property bool isVisible: modelData.visible !== false
                             readonly property bool isSep: Boolean(modelData.isSeparator)
                             readonly property bool isEnabled: modelData.enabled !== false
-                            readonly property bool hasSub: Array.isArray(modelData.children) && modelData.children.length > 0
+                            readonly property bool hasSub: Boolean(modelData.children && modelData.children.length > 0)
                             readonly property bool isChecked: modelData.toggleState === 1 || Boolean(modelData.checked)
                             readonly property string glyph: modelData.glyph || ""
                             readonly property string iconName: modelData.iconName || ""
@@ -358,11 +430,11 @@ LayerWindow {
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
                                         if (entryWrap.hasSub) {
-                                            menuWin.subSlideDir = 1;
+                                            const prevList = menuWin.currentItems;
                                             const next = menuWin.menuStack.slice();
                                             next.push(entryWrap.modelData.children);
                                             menuWin.menuStack = next;
-                                            subSlideAnim.restart();
+                                            menuWin.startMenuSlide(prevList, 1);
                                         } else {
                                             if (menuWin.menuKind === "tray") {
                                                 Core.dispatch("tray.invokeMenuItem", {
