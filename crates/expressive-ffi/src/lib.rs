@@ -84,6 +84,7 @@ pub struct EsCore {
     tray: Arc<TrayHandle>,
     wallpaper: Arc<WallpaperHandle>,
     sysmon: Arc<expressive_core::sysmon::SysMonHandle>,
+    polkit: Arc<expressive_core::polkit::PolkitHandle>,
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
@@ -425,9 +426,18 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     let bang_catalog = BangCatalog::spawn(&h);
     let wallpaper_handle = WallpaperHandle::spawn(&cfg.wallpaper, &h);
     let catalog = Arc::new(AppCatalog::scan());
+    let side_by_side = std::env::args().any(|a| a == "--side-by-side");
     let sysmon_handle = {
         let s = sink;
         expressive_core::sysmon::spawn_sysmon(&h, move |v| s.emit("sysmon", &v))
+    };
+    let polkit_handle = {
+        let s = sink;
+        expressive_core::polkit::PolkitHandle::spawn(&h, side_by_side, move |st| {
+            if let Ok(v) = serde_json::to_value(st) {
+                s.emit("polkit", &v);
+            }
+        })
     };
 
     // Emit initial palette, config, deps, and desktop catalog synchronously so QML Frame 1 is styled!
@@ -919,6 +929,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         tray: tray_handle,
         wallpaper: wallpaper_handle,
         sysmon: sysmon_handle,
+        polkit: polkit_handle,
         mpris_cmd_tx: mpris_handle.cmd_tx,
         umbriel_rx,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
@@ -1669,6 +1680,16 @@ pub extern "C" fn es_core_dispatch(
             let _ = std::process::Command::new("pkill")
                 .args(["-INT", "-x", "wf-recorder"])
                 .status();
+        }
+        "polkit.submit" => {
+            let pw = payload.get("password").and_then(Value::as_str).unwrap_or("");
+            core.polkit.submit(pw);
+        }
+        "polkit.cancel" => {
+            core.polkit.cancel();
+        }
+        "polkit.test" => {
+            core.polkit.trigger_mock();
         }
         "capture.notify" => {
             let title = payload.get("title").and_then(Value::as_str).unwrap_or("Capture").to_string();

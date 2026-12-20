@@ -10,6 +10,7 @@ pub mod logind;
 pub mod mpris;
 pub mod network;
 pub mod notifications;
+pub mod polkit;
 pub mod power_profiles;
 pub mod sysmon;
 pub mod theme;

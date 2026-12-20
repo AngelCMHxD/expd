@@ -131,6 +131,9 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "recording") {
         m_recording = doc.object().toVariantMap();
         emit recordingChanged();
+    } else if (topic == "polkit") {
+        m_polkit = doc.object().toVariantMap();
+        emit polkitChanged();
     } else if (topic == "toast") {
         emit toastEvent(doc.object().toVariantMap());
     } else if (topic == "trayMenu") {

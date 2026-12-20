@@ -30,6 +30,7 @@ QtObject {
     property var settingsWin: null
     property var captureWin: null
     property var recPillWin: null
+    property var polkitWin: null
     property var osdWin: null
     property var toastWin: null
     property var menuWin: null
@@ -278,6 +279,19 @@ QtObject {
         }
     }
 
+    property Component polkitComp: Component {
+        PolkitOverlay {
+            id: pkObj
+            onClosedDone: {
+                if (shellRoot.polkitWin === pkObj) {
+                    shellRoot.polkitWin = null;
+                }
+                pkObj.destroy();
+                Core.trimHeap();
+            }
+        }
+    }
+
     property Component osdComp: Component {
         OsdPopup {
             id: osdObj
@@ -433,6 +447,13 @@ QtObject {
             }
         }
 
+        function onPolkitChanged() {
+            const active = Boolean(Core.polkit && Core.polkit.active);
+            if (active && !shellRoot.polkitWin) {
+                shellRoot.polkitWin = polkitComp.createObject(shellRoot, {});
+            }
+        }
+
         function onIpcCommand(cmd) {
             if (cmd === "close") {
                 shellRoot.closeOverlay();
@@ -447,6 +468,8 @@ QtObject {
                 Core.dispatch("capture.stopRecord", {});
             } else if (cmd === "colorpicker" || cmd === "toggle colorpicker" || cmd === "color") {
                 shellRoot.openCapture("colorpicker");
+            } else if (cmd === "test-polkit" || cmd === "polkit-test") {
+                Core.dispatch("polkit.test", {});
             } else if (cmd === "toggle launcher" || cmd === "launcher") {
                 shellRoot.toggleOverlay("launcher");
             } else if (cmd === "toggle wallpapers" || cmd === "wallpapers") {
