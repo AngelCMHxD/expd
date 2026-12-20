@@ -199,6 +199,7 @@ Item {
                     id: thumbCell
                     required property string modelData
                     readonly property bool isCurrent: wpPicker.currentPath === modelData
+                    readonly property bool isAnim: /\.(gif|webp)$/i.test(modelData)
                     width: grid.cellWidth
                     height: grid.cellHeight
 
@@ -228,6 +229,30 @@ Item {
                                 asynchronous: true
                                 cache: false
                                 smooth: true
+                                opacity: status === Image.Ready ? 1.0 : 0.0
+                                Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                            }
+
+                            // GIF / WebP badge
+                            Rectangle {
+                                visible: thumbCell.isAnim
+                                anchors.top: parent.top
+                                anchors.left: parent.left
+                                anchors.margins: 8
+                                height: 18
+                                width: gifBadgeTxt.implicitWidth + 10
+                                radius: 6
+                                color: Theme.alpha(Theme.surface, 0.78)
+
+                                Text {
+                                    id: gifBadgeTxt
+                                    anchors.centerIn: parent
+                                    text: "GIF"
+                                    color: Theme.primary
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 9
+                                    font.weight: Font.Bold
+                                }
                             }
 
                             // Bottom filename scrim
