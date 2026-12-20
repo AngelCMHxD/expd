@@ -34,21 +34,6 @@ QtObject {
     property var toastWin: null
     property var menuWin: null
 
-    // Session-persistent color picker preferences & recent swatches
-    property string colorPickerFormat: "hex" // "hex" | "rgb" | "hsl"
-    property var recentPickedColors: []
-
-    function addPickedColor(hex) {
-        const up = String(hex || "").toUpperCase();
-        if (!up || up[0] !== "#") return;
-        const next = [up];
-        for (let i = 0; i < recentPickedColors.length; i++) {
-            const c = String(recentPickedColors[i]).toUpperCase();
-            if (c !== up && next.length < 6) next.push(c);
-        }
-        recentPickedColors = next;
-    }
-
     function openCapture(mode) {
         closeOverlay();
         if (menuWin) menuWin.closeMenu();
@@ -57,11 +42,7 @@ QtObject {
             captureWin = null;
             old.destroy();
         }
-        captureWin = captureComp.createObject(shellRoot, {
-            mode: mode || "screenshot",
-            colorFormat: shellRoot.colorPickerFormat,
-            recentColors: shellRoot.recentPickedColors
-        });
+        captureWin = captureComp.createObject(shellRoot, { mode: mode || "screenshot" });
     }
 
     function openSettings(tab) {
@@ -281,11 +262,6 @@ QtObject {
     property Component captureComp: Component {
         CaptureOverlay {
             id: capObj
-            onColorFormatChangedByUser: fmt => { shellRoot.colorPickerFormat = fmt; }
-            onColorPicked: hex => {
-                shellRoot.addPickedColor(hex);
-                capObj.recentColors = shellRoot.recentPickedColors;
-            }
             onClosedDone: {
                 if (shellRoot.captureWin === capObj) {
                     shellRoot.captureWin = null;

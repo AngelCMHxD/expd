@@ -14,10 +14,8 @@ LayerWindow {
     id: capWin
 
     property string mode: "screenshot" // "screenshot" | "record" | "colorpicker"
-    property string colorFormat: "hex" // "hex" | "rgb" | "hsl"
-    property var recentColors: []
-    signal colorFormatChangedByUser(string fmt)
-    signal colorPicked(string hex)
+    readonly property string colorFormat: String((Core.config && Core.config.colorPickerFormat) || "hex")
+    readonly property var recentColors: (Core.config && Core.config.recentColors) || []
     signal closedDone()
 
     readonly property string tmpPath: "/tmp/expressive-capture-frame.png"
@@ -156,8 +154,7 @@ LayerWindow {
 
     function setColorFormat(fmt) {
         if (colorFormat === fmt) return;
-        colorFormat = fmt;
-        colorFormatChangedByUser(fmt);
+        Core.dispatch("capture.setColorFormat", { format: fmt });
     }
 
     function cycleColorFormat() {
@@ -343,7 +340,7 @@ LayerWindow {
         if (mode === "colorpicker") {
             const formatted = currentFormatted();
             Core.copyToClipboard(formatted);
-            colorPicked(pickedHex);
+            Core.dispatch("capture.addRecentColor", { hex: pickedHex });
             Core.dispatch("capture.notify", {
                 title: "Copied " + formatted,
                 body: pickedHex + " added to recent colors"
@@ -364,7 +361,7 @@ LayerWindow {
         const t = hexToRgbTuple(hexVal);
         const formatted = formatColor(t[0], t[1], t[2], colorFormat);
         Core.copyToClipboard(formatted);
-        colorPicked(hexVal);
+        Core.dispatch("capture.addRecentColor", { hex: String(hexVal) });
         Core.dispatch("capture.notify", {
             title: "Copied " + formatted,
             body: String(hexVal).toUpperCase() + " added to recent colors"

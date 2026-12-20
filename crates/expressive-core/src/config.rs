@@ -41,6 +41,9 @@ pub struct ScreenshotsConfig {
     pub delay_sec: u32,
     /// `"shift"` or `"ctrl"`
     pub move_key: String,
+    /// `"hex"`, `"rgb"`, or `"hsl"`
+    pub color_picker_format: String,
+    pub recent_colors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,6 +169,8 @@ impl Default for ScreenshotsConfig {
             copy_to_clipboard: true,
             delay_sec: 0,
             move_key: "shift".to_string(),
+            color_picker_format: "hex".to_string(),
+            recent_colors: Vec::new(),
         }
     }
 }

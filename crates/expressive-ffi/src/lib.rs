@@ -147,6 +147,8 @@ fn config_json(c: &ShellConfig) -> Value {
         "screenshotCopyClipboard": c.screenshots.copy_to_clipboard,
         "screenshotDelaySec": c.screenshots.delay_sec,
         "screenshotMoveKey": c.screenshots.move_key,
+        "colorPickerFormat": c.screenshots.color_picker_format,
+        "recentColors": c.screenshots.recent_colors,
         "batteryWarnThreshold": c.power.battery_warn_threshold,
         "idleLockSec": c.power.idle_lock_sec,
         "idleSuspendSec": c.power.idle_suspend_sec,
@@ -1499,6 +1501,21 @@ pub extern "C" fn es_core_dispatch(
                 {
                     c.screenshots.move_key = v.to_string();
                 }
+                if let Some(v) = payload.get("colorPickerFormat").and_then(Value::as_str)
+                    && matches!(v, "hex" | "rgb" | "hsl")
+                {
+                    c.screenshots.color_picker_format = v.to_string();
+                }
+                if let Some(arr) = payload.get("recentColors").and_then(Value::as_array) {
+                    let list: Vec<String> = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| s.starts_with('#') && (s.len() == 7 || s.len() == 4))
+                        .take(6)
+                        .map(|s| s.to_uppercase())
+                        .collect();
+                    c.screenshots.recent_colors = list;
+                }
                 if let Some(v) = payload.get("batteryWarnThreshold").and_then(Value::as_u64) {
                     c.power.battery_warn_threshold = (v as u32).clamp(5, 40);
                 }
@@ -1652,6 +1669,35 @@ pub extern "C" fn es_core_dispatch(
             h.spawn(async move {
                 nh.push_local("Expressive Capture", "camera-photo", &title, &body).await;
             });
+        }
+        "capture.setColorFormat" => {
+            if let Some(fmt) = payload.get("format").and_then(Value::as_str)
+                && matches!(fmt, "hex" | "rgb" | "hsl")
+                && let Ok(mut c) = core.cfg.lock()
+            {
+                c.screenshots.color_picker_format = fmt.to_string();
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+            }
+        }
+        "capture.addRecentColor" => {
+            if let Some(raw) = payload.get("hex").and_then(Value::as_str) {
+                let up = raw.trim().to_uppercase();
+                if up.starts_with('#') && (up.len() == 7 || up.len() == 4)
+                    && let Ok(mut c) = core.cfg.lock()
+                {
+                    let mut next = vec![up.clone()];
+                    for existing in &c.screenshots.recent_colors {
+                        let e = existing.to_uppercase();
+                        if e != up && next.len() < 6 {
+                            next.push(e);
+                        }
+                    }
+                    c.screenshots.recent_colors = next;
+                    let _ = c.save();
+                    core.sink.emit("config", &config_json(&c));
+                }
+            }
         }
 
         // Wallpaper
