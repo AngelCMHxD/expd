@@ -7,6 +7,7 @@ pub mod calendar;
 pub mod clipboard;
 pub mod config;
 pub mod desktop;
+pub mod emoji;
 pub mod logind;
 pub mod mpris;
 pub mod network;

@@ -137,6 +137,9 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "clipboard") {
         m_clipboard = doc.array().toVariantList();
         emit clipboardChanged();
+    } else if (topic == "emoji") {
+        m_emojiResults = doc.object().toVariantMap();
+        emit emojiResultsChanged();
     } else if (topic == "toast") {
         emit toastEvent(doc.object().toVariantMap());
     } else if (topic == "trayMenu") {

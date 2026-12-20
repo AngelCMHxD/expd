@@ -86,6 +86,7 @@ pub struct EsCore {
     sysmon: Arc<expressive_core::sysmon::SysMonHandle>,
     polkit: Arc<expressive_core::polkit::PolkitHandle>,
     clipboard: Arc<expressive_core::clipboard::ClipboardHandle>,
+    emoji: Arc<expressive_core::emoji::EmojiHandle>,
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
@@ -440,6 +441,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
             }
         })
     };
+    let emoji_handle = expressive_core::emoji::EmojiHandle::new();
     let clipboard_handle = {
         let s = sink;
         expressive_core::clipboard::ClipboardHandle::spawn(&h, move |list| {
@@ -940,6 +942,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         sysmon: sysmon_handle,
         polkit: polkit_handle,
         clipboard: clipboard_handle,
+        emoji: emoji_handle,
         mpris_cmd_tx: mpris_handle.cmd_tx,
         umbriel_rx,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
@@ -1716,6 +1719,25 @@ pub extern "C" fn es_core_dispatch(
         }
         "clipboard.clear" => {
             core.clipboard.clear();
+        }
+        "emoji.search" => {
+            let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let cat = payload.get("category").and_then(Value::as_str).unwrap_or("all");
+            let res = core.emoji.search(q, cat);
+            if let Ok(v) = serde_json::to_value(res) {
+                core.sink.emit("emoji", &v);
+            }
+        }
+        "emoji.pick" => {
+            if let Some(ch) = payload.get("ch").and_then(Value::as_str) {
+                core.emoji.record_recent(ch);
+                let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
+                let cat = payload.get("category").and_then(Value::as_str).unwrap_or("all");
+                let res = core.emoji.search(q, cat);
+                if let Ok(v) = serde_json::to_value(res) {
+                    core.sink.emit("emoji", &v);
+                }
+            }
         }
         "capture.notify" => {
             let title = payload.get("title").and_then(Value::as_str).unwrap_or("Capture").to_string();

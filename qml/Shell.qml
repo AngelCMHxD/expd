@@ -32,6 +32,7 @@ QtObject {
     property var recPillWin: null
     property var polkitWin: null
     property var clipWin: null
+    property var emojiWin: null
     property var osdWin: null
     property var toastWin: null
     property var menuWin: null
@@ -290,6 +291,29 @@ QtObject {
         clipWin = clipComp.createObject(shellRoot, {});
     }
 
+    function openEmoji() {
+        closeOverlay();
+        if (menuWin) menuWin.closeMenu();
+        if (emojiWin) {
+            emojiWin.closeAnimated();
+            return;
+        }
+        emojiWin = emojiComp.createObject(shellRoot, {});
+    }
+
+    property Component emojiComp: Component {
+        EmojiPickerPopup {
+            id: emObj
+            onClosedDone: {
+                if (shellRoot.emojiWin === emObj) {
+                    shellRoot.emojiWin = null;
+                }
+                emObj.destroy();
+                Core.trimHeap();
+            }
+        }
+    }
+
     property Component clipComp: Component {
         ClipboardPopup {
             id: cpObj
@@ -496,6 +520,8 @@ QtObject {
                 Core.dispatch("polkit.test", {});
             } else if (cmd === "clipboard" || cmd === "toggle clipboard") {
                 shellRoot.openClipboard();
+            } else if (cmd === "emoji" || cmd === "toggle emoji") {
+                shellRoot.openEmoji();
             } else if (cmd === "toggle launcher" || cmd === "launcher") {
                 shellRoot.toggleOverlay("launcher");
             } else if (cmd === "toggle wallpapers" || cmd === "wallpapers") {
