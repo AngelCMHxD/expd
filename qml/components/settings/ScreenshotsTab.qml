@@ -142,7 +142,7 @@ ColumnLayout {
             ColumnLayout {
                 spacing: 1
                 Text { text: "Copy to clipboard"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
-                Text { text: "Automatically copy captures using wl-copy"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+                Text { text: "Automatically copy captures to clipboard"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
             }
             Item { Layout.fillWidth: true }
             TogglePill { checked: root.copyClip; onToggled: Core.dispatch("config.set", { screenshotCopyClipboard: !root.copyClip }) }
@@ -194,7 +194,6 @@ ColumnLayout {
     readonly property var missingCapturePkgs: {
         const list = [];
         if (!deps.grim) list.push("grim");
-        if (!deps.wlCopy) list.push("wl-clipboard");
         if (!deps.wfRecorder) list.push("wf-recorder");
         return list;
     }
@@ -221,7 +220,7 @@ ColumnLayout {
 
         Text {
             Layout.fillWidth: true
-            text: "Region selection, annotations, and the color picker loupe are built in."
+            text: "Region selection, annotations, color picker loupe, and clipboard copy are built in."
             color: Theme.fgSurfaceVariant
             font.family: Theme.fontSans
             font.pixelSize: 11
@@ -230,7 +229,6 @@ ColumnLayout {
         Repeater {
             model: [
                 { key: "grim", name: "grim", role: "Screen capture & freeze" },
-                { key: "wlCopy", name: "wl-copy", role: "Clipboard copy (wl-clipboard)" },
                 { key: "wfRecorder", name: "wf-recorder", role: "Screen recording" }
             ]
             delegate: RowLayout {

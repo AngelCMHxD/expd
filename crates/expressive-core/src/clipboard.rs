@@ -1,13 +1,16 @@
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
 use tokio::runtime::Handle;
 use tracing::{info, warn};
+use wl_clipboard_rs::copy::{MimeType as CopyMimeType, Options as CopyOptions, Source as CopySource};
+use wl_clipboard_rs::paste::Seat as WatchSeat;
+use wl_clipboard_rs::watch::{
+    CancelHandle, ClipboardEvent, ClipboardType as WatchClipboardType, Watcher,
+};
 
 const MAX_ENTRIES: usize = 60;
 const MAX_TEXT_BYTES: usize = 512 * 1024;
@@ -102,15 +105,19 @@ fn format_bytes(n: usize) -> String {
     }
 }
 
-fn has_bin(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|p| p.join(name).is_file()))
-        .unwrap_or(false)
+fn read_limited(mut reader: impl Read, max_bytes: usize) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    let mut limited = reader.by_ref().take((max_bytes + 1) as u64);
+    limited.read_to_end(&mut buf).ok()?;
+    if buf.is_empty() || buf.len() > max_bytes {
+        return None;
+    }
+    Some(buf)
 }
 
 struct ClipboardInner {
     entries: Mutex<Vec<ClipboardEntry>>,
-    watchers: Mutex<Vec<Child>>,
+    cancel_handle: Mutex<Option<CancelHandle>>,
     on_change: Arc<dyn Fn(Vec<ClipboardEntryView>) + Send + Sync>,
     runtime: Handle,
 }
@@ -159,154 +166,131 @@ impl ClipboardInner {
     }
 }
 
-async fn capture_current_clipboard(inner: Arc<ClipboardInner>) {
-    let types_out = match Command::new("wl-paste")
-        .arg("--list-types")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await
-    {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
-        _ => return,
-    };
-
-    let types: Vec<&str> = types_out.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
-    if types.is_empty() {
-        return;
-    }
-
-    // Never persist passwords hinted by password managers (KeePassXC, Bitwarden, etc.).
-    if types.iter().any(|t| *t == "x-kde-passwordManagerHint") {
-        return;
-    }
-
-    let img_mime = types.iter().copied().find(|t| {
-        matches!(
-            *t,
-            "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/bmp"
-        )
-    });
-    let has_text = types.iter().any(|t| *t == "text/plain;charset=utf-8" || *t == "text/plain" || *t == "UTF8_STRING");
-
-    if let Some(mime) = img_mime
-        && !has_text
-    {
-        let Ok(out) = Command::new("wl-paste")
-            .args(["--type", mime])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .await
-        else {
-            return;
-        };
-        if !out.status.success() || out.stdout.is_empty() || out.stdout.len() > MAX_IMAGE_BYTES {
-            return;
-        }
-        let id = hash_bytes(&out.stdout);
-        let ext = match mime {
-            "image/jpeg" => "jpg",
-            "image/webp" => "webp",
-            "image/gif" => "gif",
-            "image/bmp" => "bmp",
-            _ => "png",
-        };
-        let dir = images_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let fp = dir.join(format!("{id}.{ext}"));
-        if !fp.exists() && std::fs::write(&fp, &out.stdout).is_err() {
-            return;
-        }
-        let entry = ClipboardEntry {
-            id,
-            is_image: true,
-            mime: mime.to_string(),
-            preview: format!("Image · {} · {}", ext.to_uppercase(), format_bytes(out.stdout.len())),
-            image_path: format!("file://{}", fp.display()),
-            text: String::new(),
-            timestamp: now_epoch(),
-        };
-        inner.upsert(entry);
-        return;
-    }
-
-    if has_text {
-        let Ok(out) = Command::new("wl-paste")
-            .args(["--type", "text", "--no-newline"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .await
-        else {
-            return;
-        };
-        if !out.status.success() || out.stdout.is_empty() || out.stdout.len() > MAX_TEXT_BYTES {
-            return;
-        }
-        let text = String::from_utf8_lossy(&out.stdout).to_string();
-        if text.trim().is_empty() {
-            return;
-        }
-        let id = hash_bytes(text.as_bytes());
-        let preview: String = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(180)
-            .collect();
-        let entry = ClipboardEntry {
-            id,
-            is_image: false,
-            mime: "text/plain".to_string(),
-            preview,
-            image_path: String::new(),
-            text,
-            timestamp: now_epoch(),
-        };
-        inner.upsert(entry);
-    }
-}
-
-fn spawn_watch_loop(inner: Arc<ClipboardInner>, watch_type: &'static str) {
-    let inner_c = Arc::clone(&inner);
-    inner.runtime.spawn(async move {
-        let mut child = match Command::new("wl-paste")
-            .args(["--type", watch_type, "--watch", "echo", "__ES_CLIP__"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(err) => {
-                warn!("clipboard: failed to start wl-paste watcher ({watch_type}): {err}");
-                return;
+fn spawn_native_watcher(inner: Arc<ClipboardInner>) {
+    let res = std::thread::Builder::new()
+        .name("clip-watch".into())
+        .spawn(move || {
+            let mut watcher = match Watcher::new(WatchClipboardType::Regular, WatchSeat::Unspecified)
+            {
+                Ok(w) => w,
+                Err(err) => {
+                    warn!("clipboard: native Wayland watcher unavailable: {err}");
+                    return;
+                }
+            };
+            if let Ok(mut g) = inner.cancel_handle.lock() {
+                *g = Some(watcher.cancel_handle());
             }
-        };
+            info!("clipboard: started native wl-clipboard-rs Wayland watcher");
 
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.start_kill();
-            return;
-        };
+            loop {
+                match watcher.next_event() {
+                    Ok(Some(ClipboardEvent::Changed {
+                        mime_types,
+                        mut offer,
+                        ..
+                    })) => {
+                        if mime_types.is_empty() {
+                            continue;
+                        }
+                        // Never persist passwords hinted by password managers (KeePassXC, Bitwarden, etc.).
+                        if mime_types
+                            .iter()
+                            .any(|t| t == "x-kde-passwordManagerHint")
+                        {
+                            continue;
+                        }
 
-        if let Ok(mut g) = inner_c.watchers.lock() {
-            g.push(child);
-        } else {
-            let _ = child.start_kill();
-            return;
-        }
+                        let img_mime = mime_types.iter().find(|t| {
+                            matches!(
+                                t.as_str(),
+                                "image/png"
+                                    | "image/jpeg"
+                                    | "image/webp"
+                                    | "image/gif"
+                                    | "image/bmp"
+                            )
+                        });
+                        let text_mime = mime_types.iter().find(|t| {
+                            matches!(
+                                t.as_str(),
+                                "text/plain;charset=utf-8" | "text/plain" | "UTF8_STRING"
+                            )
+                        });
 
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if line.trim() == "__ES_CLIP__" {
-                capture_current_clipboard(Arc::clone(&inner_c)).await;
+                        if let Some(mime) = img_mime
+                            && text_mime.is_none()
+                        {
+                            if let Ok(reader) = offer.receive(mime)
+                                && let Some(bytes) = read_limited(reader, MAX_IMAGE_BYTES)
+                            {
+                                let id = hash_bytes(&bytes);
+                                let ext = match mime.as_str() {
+                                    "image/jpeg" => "jpg",
+                                    "image/webp" => "webp",
+                                    "image/gif" => "gif",
+                                    "image/bmp" => "bmp",
+                                    _ => "png",
+                                };
+                                let dir = images_dir();
+                                let _ = std::fs::create_dir_all(&dir);
+                                let fp = dir.join(format!("{id}.{ext}"));
+                                if fp.exists() || std::fs::write(&fp, &bytes).is_ok() {
+                                    inner.upsert(ClipboardEntry {
+                                        id,
+                                        is_image: true,
+                                        mime: mime.clone(),
+                                        preview: format!(
+                                            "Image · {} · {}",
+                                            ext.to_uppercase(),
+                                            format_bytes(bytes.len())
+                                        ),
+                                        image_path: format!("file://{}", fp.display()),
+                                        text: String::new(),
+                                        timestamp: now_epoch(),
+                                    });
+                                }
+                            }
+                        } else if let Some(mime) = text_mime
+                            && let Ok(reader) = offer.receive(mime)
+                            && let Some(bytes) = read_limited(reader, MAX_TEXT_BYTES)
+                        {
+                            let text = String::from_utf8_lossy(&bytes).to_string();
+                            if !text.trim().is_empty() {
+                                let id = hash_bytes(text.as_bytes());
+                                let preview: String = text
+                                    .lines()
+                                    .map(str::trim)
+                                    .filter(|l| !l.is_empty())
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                                    .chars()
+                                    .take(180)
+                                    .collect();
+                                inner.upsert(ClipboardEntry {
+                                    id,
+                                    is_image: false,
+                                    mime: "text/plain".to_string(),
+                                    preview,
+                                    image_path: String::new(),
+                                    text,
+                                    timestamp: now_epoch(),
+                                });
+                            }
+                        }
+                    }
+                    Ok(Some(ClipboardEvent::Cleared { .. })) => {}
+                    Ok(None) => break,
+                    Err(err) => {
+                        warn!("clipboard: watcher stopped: {err}");
+                        break;
+                    }
+                }
             }
-        }
-    });
+        });
+    if let Err(err) = res {
+        warn!("clipboard: failed to spawn watcher thread: {err}");
+    }
 }
 
 pub struct ClipboardHandle {
@@ -315,10 +299,10 @@ pub struct ClipboardHandle {
 
 impl Drop for ClipboardHandle {
     fn drop(&mut self) {
-        if let Ok(mut g) = self.inner.watchers.lock() {
-            for mut c in g.drain(..) {
-                let _ = c.start_kill();
-            }
+        if let Ok(mut g) = self.inner.cancel_handle.lock()
+            && let Some(handle) = g.take()
+        {
+            handle.cancel();
         }
     }
 }
@@ -331,24 +315,28 @@ impl ClipboardHandle {
         let initial = load_entries();
         let inner = Arc::new(ClipboardInner {
             entries: Mutex::new(initial),
-            watchers: Mutex::new(Vec::new()),
+            cancel_handle: Mutex::new(None),
             on_change: Arc::new(on_change),
             runtime: runtime.clone(),
         });
 
-        if has_bin("wl-paste") {
-            spawn_watch_loop(Arc::clone(&inner), "text");
-            spawn_watch_loop(Arc::clone(&inner), "image");
-            info!("clipboard: started invisible wl-paste watchers (no cliphist/autostart needed)");
-        } else {
-            warn!("clipboard: wl-paste not found; install wl-clipboard for clipboard history");
-        }
-
+        spawn_native_watcher(Arc::clone(&inner));
         Arc::new(Self { inner })
     }
 
     pub fn emit_list(&self) {
         self.inner.emit();
+    }
+
+    pub fn copy_text(&self, text: &str) {
+        let bytes = text.as_bytes().to_vec();
+        self.inner.runtime.spawn_blocking(move || {
+            let mut opts = CopyOptions::new();
+            opts.foreground(false);
+            if let Err(err) = opts.copy(CopySource::Bytes(bytes.into()), CopyMimeType::Text) {
+                warn!("clipboard: copy_text failed: {err}");
+            }
+        });
     }
 
     pub fn pick(&self, id: &str) {
@@ -362,29 +350,26 @@ impl ClipboardHandle {
             return;
         };
 
-        self.inner.runtime.spawn(async move {
-            let mut cmd = Command::new("wl-copy");
+        self.inner.runtime.spawn_blocking(move || {
+            let mut opts = CopyOptions::new();
+            opts.foreground(false);
             if entry.is_image {
-                cmd.args(["--type", &entry.mime]);
-            }
-            cmd.stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let Ok(mut child) = cmd.spawn() else {
-                return;
-            };
-            if let Some(mut sin) = child.stdin.take() {
-                if entry.is_image {
-                    let p = entry.image_path.trim_start_matches("file://");
-                    if let Ok(bytes) = tokio::fs::read(p).await {
-                        let _ = sin.write_all(&bytes).await;
-                    }
-                } else {
-                    let _ = sin.write_all(entry.text.as_bytes()).await;
+                let p = entry.image_path.trim_start_matches("file://");
+                let Ok(bytes) = std::fs::read(p) else {
+                    return;
+                };
+                if let Err(err) = opts.copy(
+                    CopySource::Bytes(bytes.into()),
+                    CopyMimeType::Specific(entry.mime),
+                ) {
+                    warn!("clipboard: copy image failed: {err}");
                 }
-                let _ = sin.shutdown().await;
+            } else if let Err(err) = opts.copy(
+                CopySource::Bytes(entry.text.into_bytes().into()),
+                CopyMimeType::Text,
+            ) {
+                warn!("clipboard: copy text failed: {err}");
             }
-            let _ = child.wait().await;
         });
     }
 

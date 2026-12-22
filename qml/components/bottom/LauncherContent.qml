@@ -446,7 +446,7 @@ Item {
             searchInput.cursorPosition = searchInput.text.length;
             searchInput.forceActiveFocus();
         } else if (kind === "calc") {
-            Core.dispatch("launcher.runShell", { cmd: "wl-copy " + JSON.stringify(row.value) });
+            Core.dispatch("clipboard.copyText", { text: String(row.value) });
             requestClose();
         } else if (kind === "cmd") {
             executeSystemCommand(row.itemId);

@@ -174,7 +174,6 @@ fn deps_json(installing: &str) -> Value {
         "awww": has_bin("awww"),
         "wlsunset": has_bin("wlsunset"),
         "grim": has_bin("grim"),
-        "wlCopy": has_bin("wl-copy"),
         "wfRecorder": has_bin("wf-recorder"),
         "pkexec": has_bin("pkexec"),
         "pacman": has_bin("pacman"),
@@ -1806,6 +1805,11 @@ pub extern "C" fn es_core_dispatch(
         }
         "clipboard.list" => {
             core.clipboard.emit_list();
+        }
+        "clipboard.copyText" => {
+            if let Some(text) = payload.get("text").and_then(Value::as_str) {
+                core.clipboard.copy_text(text);
+            }
         }
         "clipboard.pick" => {
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
