@@ -36,7 +36,11 @@ use xkbcommon::xkb;
 enum AuthMsg {
     PamResult { ok: bool, msg: String },
     FingerprintMatch,
-    FingerprintInfo(String),
+    FingerprintStatus {
+        active: bool,
+        hint: String,
+        is_error: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -222,6 +226,7 @@ struct SessionLockState {
     is_error: bool,
     fp_active: bool,
     fp_hint: String,
+    fp_is_error: bool,
     blur_t: f32,
     card_t: f32,
     card_scale: f32,
@@ -908,23 +913,35 @@ fn render_lock_surface(
         );
     }
 
-    // ── Top: Pulsing fingerprint icon + Giant M3E Clock & Date (y = 14%) ──
+    // ── Top: Pulsing fingerprint icon (+ retry/error hint) & Giant M3E Clock & Date (y = 14%) ──
     let clock_lift = ((1.0 - ua) * 18.0).round();
     let clock_top_y = (h as f32 * 0.14).round() + clock_lift;
     if (state.fp_active || !state.fp_hint.is_empty())
         && let Some(ref f_mono) = state.font_mono
     {
         let phase = state.opened_at.elapsed().as_secs_f32() * std::f32::consts::TAU / 2.2;
-        let fp_alpha = if !state.fp_hint.is_empty() {
-            0.95
+        let fp_alpha = if state.fp_is_error {
+            0.96
         } else {
             0.45 + 0.55 * (0.5 + 0.5 * phase.sin())
         };
-        let fp_col = if !state.fp_hint.is_empty() {
+        let fp_col = if state.fp_is_error {
             state.pal.error
         } else {
             state.pal.primary
         };
+        let hint_w = if !state.fp_hint.is_empty() {
+            state
+                .font_medium
+                .as_ref()
+                .or(state.font_regular.as_ref())
+                .map(|f| measure_text(f, &state.fp_hint, 12.0))
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let row_w = if hint_w > 0.0 { 28.0 + 8.0 + hint_w } else { 28.0 };
+        let icon_cx = cx - row_w * 0.5 + 14.0;
         if let Some(ch) = "󰈷".chars().next() {
             draw_glyph_centered(
                 &mut frame,
@@ -933,10 +950,26 @@ fn render_lock_surface(
                 f_mono,
                 ch,
                 28.0,
-                cx,
+                icon_cx,
                 clock_top_y + 14.0,
                 fp_col,
                 fp_alpha * ua,
+            );
+        }
+        if hint_w > 0.0
+            && let Some(ref f_med) = state.font_medium.as_ref().or(state.font_regular.as_ref())
+        {
+            draw_text(
+                &mut frame,
+                bw,
+                bh,
+                f_med,
+                &state.fp_hint,
+                12.0,
+                icon_cx + 22.0,
+                clock_top_y + 18.0,
+                fp_col,
+                0.96 * ua,
             );
         }
     }
@@ -1528,7 +1561,7 @@ impl SessionLockState {
         if self.dots.iter().any(|d| d.born_at.elapsed().as_millis() < 360) {
             return true;
         }
-        if self.fp_active && self.fp_hint.is_empty() {
+        if self.fp_active && !self.fp_is_error {
             return true;
         }
         if self.pending_power.is_some() {
@@ -1652,7 +1685,7 @@ impl SessionLockState {
         if self.dots.iter().any(|d| d.born_at.elapsed().as_millis() < 380) {
             self.dirty = true;
         }
-        if self.fp_active && self.fp_hint.is_empty() {
+        if self.fp_active && !self.fp_is_error {
             self.dirty = true;
         }
         if let Some((_, at)) = self.pending_power
@@ -2084,31 +2117,129 @@ impl Dispatch<ExtSessionLockSurfaceV1, u32> for LockApp {
     }
 }
 
-fn spawn_fprintd(tx: Sender<AuthMsg>, stop: Arc<AtomicBool>) -> Option<Child> {
-    let mut child = Command::new("fprintd-verify")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
+fn spawn_fprintd(
+    tx: Sender<AuthMsg>,
+    stop: Arc<AtomicBool>,
+    child_slot: Arc<std::sync::Mutex<Option<Child>>>,
+) {
     let _ = std::thread::Builder::new()
         .name("lock-fprintd".into())
         .spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                if stop.load(Ordering::Relaxed) {
+            let mut first = true;
+            while !stop.load(Ordering::Relaxed) {
+                let mut child = match Command::new("fprintd-verify")
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    Ok(c) => c,
+                    Err(_) => {
+                        if first {
+                            let _ = tx.send(AuthMsg::FingerprintStatus {
+                                active: false,
+                                hint: String::new(),
+                                is_error: false,
+                            });
+                        }
+                        break;
+                    }
+                };
+                first = false;
+                let Some(stdout) = child.stdout.take() else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                };
+                if let Ok(mut g) = child_slot.lock() {
+                    *g = Some(child);
+                }
+
+                let mut matched = false;
+                let mut saw_error = false;
+                let reader = BufReader::new(stdout);
+                for line in reader.lines().map_while(Result::ok) {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let low = line.to_ascii_lowercase();
+                    if low.contains("verify-match") {
+                        matched = true;
+                        let _ = tx.send(AuthMsg::FingerprintMatch);
+                        break;
+                    } else if low.contains("verify-no-match") {
+                        saw_error = true;
+                        let _ = tx.send(AuthMsg::FingerprintStatus {
+                            active: true,
+                            hint: "Not recognized — try again".to_string(),
+                            is_error: true,
+                        });
+                    } else if low.contains("verify-swipe-too-short") {
+                        saw_error = true;
+                        let _ = tx.send(AuthMsg::FingerprintStatus {
+                            active: true,
+                            hint: "Swipe too short".to_string(),
+                            is_error: true,
+                        });
+                    } else if low.contains("verify-remove-and-retry") {
+                        saw_error = true;
+                        let _ = tx.send(AuthMsg::FingerprintStatus {
+                            active: true,
+                            hint: "Lift finger and retry".to_string(),
+                            is_error: true,
+                        });
+                    } else if low.contains("verify-finger-not-centered") {
+                        saw_error = true;
+                        let _ = tx.send(AuthMsg::FingerprintStatus {
+                            active: true,
+                            hint: "Center your finger".to_string(),
+                            is_error: true,
+                        });
+                    } else if low.contains("verify-retry-scan") {
+                        saw_error = true;
+                        let _ = tx.send(AuthMsg::FingerprintStatus {
+                            active: true,
+                            hint: "Try scanning again".to_string(),
+                            is_error: true,
+                        });
+                    } else if low.contains("place your") || low.contains("swipe") {
+                        if !saw_error {
+                            let _ = tx.send(AuthMsg::FingerprintStatus {
+                                active: true,
+                                hint: String::new(),
+                                is_error: false,
+                            });
+                        }
+                    }
+                }
+
+                if let Ok(mut g) = child_slot.lock()
+                    && let Some(mut c) = g.take()
+                {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+
+                if matched || stop.load(Ordering::Relaxed) {
                     break;
                 }
-                let low = line.to_ascii_lowercase();
-                if low.contains("verify-match") {
-                    let _ = tx.send(AuthMsg::FingerprintMatch);
-                    break;
-                } else if low.contains("place your") || low.contains("swipe") {
-                    let _ = tx.send(AuthMsg::FingerprintInfo("Touch fingerprint sensor".to_string()));
+
+                // Brief pause so the user sees the failure hint before restarting fprintd-verify.
+                let pause_ms = if saw_error { 900 } else { 500 };
+                for _ in 0..(pause_ms / 50) {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if !stop.load(Ordering::Relaxed) {
+                    let _ = tx.send(AuthMsg::FingerprintStatus {
+                        active: true,
+                        hint: String::new(),
+                        is_error: false,
+                    });
                 }
             }
         });
-    Some(child)
 }
 
 /// Returns `true` if `ext-session-lock-v1` ran (locked & unlocked cleanly),
@@ -2142,7 +2273,8 @@ pub fn run_ext_session_lock() -> bool {
     let (font_bold, font_medium, font_regular, font_mono) = font_res;
 
     let fp_stop = Arc::new(AtomicBool::new(false));
-    let mut fp_child = spawn_fprintd(auth_tx.clone(), Arc::clone(&fp_stop));
+    let fp_child: Arc<std::sync::Mutex<Option<Child>>> = Arc::new(std::sync::Mutex::new(None));
+    spawn_fprintd(auth_tx.clone(), Arc::clone(&fp_stop), Arc::clone(&fp_child));
 
     let mut app = LockApp {
         compositor: None,
@@ -2180,8 +2312,9 @@ pub fn run_ext_session_lock() -> bool {
             checking: false,
             error_text: String::new(),
             is_error: false,
-            fp_active: fp_child.is_some(),
+            fp_active: true,
             fp_hint: String::new(),
+            fp_is_error: false,
             blur_t: 0.0,
             card_t: 0.0,
             card_scale: 0.86,
@@ -2209,7 +2342,9 @@ pub fn run_ext_session_lock() -> bool {
 
     if eq.roundtrip(&mut app).is_err() {
         fp_stop.store(true, Ordering::Relaxed);
-        if let Some(mut c) = fp_child.take() {
+        if let Ok(mut g) = fp_child.lock()
+            && let Some(mut c) = g.take()
+        {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -2222,7 +2357,9 @@ pub fn run_ext_session_lock() -> bool {
     ) else {
         warn!("session_lock: compositor lacks ext_session_lock_manager_v1");
         fp_stop.store(true, Ordering::Relaxed);
-        if let Some(mut c) = fp_child.take() {
+        if let Ok(mut g) = fp_child.lock()
+            && let Some(mut c) = g.take()
+        {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -2269,8 +2406,14 @@ pub fn run_ext_session_lock() -> bool {
                     app.state.pending_power = None;
                     app.state.dirty = true;
                 }
-                AuthMsg::FingerprintInfo(info) => {
-                    app.state.fp_hint = info;
+                AuthMsg::FingerprintStatus {
+                    active,
+                    hint,
+                    is_error,
+                } => {
+                    app.state.fp_active = active;
+                    app.state.fp_hint = hint;
+                    app.state.fp_is_error = is_error;
                     app.state.dirty = true;
                 }
             }
@@ -2342,7 +2485,9 @@ pub fn run_ext_session_lock() -> bool {
     }
 
     fp_stop.store(true, Ordering::Relaxed);
-    if let Some(mut child) = fp_child.take() {
+    if let Ok(mut g) = fp_child.lock()
+        && let Some(mut child) = g.take()
+    {
         let _ = child.kill();
         let _ = child.wait();
     }
