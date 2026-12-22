@@ -88,6 +88,7 @@ pub struct EsCore {
     clipboard: Arc<expressive_core::clipboard::ClipboardHandle>,
     emoji: Arc<expressive_core::emoji::EmojiHandle>,
     idle: Arc<expressive_core::idle::IdleHandle>,
+    nightlight: Arc<expressive_core::nightlight::NightLightHandle>,
     lock: Arc<expressive_core::lock::LockHandle>,
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
@@ -172,30 +173,12 @@ fn has_bin(bin: &str) -> bool {
 fn deps_json(installing: &str) -> Value {
     json!({
         "awww": has_bin("awww"),
-        "wlsunset": has_bin("wlsunset"),
         "grim": has_bin("grim"),
         "wfRecorder": has_bin("wf-recorder"),
         "pkexec": has_bin("pkexec"),
         "pacman": has_bin("pacman"),
         "installing": installing,
     })
-}
-
-fn apply_night_light(enabled: bool, temp_k: u32) {
-    let _ = std::process::Command::new("pkill")
-        .args(["-x", "wlsunset"])
-        .status();
-    if !enabled {
-        return;
-    }
-    let temp = temp_k.clamp(2000, 6500);
-    if has_bin("wlsunset") {
-        let _ = std::process::Command::new("wlsunset")
-            .args(["-T", "6500", "-t", &temp.to_string()])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-    }
 }
 
 fn umbriel_json(st: &UmbrielState) -> Value {
@@ -442,6 +425,10 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         side_by_side,
         cfg.power.idle_lock_sec,
         cfg.power.idle_suspend_sec,
+    );
+    let nightlight_handle = expressive_core::nightlight::NightLightHandle::spawn(
+        if side_by_side { false } else { cfg.night_light.enabled },
+        cfg.night_light.temperature_k,
     );
     let lock_handle = {
         let s = sink;
@@ -953,6 +940,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         clipboard: clipboard_handle,
         emoji: emoji_handle,
         idle: idle_handle,
+        nightlight: nightlight_handle,
         lock: lock_handle,
         mpris_cmd_tx: mpris_handle.cmd_tx,
         umbriel_rx,
@@ -1631,9 +1619,7 @@ pub extern "C" fn es_core_dispatch(
             } else {
                 (false, 4000)
             };
-            h.spawn(async move {
-                let _ = tokio::task::spawn_blocking(move || apply_night_light(enabled, temp)).await;
-            });
+            core.nightlight.apply(enabled, temp);
         }
         "theme.regenerate" => {
             let cur = core.wallpaper.snapshot().current;

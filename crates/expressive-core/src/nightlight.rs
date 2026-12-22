@@ -1,0 +1,362 @@
+use std::ffi::CString;
+use std::io::Write;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tracing::{info, warn};
+use wayland_client::protocol::{wl_output::WlOutput, wl_registry};
+use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols_wlr::gamma_control::v1::client::{
+    zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1,
+    zwlr_gamma_control_v1::{self, ZwlrGammaControlV1},
+};
+
+#[derive(Clone, Copy)]
+struct NightLightState {
+    enabled: bool,
+    temp_k: u32,
+}
+
+struct OutputGamma {
+    global_name: u32,
+    output: WlOutput,
+    control: Option<ZwlrGammaControlV1>,
+    ramp_size: usize,
+}
+
+struct WlState {
+    manager: Option<ZwlrGammaControlManagerV1>,
+    outputs: Vec<OutputGamma>,
+    target: NightLightState,
+}
+
+impl WlState {
+    fn ensure_control_for(
+        &mut self,
+        idx: usize,
+        qh: &QueueHandle<Self>,
+    ) {
+        if !self.target.enabled {
+            if let Some(ctrl) = self.outputs[idx].control.take() {
+                ctrl.destroy();
+            }
+            self.outputs[idx].ramp_size = 0;
+            return;
+        }
+        let Some(mgr) = self.manager.as_ref() else {
+            return;
+        };
+        if self.outputs[idx].control.is_none() {
+            let output = self.outputs[idx].output.clone();
+            let ctrl = mgr.get_gamma_control(&output, qh, idx);
+            self.outputs[idx].control = Some(ctrl);
+        } else if self.outputs[idx].ramp_size > 0 {
+            self.apply_ramp_to(idx);
+        }
+    }
+
+    fn apply_all(&mut self, qh: &QueueHandle<Self>) {
+        for i in 0..self.outputs.len() {
+            self.ensure_control_for(i, qh);
+        }
+    }
+
+    fn apply_ramp_to(&mut self, idx: usize) {
+        if !self.target.enabled {
+            return;
+        }
+        let Some(entry) = self.outputs.get(idx) else {
+            return;
+        };
+        let Some(ctrl) = entry.control.as_ref() else {
+            return;
+        };
+        let size = entry.ramp_size;
+        if size == 0 {
+            return;
+        }
+        let (r_mul, g_mul, b_mul) = kelvin_to_rgb_mul(self.target.temp_k);
+        if let Some(fd) = create_gamma_memfd(size, r_mul, g_mul, b_mul) {
+            ctrl.set_gamma(fd.as_fd());
+        }
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } => {
+                if interface == "zwlr_gamma_control_manager_v1" {
+                    let mgr =
+                        registry.bind::<ZwlrGammaControlManagerV1, _, _>(name, version.min(1), qh, ());
+                    state.manager = Some(mgr);
+                    state.apply_all(qh);
+                } else if interface == "wl_output" {
+                    let output = registry.bind::<WlOutput, _, _>(name, version.min(4), qh, ());
+                    let idx = state.outputs.len();
+                    state.outputs.push(OutputGamma {
+                        global_name: name,
+                        output,
+                        control: None,
+                        ramp_size: 0,
+                    });
+                    if state.target.enabled && state.manager.is_some() {
+                        state.ensure_control_for(idx, qh);
+                    }
+                }
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                if let Some(pos) = state.outputs.iter().position(|o| o.global_name == name) {
+                    if let Some(ctrl) = state.outputs[pos].control.take() {
+                        ctrl.destroy();
+                    }
+                    state.outputs[pos].output.release();
+                    state.outputs.remove(pos);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlOutput, ()> for WlState {
+    fn event(_: &mut Self, _: &WlOutput, _: <WlOutput as wayland_client::Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<ZwlrGammaControlManagerV1, ()> for WlState {
+    fn event(_: &mut Self, _: &ZwlrGammaControlManagerV1, _: <ZwlrGammaControlManagerV1 as wayland_client::Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<ZwlrGammaControlV1, usize> for WlState {
+    fn event(
+        state: &mut Self,
+        ctrl: &ZwlrGammaControlV1,
+        event: zwlr_gamma_control_v1::Event,
+        idx: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_gamma_control_v1::Event::GammaSize { size } => {
+                if let Some(entry) = state.outputs.get_mut(*idx) {
+                    entry.ramp_size = size as usize;
+                }
+                state.apply_ramp_to(*idx);
+            }
+            zwlr_gamma_control_v1::Event::Failed => {
+                if let Some(entry) = state.outputs.get_mut(*idx) {
+                    entry.control = None;
+                    entry.ramp_size = 0;
+                }
+                ctrl.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Tanner Helland's blackbody approximation: color temperature (K) → normalized RGB multipliers.
+fn kelvin_to_rgb_mul(temp_k: u32) -> (f64, f64, f64) {
+    let t = (temp_k.clamp(1000, 10000) as f64) / 100.0;
+    let r = if t <= 66.0 {
+        255.0
+    } else {
+        (329.698727446 * (t - 60.0).powf(-0.1332047592)).clamp(0.0, 255.0)
+    };
+    let g = if t <= 66.0 {
+        (99.4708025861 * t.ln() - 161.1195681661).clamp(0.0, 255.0)
+    } else {
+        (288.1221695283 * (t - 60.0).powf(-0.0755148492)).clamp(0.0, 255.0)
+    };
+    let b = if t >= 66.0 {
+        255.0
+    } else if t <= 19.0 {
+        0.0
+    } else {
+        (138.5177312231 * (t - 10.0).ln() - 305.0447927307).clamp(0.0, 255.0)
+    };
+    (r / 255.0, g / 255.0, b / 255.0)
+}
+
+fn create_gamma_memfd(size: usize, r_mul: f64, g_mul: f64, b_mul: f64) -> Option<OwnedFd> {
+    let name = CString::new("expd-gamma").ok()?;
+    let raw_fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    if raw_fd < 0 {
+        return None;
+    }
+    let mut file = unsafe { std::fs::File::from_raw_fd(raw_fd) };
+    let mut bytes = Vec::with_capacity(size * 3 * 2);
+    let max_idx = (size.saturating_sub(1)).max(1) as f64;
+    for ch_mul in [r_mul, g_mul, b_mul] {
+        for i in 0..size {
+            let v = ((i as f64 / max_idx) * ch_mul * u16::MAX as f64)
+                .round()
+                .clamp(0.0, u16::MAX as f64) as u16;
+            bytes.extend_from_slice(&v.to_ne_bytes());
+        }
+    }
+    file.write_all(&bytes).ok()?;
+    unsafe { libc::lseek(file.as_raw_fd(), 0, libc::SEEK_SET) };
+    Some(file.into())
+}
+
+pub struct NightLightHandle {
+    desired: Arc<Mutex<NightLightState>>,
+    stop: Arc<AtomicBool>,
+    wake_fd: i32,
+}
+
+impl Drop for NightLightHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.wake();
+        unsafe { libc::close(self.wake_fd) };
+    }
+}
+
+impl NightLightHandle {
+    pub fn spawn(initial_enabled: bool, initial_temp_k: u32) -> Arc<Self> {
+        let mut fds = [0i32; 2];
+        let pipe_ok = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == 0;
+        let (wake_rd, wake_wr) = if pipe_ok { (fds[0], fds[1]) } else { (-1, -1) };
+
+        let desired = Arc::new(Mutex::new(NightLightState {
+            enabled: initial_enabled,
+            temp_k: initial_temp_k.clamp(2000, 6500),
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let desired_t = Arc::clone(&desired);
+        let stop_t = Arc::clone(&stop);
+
+        let _ = std::thread::Builder::new()
+            .name("nightlight".into())
+            .spawn(move || {
+                run_loop(wake_rd, desired_t, stop_t);
+                if wake_rd >= 0 {
+                    unsafe { libc::close(wake_rd) };
+                }
+            });
+
+        Arc::new(Self {
+            desired,
+            stop,
+            wake_fd: wake_wr,
+        })
+    }
+
+    fn wake(&self) {
+        if self.wake_fd >= 0 {
+            let b = [1u8];
+            unsafe { libc::write(self.wake_fd, b.as_ptr().cast(), 1) };
+        }
+    }
+
+    pub fn apply(&self, enabled: bool, temp_k: u32) {
+        if let Ok(mut g) = self.desired.lock() {
+            g.enabled = enabled;
+            g.temp_k = temp_k.clamp(2000, 6500);
+        }
+        self.wake();
+    }
+}
+
+fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<AtomicBool>) {
+    let conn = match Connection::connect_to_env() {
+        Ok(c) => c,
+        Err(err) => {
+            warn!("nightlight: Wayland connect failed: {err}");
+            return;
+        }
+    };
+    let mut eq = conn.new_event_queue::<WlState>();
+    let qh = eq.handle();
+    let display = conn.display();
+    let _registry = display.get_registry(&qh, ());
+
+    let initial = desired
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(NightLightState {
+            enabled: false,
+            temp_k: 4000,
+        });
+    let mut state = WlState {
+        manager: None,
+        outputs: Vec::new(),
+        target: initial,
+    };
+
+    if let Err(err) = eq.roundtrip(&mut state) {
+        warn!("nightlight: initial roundtrip failed: {err}");
+        return;
+    }
+    if state.manager.is_none() {
+        warn!("nightlight: compositor does not expose zwlr_gamma_control_manager_v1");
+        return;
+    }
+    info!("nightlight: native wlr-gamma-control ready ({} output(s))", state.outputs.len());
+
+    loop {
+        let _ = eq.flush();
+        let wl_fd = conn.as_fd().as_raw_fd();
+        let mut pfds = [
+            libc::pollfd {
+                fd: wl_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: wake_rd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
+        if rc < 0 {
+            continue;
+        }
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if (pfds[1].revents & libc::POLLIN) != 0 {
+            let mut buf = [0u8; 64];
+            unsafe { libc::read(wake_rd, buf.as_mut_ptr().cast(), buf.len()) };
+            if let Ok(g) = desired.lock() {
+                state.target = *g;
+            }
+            state.apply_all(&qh);
+            let _ = eq.flush();
+        }
+        if (pfds[0].revents & libc::POLLIN) != 0 {
+            if let Some(guard) = eq.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = eq.dispatch_pending(&mut state);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kelvin_warm_reduces_blue_more_than_red() {
+        let (r, g, b) = kelvin_to_rgb_mul(3500);
+        assert!(r > g && g > b, "expected r>g>b at 3500K, got ({r}, {g}, {b})");
+        let (r2, g2, b2) = kelvin_to_rgb_mul(6500);
+        assert!(r2 > 0.95 && g2 > 0.95 && b2 > 0.95);
+    }
+}

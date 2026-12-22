@@ -13,6 +13,7 @@ pub mod lock;
 pub mod logind;
 pub mod mpris;
 pub mod network;
+pub mod nightlight;
 pub mod notifications;
 pub mod palette_gen;
 pub mod polkit;

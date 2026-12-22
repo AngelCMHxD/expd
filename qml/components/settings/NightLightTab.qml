@@ -7,8 +7,6 @@ ColumnLayout {
     spacing: 16
 
     readonly property var cfg: Core.config || ({})
-    readonly property var deps: Core.deps || ({})
-    readonly property bool hasBackend: Boolean(deps.wlsunset)
     readonly property bool enabledVal: Boolean(cfg.nightLightEnabled)
     readonly property int tempK: Number(cfg.nightLightTemp || 4000)
 
@@ -50,12 +48,6 @@ ColumnLayout {
         Text { text: "Warm color temperature filter for reduced eye strain"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 12 }
     }
 
-    InstallDepBanner {
-        visible: !root.hasBackend
-        message: "Install `wlsunset` to enable Night Light."
-        packages: ["wlsunset"]
-    }
-
     SettingCard {
         RowLayout {
             Layout.fillWidth: true
@@ -63,12 +55,12 @@ ColumnLayout {
             ColumnLayout {
                 spacing: 1
                 Text { text: "Enable Night Light"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
-                Text { text: root.hasBackend ? "Backend: wlsunset" : "wlsunset not installed"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+                Text { text: "Built-in wlr-gamma-control"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
             }
             Item { Layout.fillWidth: true }
             TogglePill {
-                enabledPill: root.hasBackend
-                checked: root.hasBackend && root.enabledVal
+                enabledPill: true
+                checked: root.enabledVal
                 onToggled: Core.dispatch("nightlight.apply", { enabled: !root.enabledVal, temp: root.tempK })
             }
         }
@@ -84,7 +76,6 @@ ColumnLayout {
 
         M3ESlider {
             Layout.fillWidth: true
-            enabled: root.hasBackend
             from: 2000
             to: 6500
             stepSize: 100
@@ -104,10 +95,9 @@ ColumnLayout {
                     readonly property bool sel: root.tempK === modelData
                     Layout.preferredHeight: 28; Layout.preferredWidth: pTxt.implicitWidth + 18; radius: 14
                     color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
-                    opacity: root.hasBackend ? 1.0 : 0.45
                     Text { id: pTxt; anchors.centerIn: parent; text: modelData + "K"; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 10; font.weight: sel ? Font.DemiBold : Font.Medium }
                     MouseArea {
-                        anchors.fill: parent; enabled: root.hasBackend; cursorShape: root.hasBackend ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                         onClicked: Core.dispatch("nightlight.apply", { enabled: root.enabledVal, temp: modelData })
                     }
                 }
