@@ -89,6 +89,7 @@ pub struct EsCore {
     emoji: Arc<expressive_core::emoji::EmojiHandle>,
     idle: Arc<expressive_core::idle::IdleHandle>,
     nightlight: Arc<expressive_core::nightlight::NightLightHandle>,
+    session_locking: Arc<AtomicBool>,
     lock: Arc<expressive_core::lock::LockHandle>,
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
@@ -954,6 +955,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         emoji: emoji_handle,
         idle: idle_handle,
         nightlight: nightlight_handle,
+        session_locking: Arc::new(AtomicBool::new(false)),
         lock: lock_handle,
         mpris_cmd_tx: mpris_handle.cmd_tx,
         umbriel_rx,
@@ -1969,9 +1971,29 @@ pub extern "C" fn es_core_dispatch(
             }
         }
 
-        // Session (native logind D-Bus + built-in PAM lock screen)
+        // Session (native logind D-Bus + compositor-enforced ext-session-lock-v1, fallback to LockScreen.qml)
         "session.lock" => {
-            core.lock.lock();
+            if core
+                .session_locking
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                let locking_flag = Arc::clone(&core.session_locking);
+                let fallback_lock = Arc::clone(&core.lock);
+                let spawned = std::thread::Builder::new()
+                    .name("session-lock".into())
+                    .spawn(move || {
+                        let ok = expressive_core::session_lock::run_ext_session_lock();
+                        locking_flag.store(false, Ordering::SeqCst);
+                        if !ok {
+                            fallback_lock.lock();
+                        }
+                    });
+                if spawned.is_err() {
+                    core.session_locking.store(false, Ordering::SeqCst);
+                    core.lock.lock();
+                }
+            }
         }
         "lock.submit" => {
             if let Some(pw) = payload.get("password").and_then(Value::as_str) {

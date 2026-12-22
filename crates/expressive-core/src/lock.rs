@@ -85,7 +85,7 @@ unsafe extern "C" fn pam_conv_cb(
     PAM_SUCCESS
 }
 
-fn verify_pam_password(username: &str, password: &str) -> Result<bool, String> {
+pub(crate) fn verify_pam_password(username: &str, password: &str) -> Result<bool, String> {
     let service = CString::new("system-auth").map_err(|e| e.to_string())?;
     let user = CString::new(username).map_err(|e| e.to_string())?;
     let pw = CString::new(password).map_err(|e| e.to_string())?;
@@ -112,7 +112,7 @@ fn verify_pam_password(username: &str, password: &str) -> Result<bool, String> {
     Ok(auth_rc == PAM_SUCCESS)
 }
 
-fn current_username() -> String {
+pub(crate) fn current_username() -> String {
     std::env::var("USER")
         .or_else(|_| std::env::var("LOGNAME"))
         .unwrap_or_else(|_| "user".to_string())

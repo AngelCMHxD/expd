@@ -48,6 +48,7 @@ target_link_libraries(expd PRIVATE
     ${PIPEWIRE_LIBRARIES}
     ${PULSE_LIBRARIES}
     pam
+    xkbcommon
     pthread
     dl
     m
