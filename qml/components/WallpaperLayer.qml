@@ -27,7 +27,13 @@ LayerWindow {
     property bool pendingSwapToFront: false
 
     function loadSource(path) {
-        if (!path) return;
+        if (!shouldShow || !path) {
+            frontSource = "";
+            backSource = "";
+            pendingSwapToFront = false;
+            pendingSwapToBack = false;
+            return;
+        }
         const url = "file://" + path;
         if (showingFront) {
             if (frontSource === url) return;
@@ -52,10 +58,22 @@ LayerWindow {
         }
     }
 
+    onShouldShowChanged: {
+        if (!shouldShow) {
+            frontSource = "";
+            backSource = "";
+            pendingSwapToFront = false;
+            pendingSwapToBack = false;
+            Core.trimHeap();
+        } else if (currentPath.length > 0) {
+            loadSource(currentPath);
+        }
+    }
+
     onCurrentPathChanged: loadSource(currentPath)
 
     Component.onCompleted: {
-        if (currentPath.length > 0) {
+        if (shouldShow && currentPath.length > 0) {
             frontSource = "file://" + currentPath;
             showingFront = true;
         }
