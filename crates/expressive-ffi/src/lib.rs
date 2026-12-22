@@ -173,7 +173,6 @@ fn has_bin(bin: &str) -> bool {
 fn deps_json(installing: &str) -> Value {
     json!({
         "awww": has_bin("awww"),
-        "grim": has_bin("grim"),
         "wfRecorder": has_bin("wf-recorder"),
         "pkexec": has_bin("pkexec"),
         "pacman": has_bin("pacman"),
@@ -2052,6 +2051,23 @@ pub extern "C" fn es_free_bytes(ptr: *mut u8, len: usize) {
     if !ptr.is_null() && len > 0 {
         unsafe {
             let _ = Vec::from_raw_parts(ptr, len, len);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_capture_screen_png(path: *const c_char) -> i32 {
+    if path.is_null() {
+        return -1;
+    }
+    let Ok(p) = unsafe { CStr::from_ptr(path) }.to_str() else {
+        return -1;
+    };
+    match expressive_core::screencopy::capture_screen_to_png(std::path::Path::new(p)) {
+        Ok(()) => 0,
+        Err(err) => {
+            tracing::warn!("screencopy failed: {err:#}");
+            -1
         }
     }
 }

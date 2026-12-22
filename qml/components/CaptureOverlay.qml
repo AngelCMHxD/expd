@@ -773,7 +773,7 @@ LayerWindow {
             }
         }
 
-        // Error pill if grim failed
+        // Error pill if native screencopy failed
         Rectangle {
             visible: capWin.errorState
             anchors.centerIn: parent
@@ -784,7 +784,7 @@ LayerWindow {
                 id: errRow
                 anchors.centerIn: parent
                 spacing: 12
-                Text { text: "Capture failed — install `grim` to freeze the screen."; color: Theme.error; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium }
+                Text { text: "Capture failed — compositor may not support wlr-screencopy."; color: Theme.error; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium }
                 Rectangle {
                     height: 30; width: 64; radius: 15; color: Theme.surfaceContainerHighest
                     Text { anchors.centerIn: parent; text: "Close"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.DemiBold }

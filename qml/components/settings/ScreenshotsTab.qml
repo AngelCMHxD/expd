@@ -193,7 +193,6 @@ ColumnLayout {
 
     readonly property var missingCapturePkgs: {
         const list = [];
-        if (!deps.grim) list.push("grim");
         if (!deps.wfRecorder) list.push("wf-recorder");
         return list;
     }
@@ -220,7 +219,7 @@ ColumnLayout {
 
         Text {
             Layout.fillWidth: true
-            text: "Region selection, annotations, color picker loupe, and clipboard copy are built in."
+            text: "Screenshot capture, region selection, annotations, color picker loupe, and clipboard copy are built in."
             color: Theme.fgSurfaceVariant
             font.family: Theme.fontSans
             font.pixelSize: 11
@@ -228,7 +227,6 @@ ColumnLayout {
 
         Repeater {
             model: [
-                { key: "grim", name: "grim", role: "Screen capture & freeze" },
                 { key: "wfRecorder", name: "wf-recorder", role: "Screen recording" }
             ]
             delegate: RowLayout {

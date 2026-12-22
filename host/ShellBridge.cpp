@@ -196,7 +196,8 @@ void ShellBridge::copyToClipboard(const QString &text) const
 bool ShellBridge::captureFreeze(const QString &tmpPath)
 {
     QFile::remove(tmpPath);
-    const int rc = QProcess::execute(QStringLiteral("grim"), {tmpPath});
+    const QByteArray pathBytes = tmpPath.toUtf8();
+    const int rc = es_capture_screen_png(pathBytes.constData());
     if (rc != 0) {
         m_frozenFrame = QImage();
         return false;

@@ -18,6 +18,7 @@ pub mod notifications;
 pub mod palette_gen;
 pub mod polkit;
 pub mod power_profiles;
+pub mod screencopy;
 pub mod sysmon;
 pub mod templates;
 pub mod theme;

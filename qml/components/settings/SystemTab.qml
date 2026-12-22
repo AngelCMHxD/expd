@@ -167,7 +167,6 @@ ColumnLayout {
         Repeater {
             model: [
                 { key: "awww", pkg: "awww", name: "awww", role: "Animated wallpaper transitions" },
-                { key: "grim", pkg: "grim", name: "grim", role: "Screen capture & freeze" },
                 { key: "wfRecorder", pkg: "wf-recorder", name: "wf-recorder", role: "Screen recording" }
             ]
             delegate: RowLayout {

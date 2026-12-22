@@ -46,6 +46,10 @@ int es_core_resolve_icon(EsCore *core, const char *app_id, char *out_buf, size_t
 /// Free a byte buffer allocated by Rust (`es_core_get_image`).
 void es_free_bytes(uint8_t *ptr, size_t len);
 
+/// Capture the primary Wayland output to a PNG file via native `wlr-screencopy-unstable-v1`.
+/// Returns 0 on success, non-zero on error.
+int es_capture_screen_png(const char *path);
+
 /// Cleanly shut down all background tasks and free the Rust runtime.
 void es_core_stop(EsCore *core);
 
