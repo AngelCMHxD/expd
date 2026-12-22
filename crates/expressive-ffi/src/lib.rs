@@ -172,14 +172,10 @@ fn has_bin(bin: &str) -> bool {
 fn deps_json(installing: &str) -> Value {
     json!({
         "awww": has_bin("awww"),
-        "hyprsunset": has_bin("hyprsunset"),
         "wlsunset": has_bin("wlsunset"),
         "grim": has_bin("grim"),
-        "slurp": has_bin("slurp"),
         "wlCopy": has_bin("wl-copy"),
         "wfRecorder": has_bin("wf-recorder"),
-        "swappy": has_bin("swappy"),
-        "hyprpicker": has_bin("hyprpicker"),
         "pkexec": has_bin("pkexec"),
         "pacman": has_bin("pacman"),
         "installing": installing,
