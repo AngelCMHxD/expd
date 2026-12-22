@@ -38,7 +38,6 @@ enum AuthMsg {
     FingerprintMatch,
     FingerprintStatus {
         active: bool,
-        hint: String,
         is_error: bool,
     },
 }
@@ -225,8 +224,8 @@ struct SessionLockState {
     error_text: String,
     is_error: bool,
     fp_active: bool,
-    fp_hint: String,
     fp_is_error: bool,
+    fp_shake_start: Option<Instant>,
     blur_t: f32,
     card_t: f32,
     card_scale: f32,
@@ -913,10 +912,10 @@ fn render_lock_surface(
         );
     }
 
-    // ── Top: Pulsing fingerprint icon (+ retry/error hint) & Giant M3E Clock & Date (y = 14%) ──
+    // ── Top: Pulsing fingerprint icon (shakes red on failed attempt, zero text) & Giant M3E Clock & Date (y = 14%) ──
     let clock_lift = ((1.0 - ua) * 18.0).round();
     let clock_top_y = (h as f32 * 0.14).round() + clock_lift;
-    if (state.fp_active || !state.fp_hint.is_empty())
+    if state.fp_active
         && let Some(ref f_mono) = state.font_mono
     {
         let phase = state.opened_at.elapsed().as_secs_f32() * std::f32::consts::TAU / 2.2;
@@ -930,18 +929,19 @@ fn render_lock_surface(
         } else {
             state.pal.primary
         };
-        let hint_w = if !state.fp_hint.is_empty() {
-            state
-                .font_medium
-                .as_ref()
-                .or(state.font_regular.as_ref())
-                .map(|f| measure_text(f, &state.fp_hint, 12.0))
-                .unwrap_or(0.0)
+        let (shake_dx, bump_px) = if let Some(t0) = state.fp_shake_start {
+            let s = t0.elapsed().as_secs_f32();
+            if s < 0.42 {
+                let env = 1.0 - s / 0.42;
+                let dx = (s * 46.0).sin() * env * 7.0;
+                let bump = (s * std::f32::consts::PI / 0.42).sin() * 4.0;
+                (dx, bump)
+            } else {
+                (0.0, 0.0)
+            }
         } else {
-            0.0
+            (0.0, 0.0)
         };
-        let row_w = if hint_w > 0.0 { 28.0 + 8.0 + hint_w } else { 28.0 };
-        let icon_cx = cx - row_w * 0.5 + 14.0;
         if let Some(ch) = "󰈷".chars().next() {
             draw_glyph_centered(
                 &mut frame,
@@ -949,27 +949,11 @@ fn render_lock_surface(
                 bh,
                 f_mono,
                 ch,
-                28.0,
-                icon_cx,
+                28.0 + bump_px,
+                cx + shake_dx,
                 clock_top_y + 14.0,
                 fp_col,
                 fp_alpha * ua,
-            );
-        }
-        if hint_w > 0.0
-            && let Some(ref f_med) = state.font_medium.as_ref().or(state.font_regular.as_ref())
-        {
-            draw_text(
-                &mut frame,
-                bw,
-                bh,
-                f_med,
-                &state.fp_hint,
-                12.0,
-                icon_cx + 22.0,
-                clock_top_y + 18.0,
-                fp_col,
-                0.96 * ua,
             );
         }
     }
@@ -1564,6 +1548,9 @@ impl SessionLockState {
         if self.fp_active && !self.fp_is_error {
             return true;
         }
+        if self.fp_shake_start.is_some_and(|t| t.elapsed().as_millis() < 440) {
+            return true;
+        }
         if self.pending_power.is_some() {
             return true;
         }
@@ -1684,6 +1671,14 @@ impl SessionLockState {
         }
         if self.dots.iter().any(|d| d.born_at.elapsed().as_millis() < 380) {
             self.dirty = true;
+        }
+        if let Some(t0) = self.fp_shake_start {
+            if t0.elapsed().as_millis() < 440 {
+                self.dirty = true;
+            } else {
+                self.fp_shake_start = None;
+                self.dirty = true;
+            }
         }
         if self.fp_active && !self.fp_is_error {
             self.dirty = true;
@@ -2137,7 +2132,6 @@ fn spawn_fprintd(
                         if first {
                             let _ = tx.send(AuthMsg::FingerprintStatus {
                                 active: false,
-                                hint: String::new(),
                                 is_error: false,
                             });
                         }
@@ -2166,46 +2160,21 @@ fn spawn_fprintd(
                         matched = true;
                         let _ = tx.send(AuthMsg::FingerprintMatch);
                         break;
-                    } else if low.contains("verify-no-match") {
+                    } else if low.contains("verify-no-match")
+                        || low.contains("verify-swipe-too-short")
+                        || low.contains("verify-remove-and-retry")
+                        || low.contains("verify-finger-not-centered")
+                        || low.contains("verify-retry-scan")
+                    {
                         saw_error = true;
                         let _ = tx.send(AuthMsg::FingerprintStatus {
                             active: true,
-                            hint: "Not recognized — try again".to_string(),
-                            is_error: true,
-                        });
-                    } else if low.contains("verify-swipe-too-short") {
-                        saw_error = true;
-                        let _ = tx.send(AuthMsg::FingerprintStatus {
-                            active: true,
-                            hint: "Swipe too short".to_string(),
-                            is_error: true,
-                        });
-                    } else if low.contains("verify-remove-and-retry") {
-                        saw_error = true;
-                        let _ = tx.send(AuthMsg::FingerprintStatus {
-                            active: true,
-                            hint: "Lift finger and retry".to_string(),
-                            is_error: true,
-                        });
-                    } else if low.contains("verify-finger-not-centered") {
-                        saw_error = true;
-                        let _ = tx.send(AuthMsg::FingerprintStatus {
-                            active: true,
-                            hint: "Center your finger".to_string(),
-                            is_error: true,
-                        });
-                    } else if low.contains("verify-retry-scan") {
-                        saw_error = true;
-                        let _ = tx.send(AuthMsg::FingerprintStatus {
-                            active: true,
-                            hint: "Try scanning again".to_string(),
                             is_error: true,
                         });
                     } else if low.contains("place your") || low.contains("swipe") {
                         if !saw_error {
                             let _ = tx.send(AuthMsg::FingerprintStatus {
                                 active: true,
-                                hint: String::new(),
                                 is_error: false,
                             });
                         }
@@ -2234,7 +2203,6 @@ fn spawn_fprintd(
                 if !stop.load(Ordering::Relaxed) {
                     let _ = tx.send(AuthMsg::FingerprintStatus {
                         active: true,
-                        hint: String::new(),
                         is_error: false,
                     });
                 }
@@ -2313,8 +2281,8 @@ pub fn run_ext_session_lock() -> bool {
             error_text: String::new(),
             is_error: false,
             fp_active: true,
-            fp_hint: String::new(),
             fp_is_error: false,
+            fp_shake_start: None,
             blur_t: 0.0,
             card_t: 0.0,
             card_scale: 0.86,
@@ -2408,12 +2376,14 @@ pub fn run_ext_session_lock() -> bool {
                 }
                 AuthMsg::FingerprintStatus {
                     active,
-                    hint,
                     is_error,
+                    ..
                 } => {
                     app.state.fp_active = active;
-                    app.state.fp_hint = hint;
                     app.state.fp_is_error = is_error;
+                    if is_error {
+                        app.state.fp_shake_start = Some(Instant::now());
+                    }
                     app.state.dirty = true;
                 }
             }
