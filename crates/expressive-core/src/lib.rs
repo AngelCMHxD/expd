@@ -18,6 +18,7 @@ pub mod palette_gen;
 pub mod polkit;
 pub mod power_profiles;
 pub mod sysmon;
+pub mod templates;
 pub mod theme;
 pub mod tray;
 pub mod umbriel;

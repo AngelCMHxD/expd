@@ -412,7 +412,13 @@ async fn apply_native_colors(wallpaper_path: &str, dark_mode: bool, scheme: &str
     let wp = wallpaper_path.to_string();
     let sch = scheme.to_string();
     let res = tokio::task::spawn_blocking(move || {
-        crate::palette_gen::generate_colors_from_wallpaper(&wp, dark_mode, &sch)
+        crate::palette_gen::generate_colors_from_wallpaper(&wp, dark_mode, &sch)?;
+        let cfg = ShellConfig::load_or_default();
+        if !cfg.appearance.enabled_templates.is_empty() {
+            let mode = if dark_mode { "dark" } else { "light" };
+            crate::templates::apply_enabled_templates(&cfg.appearance.enabled_templates, Some(mode));
+        }
+        Ok::<(), anyhow::Error>(())
     })
     .await;
     match res {

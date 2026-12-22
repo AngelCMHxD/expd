@@ -142,6 +142,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "rotateIntervalSec": c.wallpaper.rotate_interval_sec,
         "rotateOrder": c.wallpaper.rotate_order,
         "colorScheme": c.wallpaper.color_scheme,
+        "enabledTemplates": c.appearance.enabled_templates,
         "morphDampingRatio": c.motion.morph_damping_ratio,
         "morphStiffness": c.motion.morph_stiffness,
         "popDampingRatio": c.motion.pop_damping_ratio,
@@ -1645,6 +1646,88 @@ pub extern "C" fn es_core_dispatch(
             if !cur.is_empty() {
                 core.wallpaper.apply_wallpaper(&cur, dark, true);
             }
+        }
+        "templates.list" => {
+            let sink = core.sink.clone();
+            let enabled = core
+                .cfg
+                .lock()
+                .map(|c| c.appearance.enabled_templates.clone())
+                .unwrap_or_default();
+            h.spawn(async move {
+                let items =
+                    tokio::task::spawn_blocking(expressive_core::templates::list_available_templates)
+                        .await
+                        .unwrap_or_default();
+                sink.emit(
+                    "templates",
+                    &json!({
+                        "items": items,
+                        "enabled": enabled,
+                    }),
+                );
+            });
+        }
+        "templates.toggle" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if id.is_empty() {
+                return;
+            }
+            let (enabled_list, turned_on) = if let Ok(mut c) = core.cfg.lock() {
+                let turned_on = if let Some(pos) =
+                    c.appearance.enabled_templates.iter().position(|x| x == &id)
+                {
+                    c.appearance.enabled_templates.remove(pos);
+                    false
+                } else {
+                    c.appearance.enabled_templates.push(id.clone());
+                    true
+                };
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+                (c.appearance.enabled_templates.clone(), turned_on)
+            } else {
+                (Vec::new(), false)
+            };
+            let dark = core.dark_mode.load(Ordering::Relaxed);
+            let mode = if dark { "dark" } else { "light" };
+            if turned_on {
+                let one = vec![id];
+                h.spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        expressive_core::templates::apply_enabled_templates(&one, Some(mode));
+                    })
+                    .await;
+                });
+            } else {
+                h.spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        expressive_core::templates::run_template_undo(&id, mode);
+                    })
+                    .await;
+                });
+            }
+            let _ = enabled_list;
+        }
+        "templates.apply" => {
+            let enabled = core
+                .cfg
+                .lock()
+                .map(|c| c.appearance.enabled_templates.clone())
+                .unwrap_or_default();
+            let dark = core.dark_mode.load(Ordering::Relaxed);
+            let mode = if dark { "dark" } else { "light" };
+            h.spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    expressive_core::templates::apply_enabled_templates(&enabled, Some(mode));
+                })
+                .await;
+            });
         }
 
         // Screen recording (wf-recorder)

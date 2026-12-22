@@ -80,6 +80,9 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "deps") {
         m_deps = doc.object().toVariantMap();
         emit depsChanged();
+    } else if (topic == "templates") {
+        m_templates = doc.object().toVariantMap();
+        emit templatesChanged();
     } else if (topic == "umbriel") {
         m_umbriel = doc.object().toVariantMap();
         emit umbrielChanged();

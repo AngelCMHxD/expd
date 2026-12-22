@@ -91,6 +91,7 @@ pub struct AppearanceConfig {
     pub use_24h_clock: bool,
     pub font_sans: String,
     pub font_mono: String,
+    pub enabled_templates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +238,7 @@ impl Default for AppearanceConfig {
             use_24h_clock: false,
             font_sans: "Poppins".to_string(),
             font_mono: "JetBrainsMono Nerd Font".to_string(),
+            enabled_templates: Vec::new(),
         }
     }
 }
