@@ -166,13 +166,14 @@ ColumnLayout {
 
         Repeater {
             model: [
-                { key: "awww", pkg: "awww", name: "awww", role: "Animated wallpaper transitions" },
-                { key: "wfRecorder", pkg: "wf-recorder", name: "wf-recorder", role: "Screen recording" }
+                { key: "awww", pkgs: ["awww"], name: "awww", role: "Animated wallpaper transitions" },
+                { key: "wfRecorder", pkgs: ["wf-recorder"], name: "wf-recorder", role: "Screen recording" },
+                { key: "goa", pkgs: ["gnome-online-accounts", "gnome-online-accounts-gtk"], name: "gnome-online-accounts(-gtk)", role: "Google Calendar sync (optional)" }
             ]
             delegate: RowLayout {
                 required property var modelData
                 readonly property bool ok: Boolean(root.deps[modelData.key])
-                readonly property bool isInst: root.installingPkg === modelData.pkg
+                readonly property bool isInst: modelData.pkgs.indexOf(root.installingPkg) !== -1
                 Layout.fillWidth: true
                 spacing: 8
                 Rectangle { width: 8; height: 8; radius: 4; color: ok ? "#52D874" : Theme.error }
@@ -197,7 +198,7 @@ ColumnLayout {
                         anchors.fill: parent; hoverEnabled: true
                         enabled: root.installingPkg.length === 0
                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: Core.dispatch("deps.install", { packages: [modelData.pkg] })
+                        onClicked: Core.dispatch("deps.install", { packages: modelData.pkgs })
                     }
                 }
                 Text { visible: !ok && !root.hasPkexecPacman; text: "Missing"; color: Theme.error; font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.DemiBold }

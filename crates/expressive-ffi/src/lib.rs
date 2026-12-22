@@ -171,9 +171,14 @@ fn has_bin(bin: &str) -> bool {
 }
 
 fn deps_json(installing: &str) -> Value {
+    let has_goa = (std::path::Path::new("/usr/lib/goa-daemon").is_file()
+        || std::path::Path::new("/usr/libexec/goa-daemon").is_file()
+        || has_bin("goa-daemon"))
+        && has_bin("gnome-online-accounts-gtk");
     json!({
         "awww": has_bin("awww"),
         "wfRecorder": has_bin("wf-recorder"),
+        "goa": has_goa,
         "pkexec": has_bin("pkexec"),
         "pacman": has_bin("pacman"),
         "installing": installing,
