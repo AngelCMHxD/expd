@@ -170,7 +170,6 @@ fn has_bin(bin: &str) -> bool {
 
 fn deps_json(installing: &str) -> Value {
     json!({
-        "matugen": has_bin("matugen"),
         "awww": has_bin("awww"),
         "hyprsunset": has_bin("hyprsunset"),
         "wlsunset": has_bin("wlsunset"),

@@ -14,6 +14,7 @@ pub mod logind;
 pub mod mpris;
 pub mod network;
 pub mod notifications;
+pub mod palette_gen;
 pub mod polkit;
 pub mod power_profiles;
 pub mod sysmon;

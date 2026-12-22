@@ -166,7 +166,6 @@ ColumnLayout {
 
         Repeater {
             model: [
-                { key: "matugen", pkg: "matugen", name: "matugen", role: "Dynamic Material 3 palette" },
                 { key: "awww", pkg: "awww", name: "awww", role: "Animated wallpaper transitions" },
                 { key: "wlsunset", pkg: "wlsunset", name: "wlsunset", role: "Night light" },
                 { key: "grim", pkg: "grim", name: "grim", role: "Screen capture & freeze" },

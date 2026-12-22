@@ -213,7 +213,7 @@ impl WallpaperHandle {
         if !cur.is_empty() {
             let sch = scheme.to_string();
             self.rt.spawn(async move {
-                apply_matugen_colors(&cur, dark_mode, &sch).await;
+                apply_native_colors(&cur, dark_mode, &sch).await;
             });
         }
     }
@@ -239,7 +239,7 @@ impl WallpaperHandle {
         if update_colors {
             let p = path_owned;
             self.rt.spawn(async move {
-                apply_matugen_colors(&p, dark_mode, &scheme).await;
+                apply_native_colors(&p, dark_mode, &scheme).await;
             });
         }
     }
@@ -406,74 +406,18 @@ async fn run_awww(path: &str, instant: bool) {
     }
 }
 
-/// Generate Material 3 Expressive colors directly with `matugen` (zero Python glue!)
+/// Generate Material 3 Expressive + Noctalia-compatible terminal colors natively in Rust
 /// and write `~/.config/expd/colors.json` atomically so our `inotify` watcher reloads live.
-async fn apply_matugen_colors(wallpaper_path: &str, dark_mode: bool, scheme: &str) {
-    if !find_in_path("matugen") {
-        return;
-    }
-    let mode = if dark_mode { "dark" } else { "light" };
-    let scheme_arg = if scheme.starts_with("scheme-") {
-        scheme
-    } else {
-        "scheme-vibrant"
-    };
-    let Ok(output) = tokio::process::Command::new("matugen")
-        .args([
-            "image",
-            wallpaper_path,
-            "--mode",
-            mode,
-            "--type",
-            scheme_arg,
-            "--json",
-            "hex",
-            "--dry-run",
-        ])
-        .output()
-        .await
-    else {
-        return;
-    };
-    if !output.status.success() {
-        return;
-    }
-    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
-        return;
-    };
-    let Some(colors_obj) = parsed.get("colors").and_then(|v| v.as_object()) else {
-        return;
-    };
-
-    let extract_mode = |m: &str| -> serde_json::Map<String, serde_json::Value> {
-        let mut out = serde_json::Map::new();
-        for (k, v) in colors_obj {
-            let hex = v
-                .get(m)
-                .or_else(|| v.get("default"))
-                .and_then(|sub| sub.get("color").and_then(|c| c.as_str()).or_else(|| sub.as_str()));
-            if let Some(h) = hex {
-                out.insert(k.clone(), serde_json::Value::String(h.to_string()));
-            }
-        }
-        out
-    };
-
-    let payload = serde_json::json!({
-        "wallpaper": wallpaper_path,
-        "mode": mode,
-        "dark": extract_mode("dark"),
-        "light": extract_mode("light"),
-    });
-
-    let colors_path = ShellConfig::colors_path();
-    if let Some(parent) = colors_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = colors_path.with_extension("json.tmp");
-    if let Ok(json_str) = serde_json::to_string_pretty(&payload)
-        && std::fs::write(&tmp, json_str).is_ok()
-    {
-        let _ = std::fs::rename(&tmp, &colors_path);
+async fn apply_native_colors(wallpaper_path: &str, dark_mode: bool, scheme: &str) {
+    let wp = wallpaper_path.to_string();
+    let sch = scheme.to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::palette_gen::generate_colors_from_wallpaper(&wp, dark_mode, &sch)
+    })
+    .await;
+    match res {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => tracing::warn!("palette_gen failed: {err:#}"),
+        Err(err) => tracing::warn!("palette_gen task panicked: {err}"),
     }
 }
