@@ -17,6 +17,10 @@ struct NightLightState {
     temp_k: u32,
 }
 
+const NEUTRAL_TEMP_K: f64 = 6500.0;
+const FADE_DURATION_MS: f64 = 420.0;
+const FADE_TICK_MS: i32 = 16;
+
 struct OutputGamma {
     global_name: u32,
     output: WlOutput,
@@ -28,19 +32,90 @@ struct WlState {
     manager: Option<ZwlrGammaControlManagerV1>,
     outputs: Vec<OutputGamma>,
     target: NightLightState,
+    current_temp: f64,
+    start_temp: f64,
+    fade_start: Option<std::time::Instant>,
 }
 
 impl WlState {
-    fn ensure_control_for(
-        &mut self,
-        idx: usize,
-        qh: &QueueHandle<Self>,
-    ) {
-        if !self.target.enabled {
-            if let Some(ctrl) = self.outputs[idx].control.take() {
+    fn target_temp(&self) -> f64 {
+        if self.target.enabled {
+            self.target.temp_k.clamp(2000, 6500) as f64
+        } else {
+            NEUTRAL_TEMP_K
+        }
+    }
+
+    fn is_fading(&self) -> bool {
+        (self.current_temp - self.target_temp()).abs() > 1.0
+    }
+
+    fn begin_fade(&mut self, next: NightLightState, qh: &QueueHandle<Self>) {
+        self.target = next;
+        let goal = self.target_temp();
+        if (self.current_temp - goal).abs() <= 1.0 {
+            self.current_temp = goal;
+            self.fade_start = None;
+            if !self.target.enabled {
+                self.release_controls();
+            } else {
+                self.ensure_controls(qh);
+                self.apply_all_ramps();
+            }
+            return;
+        }
+        self.start_temp = self.current_temp;
+        self.fade_start = Some(std::time::Instant::now());
+        // Acquire gamma controls immediately at current temp so turning ON never flashes.
+        self.ensure_controls(qh);
+        self.apply_all_ramps();
+    }
+
+    fn step_fade(&mut self) {
+        let Some(t0) = self.fade_start else {
+            return;
+        };
+        let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+        let p = (elapsed / FADE_DURATION_MS).clamp(0.0, 1.0);
+        // Cubic ease-out
+        let eased = 1.0 - (1.0 - p).powi(3);
+        let goal = self.target_temp();
+        self.current_temp = self.start_temp + (goal - self.start_temp) * eased;
+        self.apply_all_ramps();
+
+        if p >= 1.0 {
+            self.current_temp = goal;
+            self.fade_start = None;
+            if !self.target.enabled {
+                self.release_controls();
+            }
+        }
+    }
+
+    fn release_controls(&mut self) {
+        for o in &mut self.outputs {
+            if let Some(ctrl) = o.control.take() {
                 ctrl.destroy();
             }
-            self.outputs[idx].ramp_size = 0;
+            o.ramp_size = 0;
+        }
+    }
+
+    fn ensure_controls(&mut self, qh: &QueueHandle<Self>) {
+        let Some(mgr) = self.manager.as_ref() else {
+            return;
+        };
+        for idx in 0..self.outputs.len() {
+            if self.outputs[idx].control.is_none() {
+                let output = self.outputs[idx].output.clone();
+                let ctrl = mgr.get_gamma_control(&output, qh, idx);
+                self.outputs[idx].control = Some(ctrl);
+            }
+        }
+    }
+
+    fn ensure_control_for(&mut self, idx: usize, qh: &QueueHandle<Self>) {
+        if !self.target.enabled && !self.is_fading() {
             return;
         }
         let Some(mgr) = self.manager.as_ref() else {
@@ -55,16 +130,13 @@ impl WlState {
         }
     }
 
-    fn apply_all(&mut self, qh: &QueueHandle<Self>) {
+    fn apply_all_ramps(&mut self) {
         for i in 0..self.outputs.len() {
-            self.ensure_control_for(i, qh);
+            self.apply_ramp_to(i);
         }
     }
 
     fn apply_ramp_to(&mut self, idx: usize) {
-        if !self.target.enabled {
-            return;
-        }
         let Some(entry) = self.outputs.get(idx) else {
             return;
         };
@@ -75,7 +147,7 @@ impl WlState {
         if size == 0 {
             return;
         }
-        let (r_mul, g_mul, b_mul) = kelvin_to_rgb_mul(self.target.temp_k);
+        let (r_mul, g_mul, b_mul) = kelvin_to_rgb_mul(self.current_temp.round() as u32);
         if let Some(fd) = create_gamma_memfd(size, r_mul, g_mul, b_mul) {
             ctrl.set_gamma(fd.as_fd());
         }
@@ -101,7 +173,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
                     let mgr =
                         registry.bind::<ZwlrGammaControlManagerV1, _, _>(name, version.min(1), qh, ());
                     state.manager = Some(mgr);
-                    state.apply_all(qh);
+                    if state.target.enabled || state.is_fading() {
+                        state.ensure_controls(qh);
+                        state.apply_all_ramps();
+                    }
                 } else if interface == "wl_output" {
                     let output = registry.bind::<WlOutput, _, _>(name, version.min(4), qh, ());
                     let idx = state.outputs.len();
@@ -292,10 +367,18 @@ fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<Atomic
             enabled: false,
             temp_k: 4000,
         });
+    let init_temp = if initial.enabled {
+        initial.temp_k.clamp(2000, 6500) as f64
+    } else {
+        NEUTRAL_TEMP_K
+    };
     let mut state = WlState {
         manager: None,
         outputs: Vec::new(),
         target: initial,
+        current_temp: init_temp,
+        start_temp: init_temp,
+        fade_start: None,
     };
 
     if let Err(err) = eq.roundtrip(&mut state) {
@@ -323,7 +406,13 @@ fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<Atomic
                 revents: 0,
             },
         ];
-        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
+        // Sleep indefinitely when settled (0% CPU); tick at ~60fps only during a fade.
+        let timeout_ms = if state.fade_start.is_some() {
+            FADE_TICK_MS
+        } else {
+            -1
+        };
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, timeout_ms) };
         if rc < 0 {
             continue;
         }
@@ -334,9 +423,12 @@ fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<Atomic
             let mut buf = [0u8; 64];
             unsafe { libc::read(wake_rd, buf.as_mut_ptr().cast(), buf.len()) };
             if let Ok(g) = desired.lock() {
-                state.target = *g;
+                state.begin_fade(*g, &qh);
             }
-            state.apply_all(&qh);
+            let _ = eq.flush();
+        }
+        if state.fade_start.is_some() {
+            state.step_fade();
             let _ = eq.flush();
         }
         if (pfds[0].revents & libc::POLLIN) != 0 {
