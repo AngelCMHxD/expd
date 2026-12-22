@@ -430,6 +430,15 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         cfg.power.idle_lock_sec,
         cfg.power.idle_suspend_sec,
     );
+    if !side_by_side {
+        let boot_dark = cfg.appearance.dark_mode;
+        h.spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                expressive_core::system_theme::sync_system_color_scheme(boot_dark);
+            })
+            .await;
+        });
+    }
     let nightlight_handle = expressive_core::nightlight::NightLightHandle::spawn(
         if side_by_side { false } else { cfg.night_light.enabled },
         cfg.night_light.temperature_k,
@@ -1250,11 +1259,27 @@ pub extern "C" fn es_core_dispatch(
             core.dark_mode.store(next, Ordering::Relaxed);
             let pal = Palette::load(next);
             core.sink.emit("palette", &palette_json(&pal));
-            if let Ok(mut c) = core.cfg.lock() {
+            let enabled_tpls = if let Ok(mut c) = core.cfg.lock() {
                 c.appearance.dark_mode = next;
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
-            }
+                c.appearance.enabled_templates.clone()
+            } else {
+                Vec::new()
+            };
+            h.spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    expressive_core::system_theme::sync_system_color_scheme(next);
+                    if !enabled_tpls.is_empty() {
+                        let mode = if next { "dark" } else { "light" };
+                        expressive_core::templates::apply_enabled_templates(
+                            &enabled_tpls,
+                            Some(mode),
+                        );
+                    }
+                })
+                .await;
+            });
         }
 
         // Dock & Apps

@@ -20,6 +20,7 @@ pub mod polkit;
 pub mod power_profiles;
 pub mod screencopy;
 pub mod sysmon;
+pub mod system_theme;
 pub mod templates;
 pub mod theme;
 pub mod tray;
