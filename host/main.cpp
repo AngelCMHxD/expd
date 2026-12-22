@@ -46,7 +46,7 @@ int main(int argc, char *argv[])
     mallopt(M_TRIM_THRESHOLD, 128 * 1024);
 #endif
 
-    // Fast-path CLI IPC client (`expressive-shell toggle launcher`, `stats`, `quit`, ...)
+    // Fast-path CLI IPC client (`expd toggle launcher`, `stats`, `quit`, ...)
     if (argc >= 2 && argv[1][0] != '-') {
         std::string cmd;
         for (int i = 1; i < argc; ++i) {
@@ -58,7 +58,7 @@ int main(int argc, char *argv[])
             std::printf("%s\n", reply);
             return 0;
         }
-        std::fprintf(stderr, "expressive-shell IPC error: daemon not running\n");
+        std::fprintf(stderr, "expd IPC error: daemon not running\n");
         return 1;
     }
 
@@ -72,8 +72,8 @@ int main(int argc, char *argv[])
     QLoggingCategory::setFilterRules(QStringLiteral("qt.gui.imageio.warning=false"));
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     QGuiApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("expressive-shell"));
-    app.setOrganizationName(QStringLiteral("expressive-shell"));
+    app.setApplicationName(QStringLiteral("expd"));
+    app.setOrganizationName(QStringLiteral("expd"));
     app.setQuitOnLastWindowClosed(false);
 
     qmlRegisterType<LayerWindow>("Expressive", 1, 0, "LayerWindow");

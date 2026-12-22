@@ -156,7 +156,7 @@ fn run_pulse_session(
         return;
     };
     let mut proplist = Proplist::new().unwrap();
-    let _ = proplist.set_str(pulse::proplist::properties::APPLICATION_NAME, "Expressive Shell");
+    let _ = proplist.set_str(pulse::proplist::properties::APPLICATION_NAME, "expd");
 
     let Some(mut context) = Context::new_with_proplist(&mainloop, "expressive-audio", &proplist)
     else {

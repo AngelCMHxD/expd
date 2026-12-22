@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import Expressive 1.0
 import "../theme"
 
-// Lazy-loaded Clipboard History popup backed by Expressive Shell's built-in Rust
+// Lazy-loaded Clipboard History popup backed by expd's built-in Rust
 // wl-paste watcher (zero cliphist install or compositor autostart lines required).
 LayerWindow {
     id: clipWin

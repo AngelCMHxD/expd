@@ -250,7 +250,7 @@ fn catalog() -> &'static [EmojiItem] {
 fn recent_path() -> PathBuf {
     dirs::cache_dir()
         .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("expressive-shell")
+        .join("expd")
         .join("recent-emojis.json")
 }
 

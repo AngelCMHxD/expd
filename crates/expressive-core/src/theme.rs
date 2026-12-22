@@ -47,7 +47,7 @@ impl Rgb {
     }
 }
 
-/// Material 3 Expressive color palette loaded from `~/.config/expressive-shell/colors.json`.
+/// Material 3 Expressive color palette loaded from `~/.config/expd/colors.json`.
 #[derive(Debug, Clone)]
 pub struct Palette {
     pub dark_mode: bool,
@@ -222,7 +222,7 @@ impl Palette {
     }
 }
 
-/// Watches `~/.config/expressive-shell/colors.json` via `inotify` and broadcasts updated palettes.
+/// Watches `~/.config/expd/colors.json` via `inotify` and broadcasts updated palettes.
 pub fn spawn_palette_watcher(dark_mode: bool) -> watch::Receiver<Palette> {
     let initial = Palette::load(dark_mode);
     let (tx, rx) = watch::channel(initial);

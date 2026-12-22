@@ -1,7 +1,7 @@
 import QtQuick
 import "../theme"
 
-// Shared rounded-stroke + soft-inner-fill vector icon set ported from expressive-shell's
+// Shared rounded-stroke + soft-inner-fill vector icon set ported from expd's
 // normalized [-8, +8] 16x16 design grid.
 Canvas {
     id: iconCanvas

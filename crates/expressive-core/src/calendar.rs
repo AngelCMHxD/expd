@@ -63,14 +63,14 @@ impl CalendarHandle {
 fn cache_path() -> PathBuf {
     dirs::cache_dir()
         .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("expressive-shell")
+        .join("expd")
         .join("calendar-events-v2.json")
 }
 
 fn legacy_cache_path() -> PathBuf {
     dirs::cache_dir()
         .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("expressive-shell")
+        .join("expd")
         .join("calendar-events.json")
 }
 

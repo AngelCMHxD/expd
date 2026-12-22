@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import Expressive 1.0
 import "../theme"
 
-// Exact v1 Expressive Shell Stacked Notification Toasts (lazy-loaded by Shell.qml)
+// expd Stacked Notification Toasts (lazy-loaded by Shell.qml)
 // - Up to 2 full cards + peeking deck on 3+
 // - Hover expands stack & pauses 5s Canvas countdown ring around ×
 // - Click invokes default action / focuses app; right-click or × dismisses

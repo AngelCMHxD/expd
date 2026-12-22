@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// Clean typed configuration for Expressive Shell v2 (`~/.config/expressive-shell/config.toml`).
+/// Clean typed configuration for expd (`~/.config/expd/config.toml`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShellConfig {
@@ -264,7 +264,7 @@ impl ShellConfig {
     pub fn config_dir() -> PathBuf {
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("expressive-shell")
+            .join("expd")
     }
 
     pub fn config_path() -> PathBuf {
@@ -300,7 +300,7 @@ impl ShellConfig {
     }
 
     /// Read-only migration helper: imports pinned apps, wallpapers dir, and frecency from
-    /// existing `~/.config/expressive-shell/settings.json` without ever modifying it.
+    /// existing `~/.config/expd/settings.json` without ever modifying it.
     fn seed_from_legacy_settings(&mut self) {
         let legacy = Self::config_dir().join("settings.json");
         let Ok(raw) = std::fs::read_to_string(&legacy) else {

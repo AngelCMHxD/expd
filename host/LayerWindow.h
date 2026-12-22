@@ -104,7 +104,7 @@ private:
     int m_exclusiveZone = 0;
     QString m_layer = QStringLiteral("top");
     QString m_keyboardFocus = QStringLiteral("none");
-    QString m_scope = QStringLiteral("expressive-shell");
+    QString m_scope = QStringLiteral("expd");
 
     bool m_maskEnabled = false;
     QRect m_maskRect;

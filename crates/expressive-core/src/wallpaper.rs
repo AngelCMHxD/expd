@@ -407,7 +407,7 @@ async fn run_awww(path: &str, instant: bool) {
 }
 
 /// Generate Material 3 Expressive colors directly with `matugen` (zero Python glue!)
-/// and write `~/.config/expressive-shell/colors.json` atomically so our `inotify` watcher reloads live.
+/// and write `~/.config/expd/colors.json` atomically so our `inotify` watcher reloads live.
 async fn apply_matugen_colors(wallpaper_path: &str, dark_mode: bool, scheme: &str) {
     if !find_in_path("matugen") {
         return;

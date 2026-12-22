@@ -147,7 +147,7 @@ fn run_pipewire_loop(
         *pw::keys::MEDIA_CATEGORY => "Capture",
         *pw::keys::MEDIA_ROLE => "Music",
         *pw::keys::STREAM_CAPTURE_SINK => "true",
-        *pw::keys::NODE_NAME => "expressive-shell-visualizer",
+        *pw::keys::NODE_NAME => "expd-visualizer",
         *pw::keys::NODE_LATENCY => "512/22050",
     };
 

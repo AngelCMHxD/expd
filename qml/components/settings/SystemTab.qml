@@ -71,7 +71,7 @@ ColumnLayout {
 
     SettingCard {
         Text {
-            text: "Expressive Shell v2"
+            text: "expd"
             color: Theme.fgSurface
             font.family: Theme.fontSans
             font.pixelSize: 13
@@ -80,7 +80,7 @@ ColumnLayout {
         InfoRow { label: "Memory (PSS)"; value: root.stats.pss ? (Number(root.stats.pss).toFixed(1) + " MiB") : "…" }
         InfoRow { label: "Memory (RSS)"; value: root.stats.rss ? (Number(root.stats.rss).toFixed(1) + " MiB") : "…" }
         InfoRow { label: "Mode"; value: Core.sideBySide ? "Side-by-side" : "Standalone" }
-        InfoRow { label: "Config path"; value: "~/.config/expressive-shell/config.toml" }
+        InfoRow { label: "Config path"; value: "~/.config/expd/config.toml" }
     }
 
     SettingCard {

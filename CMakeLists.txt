@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(expressive-shell VERSION 2.0.0 LANGUAGES CXX)
+project(expd VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,7 +20,7 @@ add_custom_target(expressive_ffi_build ALL
     COMMENT "Building Rust expressive-ffi staticlib (release)"
 )
 
-add_executable(expressive-shell
+add_executable(expd
     host/main.cpp
     host/LayerWindow.h
     host/LayerWindow.cpp
@@ -30,14 +30,14 @@ add_executable(expressive-shell
     host/ImageProvider.cpp
 )
 
-add_dependencies(expressive-shell expressive_ffi_build)
+add_dependencies(expd expressive_ffi_build)
 
-target_include_directories(expressive-shell PRIVATE
+target_include_directories(expd PRIVATE
     "${CMAKE_SOURCE_DIR}/crates/expressive-ffi/include"
     "${CMAKE_SOURCE_DIR}/host"
 )
 
-target_link_libraries(expressive-shell PRIVATE
+target_link_libraries(expd PRIVATE
     Qt6::Gui
     Qt6::Qml
     Qt6::Quick

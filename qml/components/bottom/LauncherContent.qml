@@ -48,7 +48,7 @@ Item {
     readonly property bool sortByUsage: Boolean(Core.config && Core.config.sortByUsage)
 
     readonly property var systemCommands: [
-        { id: "cmd:settings", name: "Shell Settings", desc: "Open Expressive Shell settings window", icon: "󰒓", keywords: "settings config preferences appearance dock" },
+        { id: "cmd:settings", name: "Shell Settings", desc: "Open expd settings window", icon: "󰒓", keywords: "settings config preferences appearance dock" },
         { id: "cmd:screenshot", name: "Screenshot", desc: "Capture region or fullscreen screenshot", icon: "󰄀", keywords: "screenshot capture snip image" },
         { id: "cmd:record", name: "Screen Record", desc: "Record a screen region to MP4", icon: "󰑊", keywords: "record video screen capture wf-recorder" },
         { id: "cmd:colorpicker", name: "Color Picker", desc: "Pick a pixel color hex from screen", icon: "󰈊", keywords: "color picker hex pipette eyedropper" },

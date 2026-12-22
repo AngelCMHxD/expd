@@ -54,11 +54,11 @@ impl BangCatalog {
     pub fn cache_path() -> PathBuf {
         dirs::cache_dir()
             .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join("expressive-shell")
+            .join("expd")
             .join("bangs.json")
     }
 
-    /// Create catalog pre-populated with starter bangs + cached `~/.cache/expressive-shell/bangs.json`
+    /// Create catalog pre-populated with starter bangs + cached `~/.cache/expd/bangs.json`
     /// and schedule a non-blocking `reqwest` background refresh if missing or >14 days old.
     pub fn spawn(rt: &tokio::runtime::Handle) -> Arc<Self> {
         let mut initial: HashMap<String, (String, String)> = HashMap::new();

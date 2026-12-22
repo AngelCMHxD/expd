@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import Expressive 1.0
 import "../theme"
 
-// Exact v1 Expressive Shell OSD Pill (lazy-loaded by Shell.qml, unloads on closedDone)
+// expd OSD Pill (lazy-loaded by Shell.qml, unloads on closedDone)
 LayerWindow {
     id: osdWin
 

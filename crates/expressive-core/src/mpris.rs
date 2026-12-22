@@ -184,7 +184,7 @@ async fn resolve_art_path(
     {
         let dir = dirs::runtime_dir()
             .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join("expressive-shell-art");
+            .join("expd-art");
         let _ = std::fs::create_dir_all(&dir);
         // Simple FNV-1a filename hash
         let mut h: u64 = 14695981039346656037;

@@ -185,7 +185,7 @@ impl NotifDbusServer {
 
     fn get_server_information(&self) -> (String, String, String, String) {
         (
-            "Expressive Shell".into(),
+            "expd".into(),
             "AngelCMHxD".into(),
             "2.0.0".into(),
             "1.2".into(),

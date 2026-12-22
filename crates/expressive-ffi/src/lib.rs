@@ -96,7 +96,7 @@ pub struct EsCore {
 
 fn ipc_socket_path() -> PathBuf {
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-    PathBuf::from(runtime).join("expressive-shell-v2.sock")
+    PathBuf::from(runtime).join("expd.sock")
 }
 
 fn palette_json(p: &Palette) -> Value {
@@ -916,9 +916,9 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                             }
                             "test-notification" | "testnotification" => {
                                 nh_c.push_local(
-                                    "Expressive Shell",
+                                    "expd",
                                     "dialog-information",
-                                    "Hello from Expressive Shell v2!",
+                                    "Hello from expd!",
                                     "Native Rust D-Bus + Qt6/QML host is live.",
                                 )
                                 .await;
@@ -1199,7 +1199,7 @@ pub extern "C" fn es_core_dispatch(
             let nh = Arc::clone(&core.notifications);
             h.spawn(async move {
                 nh.push_local(
-                    "Expressive Shell",
+                    "expd",
                     "dialog-information",
                     "Test Notification",
                     "Native Rust D-Bus + Qt6/QML host.",

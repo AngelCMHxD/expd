@@ -15,7 +15,7 @@ Window {
     signal requestOpenQsPage(string page)
     signal requestCapture(string mode)
 
-    title: "Expressive Shell Settings"
+    title: "expd Settings"
     width: 820
     height: 580
     minimumWidth: 640

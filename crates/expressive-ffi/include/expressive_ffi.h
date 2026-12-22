@@ -24,7 +24,7 @@ typedef struct EsImageOut {
     int32_t height;
 } EsImageOut;
 
-/// Fast-path CLI IPC client (`expressive-shell toggle qs`, `stats`, `quit`, ...).
+/// Fast-path CLI IPC client (`expd toggle qs`, `stats`, `quit`, ...).
 /// Returns 0 on success (writes reply into `out_buf`), non-zero on error.
 int es_send_cli_ipc(const char *cmd, char *out_buf, size_t out_len);
 

@@ -1,43 +1,37 @@
-# Expressive Shell v2 (Rust + GTK4 + Libadwaita)
+<h1 align="center">expd</h1>
 
-A native Material 3 Expressive Wayland desktop shell for the **Umbriel** compositor, built as a pure-Rust multi-binary Cargo workspace with zero Python/Bash super-glue scripts.
+A Material 3 Expressive (Android 17 Desktop / Googlebook OS inspired) Wayland desktop shell built with **Rust**.
 
-## Workspace Layout
+> This is kinda heavily vibe-coded. I'm daily driving it, but it can be rough around the edges. (mainly light theme, as that's not well tested)
 
-- `crates/expressive-core` — Reusable native Linux services (`$UMBRIEL_SOCKET` async IPC, `zbus` MPRIS2, `pipewire` + `rustfft` 24-band audio visualizer, live Matugen `colors.json` watcher, typed `config.toml`).
-- `crates/expressive-shell` — Resident Wayland shell daemon (`gtk4-rs` + `libadwaita` `adw::SpringAnimation` + `gtk4-layer-shell`).
-- `crates/expressive-settings` — Standalone `xdg-toplevel` Settings app *(Milestone 2+)*.
-- `crates/expressive-capture` — Standalone screenshot, annotation & color picker tool *(Milestone 2+)*.
+## Build
 
-## Milestone 1 PoC — Quick Test & RAM Benchmark
-
-Build in release mode:
-```bash
-cargo build --release -p expressive-shell
+```sh
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
 ```
 
-### Test side-by-side without stopping Quickshell
-Anchors the PoC bar to the bottom edge (`exclusive_zone = 0`) so it won't overlap your live Quickshell `TopBar`:
-```bash
-./target/release/expressive-shell --side-by-side
+## Run & IPC
+
+```sh
+# Run daemon
+./build/expd
+
+# Run side-by-side alongside another shell
+./build/expd --side-by-side
+
+# IPC commands
+./build/expd toggle qs
+./build/expd toggle launcher
+./build/expd toggle wallpapers
+./build/expd toggle settings
+./build/expd screenshot
+./build/expd colorpicker
+./build/expd clipboard
+./build/expd emoji
+./build/expd lock
+./build/expd stats
+./build/expd quit
 ```
 
-### Test standalone (real top edge + Umbriel blur)
-```bash
-pkill -x qs
-./target/release/expressive-shell
-```
-
-### CLI IPC Commands
-```bash
-./target/release/expressive-shell toggle media
-./target/release/expressive-shell toggle qs
-./target/release/expressive-shell stats
-./target/release/expressive-shell quit
-```
-
-### Compare GPU (`vulkan`) vs CPU (`cairo`) RAM
-```bash
-GSK_RENDERER=vulkan ./target/release/expressive-shell --side-by-side
-GSK_RENDERER=cairo  ./target/release/expressive-shell --side-by-side
-```
+Config lives at `~/.config/expd/config.toml`. Cache (clipboard history, bangs, emoji usage, calendar) lives at `~/.cache/expd/`.

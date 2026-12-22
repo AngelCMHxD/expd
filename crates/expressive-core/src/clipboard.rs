@@ -53,7 +53,7 @@ impl From<&ClipboardEntry> for ClipboardEntryView {
 fn cache_dir() -> PathBuf {
     dirs::cache_dir()
         .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("expressive-shell")
+        .join("expd")
 }
 
 fn index_path() -> PathBuf {
