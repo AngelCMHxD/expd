@@ -115,6 +115,7 @@ struct LockSurface {
     bg_clear: Vec<u8>,
     bg_blur: Vec<u8>,
     bg_size: (u32, u32),
+    snap_bg: Option<Vec<u8>>,
     scratch: Vec<u8>,
     shm_fd: Option<OwnedFd>,
     shm_ptr: *mut libc::c_void,
@@ -193,6 +194,7 @@ struct SessionLockState {
     unlocking_at: Option<Instant>,
     failed: bool,
     opened_at: Instant,
+    fade_in_started: bool,
     ui_t: f32,
 
     // XKB state
@@ -237,12 +239,49 @@ struct SessionLockState {
     font_regular: Option<Font>,
     font_mono: Option<Font>,
     wallpaper_path: String,
+    desktop_snap: Option<(u32, u32, Vec<u8>)>,
     battery_pct: Option<u32>,
     battery_charging: bool,
 
     // Auth channels
     auth_tx: Sender<AuthMsg>,
     auth_rx: Receiver<AuthMsg>,
+}
+
+fn cached_fonts(font_sans: &str, font_mono: &str) -> (Option<Font>, Option<Font>, Option<Font>, Option<Font>) {
+    use std::sync::{Mutex, OnceLock};
+    struct Cache {
+        key: String,
+        bold: Option<Font>,
+        medium: Option<Font>,
+        regular: Option<Font>,
+        mono: Option<Font>,
+    }
+    static CACHE: OnceLock<Mutex<Option<Cache>>> = OnceLock::new();
+    let key = format!("{font_sans}|{font_mono}");
+    let mutex = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(g) = mutex.lock()
+        && let Some(ref c) = *g
+        && c.key == key
+    {
+        return (c.bold.clone(), c.medium.clone(), c.regular.clone(), c.mono.clone());
+    }
+    let bold = load_font_via_fc(&format!("{font_sans}:weight=bold"))
+        .or_else(|| load_font_via_fc("sans-serif:weight=bold"));
+    let medium = load_font_via_fc(&format!("{font_sans}:weight=medium"))
+        .or_else(|| load_font_via_fc(font_sans));
+    let regular = load_font_via_fc(font_sans).or_else(|| load_font_via_fc("sans-serif"));
+    let mono = load_font_via_fc(font_mono).or_else(|| load_font_via_fc("JetBrainsMono Nerd Font"));
+    if let Ok(mut g) = mutex.lock() {
+        *g = Some(Cache {
+            key,
+            bold: bold.clone(),
+            medium: medium.clone(),
+            regular: regular.clone(),
+            mono: mono.clone(),
+        });
+    }
+    (bold, medium, regular, mono)
 }
 
 fn load_font_via_fc(pattern: &str) -> Option<Font> {
@@ -767,6 +806,15 @@ fn render_lock_surface(
         ls.bg_clear = clear;
         ls.bg_blur = blur;
         ls.bg_size = (w, h);
+        if let Some((sw, sh, ref raw)) = state.desktop_snap {
+            if sw == w && sh == h && raw.len() == (w as usize * h as usize * 4) {
+                ls.snap_bg = Some(raw.clone());
+            } else if let Some(img) = image::RgbaImage::from_raw(sw, sh, raw.clone()) {
+                let resized =
+                    image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
+                ls.snap_bg = Some(resized.into_raw());
+            }
+        }
     }
 
     let bw = w as i32;
@@ -775,7 +823,14 @@ fn render_lock_surface(
 
     let ua = state.ui_t.clamp(0.0, 1.0);
     let mut frame = std::mem::take(&mut ls.scratch);
-    blend_backgrounds_into(&mut frame, &ls.bg_clear, &ls.bg_blur, state.blur_t * ua);
+    if state.unlocking_at.is_none() && ua < 0.99 && let Some(ref snap) = ls.snap_bg {
+        blend_backgrounds_into(&mut frame, snap, &ls.bg_clear, ua);
+    } else {
+        blend_backgrounds_into(&mut frame, &ls.bg_clear, &ls.bg_blur, state.blur_t * ua);
+        if state.unlocking_at.is_none() && ua >= 0.99 && let Some(mut snap) = ls.snap_bg.take() {
+            snap.fill(0);
+        }
+    }
 
     // ── Top-right status readout (battery icon + percentage) ──
     if let Some(pct) = state.battery_pct {
@@ -1487,7 +1542,7 @@ impl SessionLockState {
         self.last_frame = Instant::now();
 
         if let Some(t0) = self.unlocking_at {
-            let p = (t0.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
+            let p = (t0.elapsed().as_secs_f32() / 0.24).clamp(0.0, 1.0);
             self.ui_t = 1.0 - p * p * p; // smooth cubic ease-out
             self.dirty = true;
             if p >= 1.0 {
@@ -1495,10 +1550,10 @@ impl SessionLockState {
                 self.unlocked = true;
                 return;
             }
-        } else {
-            let p = (self.opened_at.elapsed().as_secs_f32() / 0.24).clamp(0.0, 1.0);
+        } else if self.fade_in_started {
+            let p = (self.opened_at.elapsed().as_secs_f32() / 0.36).clamp(0.0, 1.0);
             let next_ui = 1.0 - (1.0 - p).powi(3);
-            if (next_ui - self.ui_t).abs() > 0.002 {
+            if (next_ui - self.ui_t).abs() > 0.002 || p < 1.0 {
                 self.ui_t = next_ui;
                 self.dirty = true;
             }
@@ -1722,6 +1777,7 @@ impl LockApp {
             bg_clear: Vec::new(),
             bg_blur: Vec::new(),
             bg_size: (0, 0),
+            snap_bg: None,
             scratch: Vec::new(),
             shm_fd: None,
             shm_ptr: std::ptr::null_mut(),
@@ -2074,14 +2130,16 @@ pub fn run_ext_session_lock() -> bool {
     let (auth_tx, auth_rx) = mpsc::channel();
     let (battery_pct, battery_charging) = read_battery_info();
 
-    let font_bold = load_font_via_fc(&format!("{}:weight=bold", cfg.appearance.font_sans))
-        .or_else(|| load_font_via_fc("sans-serif:weight=bold"));
-    let font_medium = load_font_via_fc(&format!("{}:weight=medium", cfg.appearance.font_sans))
-        .or_else(|| load_font_via_fc(&cfg.appearance.font_sans));
-    let font_regular = load_font_via_fc(&cfg.appearance.font_sans)
-        .or_else(|| load_font_via_fc("sans-serif"));
-    let font_mono = load_font_via_fc(&cfg.appearance.font_mono)
-        .or_else(|| load_font_via_fc("JetBrainsMono Nerd Font"));
+    // Load fonts (cached after first lock) and capture desktop snapshot in parallel.
+    let (font_res, snap_res) = std::thread::scope(|s| {
+        let f_handle = s.spawn(|| cached_fonts(&cfg.appearance.font_sans, &cfg.appearance.font_mono));
+        let s_handle = s.spawn(|| crate::screencopy::capture_screen_bgra().ok());
+        (
+            f_handle.join().unwrap_or((None, None, None, None)),
+            s_handle.join().unwrap_or(None),
+        )
+    });
+    let (font_bold, font_medium, font_regular, font_mono) = font_res;
 
     let fp_stop = Arc::new(AtomicBool::new(false));
     let mut fp_child = spawn_fprintd(auth_tx.clone(), Arc::clone(&fp_stop));
@@ -2102,6 +2160,7 @@ pub fn run_ext_session_lock() -> bool {
             unlocking_at: None,
             failed: false,
             opened_at: Instant::now(),
+            fade_in_started: false,
             ui_t: 0.0,
             xkb_ctx: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
             xkb_keymap: None,
@@ -2140,6 +2199,7 @@ pub fn run_ext_session_lock() -> bool {
             font_regular,
             font_mono,
             wallpaper_path: cfg.wallpaper.current,
+            desktop_snap: None,
             battery_pct,
             battery_charging,
             auth_tx,
@@ -2168,6 +2228,11 @@ pub fn run_ext_session_lock() -> bool {
         }
         return false;
     };
+
+    // Use the snapshot captured in parallel right above for an instant lock-in crossfade.
+    app.state.desktop_snap = snap_res;
+    app.state.opened_at = Instant::now();
+    app.state.last_frame = Instant::now();
 
     let lock = manager.lock(&qh, ());
     app.state.lock = Some(lock);
@@ -2227,6 +2292,12 @@ pub fn run_ext_session_lock() -> bool {
         if app.state.unlocked {
             break;
         }
+        if app.state.unlocking_at.is_none()
+            && app.state.ui_t >= 0.99
+            && let Some((_, _, mut raw)) = app.state.desktop_snap.take()
+        {
+            raw.fill(0);
+        }
 
         if app.state.dirty
             && let Some(shm) = app.state.shm.clone()
@@ -2237,6 +2308,12 @@ pub fn run_ext_session_lock() -> bool {
             for mut ls in surfaces {
                 if ls.configured {
                     render_lock_surface(&mut ls, &shm, &qh, &app.state);
+                    if !app.state.fade_in_started {
+                        app.state.fade_in_started = true;
+                        app.state.opened_at = Instant::now();
+                        app.state.last_frame = Instant::now();
+                        app.state.dirty = true;
+                    }
                 }
                 out_surfaces.push(ls);
             }

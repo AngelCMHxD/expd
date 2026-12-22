@@ -181,8 +181,17 @@ fn create_shm_memfd(size: usize) -> Result<OwnedFd> {
     Ok(file.into())
 }
 
-/// Capture the primary Wayland output via `wlr-screencopy-unstable-v1` and write a PNG file.
-pub fn capture_screen_to_png(output_path: &Path) -> Result<()> {
+/// Capture the primary Wayland output via `wlr-screencopy-unstable-v1` and return `(width, height, bgra)`.
+pub fn capture_screen_bgra() -> Result<(u32, u32, Vec<u8>)> {
+    capture_screen_raw(true)
+}
+
+/// Capture the primary Wayland output via `wlr-screencopy-unstable-v1` and return `(width, height, rgba)`.
+pub fn capture_screen_rgba() -> Result<(u32, u32, Vec<u8>)> {
+    capture_screen_raw(false)
+}
+
+fn capture_screen_raw(want_bgra: bool) -> Result<(u32, u32, Vec<u8>)> {
     let conn = Connection::connect_to_env().context("failed to connect to Wayland")?;
     let mut eq = conn.new_event_queue::<ScreencopyState>();
     let qh = eq.handle();
@@ -277,22 +286,18 @@ pub fn capture_screen_to_png(output_path: &Path) -> Result<()> {
         let src_y = if y_invert { h - 1 - y } else { y };
         let row = &src[src_y * stride..src_y * stride + w * 4];
         let dst = &mut rgba[y * w * 4..(y + 1) * w * 4];
-        match info.format {
-            wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => {
-                // Little-endian BGRA / BGRX -> RGBA
+        match (info.format, want_bgra) {
+            (wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888, true)
+            | (wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888, false) => {
+                // Direct copy — already in desired channel order!
+                dst.copy_from_slice(row);
+            }
+            (wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888, false)
+            | (wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888, true) => {
                 for i in 0..w {
                     dst[i * 4] = row[i * 4 + 2];
                     dst[i * 4 + 1] = row[i * 4 + 1];
                     dst[i * 4 + 2] = row[i * 4];
-                    dst[i * 4 + 3] = 255;
-                }
-            }
-            wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888 => {
-                // Little-endian RGBA / RGBX -> RGBA
-                for i in 0..w {
-                    dst[i * 4] = row[i * 4];
-                    dst[i * 4 + 1] = row[i * 4 + 1];
-                    dst[i * 4 + 2] = row[i * 4 + 2];
                     dst[i * 4 + 3] = 255;
                 }
             }
@@ -311,16 +316,16 @@ pub fn capture_screen_to_png(output_path: &Path) -> Result<()> {
     buffer.destroy();
     pool.destroy();
 
+    Ok((info.width, info.height, rgba))
+}
+
+/// Capture the primary Wayland output via `wlr-screencopy-unstable-v1` and write a PNG file.
+pub fn capture_screen_to_png(output_path: &Path) -> Result<()> {
+    let (width, height, rgba) = capture_screen_rgba()?;
     if let Some(parent) = output_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    image::save_buffer(
-        output_path,
-        &rgba,
-        info.width,
-        info.height,
-        image::ColorType::Rgba8,
-    )
-    .with_context(|| format!("failed to save PNG {}", output_path.display()))?;
+    image::save_buffer(output_path, &rgba, width, height, image::ColorType::Rgba8)
+        .with_context(|| format!("failed to save PNG {}", output_path.display()))?;
     Ok(())
 }
