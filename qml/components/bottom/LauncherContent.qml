@@ -151,10 +151,11 @@ Item {
 
     function searchRowKey(row, q) {
         const k = String(row.kind || "app");
-        // Keep the calc row anchored in place as digits change instead of removing/re-adding it
+        // Keep inline calc/shell/web/bang rows anchored as their arguments change
         if (k === "calc") return "calc:__inline__";
         if (k === "shell") return "shell:__cmd__";
-        if (k === "url" && q.startsWith("?")) return "web:__query__";
+        if (k === "url" && row.badge === "WEB") return "web:__query__";
+        if (k === "url" && row.badge === "BANG") return "bang:" + String(row.itemId || "__fallback__");
         return k + ":" + String(row.itemId || "");
     }
 
@@ -216,7 +217,13 @@ Item {
             return;
         }
 
-        const ev = (evalResult && String(evalResult.query || "").trim() === q) ? evalResult : null;
+        let ev = (evalResult && String(evalResult.query || "").trim() === q) ? evalResult : null;
+        if (!ev && q.startsWith("!") && evalResult && evalResult.bang && evalResult.bang.entry) {
+            const firstTok = q.slice(1).split(/\s+/)[0].toLowerCase();
+            if (firstTok.length > 0 && firstTok === String(evalResult.bang.trigger || "").toLowerCase()) {
+                ev = evalResult;
+            }
+        }
 
         const next = [];
         const hlCol = String(Theme.primary);
@@ -279,7 +286,7 @@ Item {
             const bq = String(ev.bang.query || "");
             next.push(normalizeSearchRow({
                 kind: "url",
-                itemId: String(entry.url || ""),
+                itemId: trig,
                 titleHtml: Helpers.escapeHtml(String(entry.name || ("!" + trig))),
                 subtitle: "!" + trig + (bq.length > 0 ? (" · " + bq) : " · Opens in browser"),
                 badge: "BANG",
@@ -309,7 +316,7 @@ Item {
         if (q.startsWith("!") && !(ev && ev.bang && ev.bang.entry) && !(ev && ev.suggestions && ev.suggestions.length > 0)) {
             next.push(normalizeSearchRow({
                 kind: "url",
-                itemId: "https://duckduckgo.com/?q=" + encodeURIComponent(q),
+                itemId: "__fallback__",
                 titleHtml: Helpers.escapeHtml("Bang search: " + q),
                 subtitle: "Press Enter to open via DuckDuckGo",
                 badge: "BANG",
@@ -373,7 +380,7 @@ Item {
         }
 
         // If user typed a query with no calc/bang/web match and no commands match, offer web search at the bottom
-        if (!q.startsWith("=") && !q.startsWith("!") && !mathOk && ranked.length === 0) {
+        if (!q.startsWith("=") && !q.startsWith("!") && calcVal === null && ranked.length === 0) {
             next.push(normalizeSearchRow({
                 kind: "url",
                 itemId: "https://duckduckgo.com/?q=" + encodeURIComponent(q),
@@ -1221,6 +1228,7 @@ Item {
                                 Layout.preferredWidth: 32
                                 Layout.preferredHeight: 32
                                 appId: sRow.kind === "app" ? sRow.itemId : ""
+                                fallbackName: sRow.kind === "app" ? String(sRow.titleHtml || "").replace(/<[^>]*>/g, "") : ""
                                 glyph: sRow.iconGlyph
                                 useMonoGlyph: sRow.kind !== "app"
                                 selected: sRow.isSelected
