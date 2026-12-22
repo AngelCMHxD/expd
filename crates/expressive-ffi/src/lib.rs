@@ -180,7 +180,6 @@ fn deps_json(installing: &str) -> Value {
         "wfRecorder": has_bin("wf-recorder"),
         "swappy": has_bin("swappy"),
         "hyprpicker": has_bin("hyprpicker"),
-        "cliphist": has_bin("cliphist"),
         "pkexec": has_bin("pkexec"),
         "pacman": has_bin("pacman"),
         "installing": installing,

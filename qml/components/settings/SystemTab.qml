@@ -170,9 +170,8 @@ ColumnLayout {
                 { key: "awww", pkg: "awww", name: "awww", role: "Animated wallpaper transitions" },
                 { key: "wlsunset", pkg: "wlsunset", name: "wlsunset", role: "Night light" },
                 { key: "grim", pkg: "grim", name: "grim", role: "Screen capture & freeze" },
-                { key: "wlCopy", pkg: "wl-clipboard", name: "wl-copy", role: "Clipboard copy" },
-                { key: "wfRecorder", pkg: "wf-recorder", name: "wf-recorder", role: "Screen recording" },
-                { key: "cliphist", pkg: "cliphist", name: "cliphist", role: "Clipboard history" }
+                { key: "wlCopy", pkg: "wl-clipboard", name: "wl-clipboard", role: "Clipboard copy & history" },
+                { key: "wfRecorder", pkg: "wf-recorder", name: "wf-recorder", role: "Screen recording" }
             ]
             delegate: RowLayout {
                 required property var modelData
