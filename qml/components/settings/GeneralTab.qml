@@ -155,46 +155,9 @@ ColumnLayout {
                 font.family: Theme.fontSans
                 font.pixelSize: 12
             }
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 34
-                radius: 10
-                color: Theme.surfaceContainerHigh
-                border.width: sansInput.activeFocus ? 1.5 : 1
-                border.color: sansInput.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.4)
-                TextInput {
-                    id: sansInput
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: Theme.fgSurface
-                    font.family: Theme.fontSans
-                    font.pixelSize: 12
-                    text: root.fontSans
-                    onAccepted: Core.dispatch("config.set", { fontSans: text })
-                }
-            }
-            Rectangle {
-                Layout.preferredHeight: 34
-                Layout.preferredWidth: 64
-                radius: 10
-                color: sansSaveM.containsMouse ? Theme.primary : Theme.primaryContainer
-                Text {
-                    anchors.centerIn: parent
-                    text: "Save"
-                    color: sansSaveM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
-                    font.family: Theme.fontSans
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                }
-                MouseArea {
-                    id: sansSaveM
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: Core.dispatch("config.set", { fontSans: sansInput.text })
-                }
+            FontPicker {
+                currentFont: root.fontSans
+                onFontSelected: family => Core.dispatch("config.set", { fontSans: family })
             }
         }
 
@@ -208,46 +171,10 @@ ColumnLayout {
                 font.family: Theme.fontSans
                 font.pixelSize: 12
             }
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 34
-                radius: 10
-                color: Theme.surfaceContainerHigh
-                border.width: monoInput.activeFocus ? 1.5 : 1
-                border.color: monoInput.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.4)
-                TextInput {
-                    id: monoInput
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: Theme.fgSurface
-                    font.family: Theme.fontMono
-                    font.pixelSize: 11
-                    text: root.fontMono
-                    onAccepted: Core.dispatch("config.set", { fontMono: text })
-                }
-            }
-            Rectangle {
-                Layout.preferredHeight: 34
-                Layout.preferredWidth: 64
-                radius: 10
-                color: monoSaveM.containsMouse ? Theme.primary : Theme.primaryContainer
-                Text {
-                    anchors.centerIn: parent
-                    text: "Save"
-                    color: monoSaveM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
-                    font.family: Theme.fontSans
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                }
-                MouseArea {
-                    id: monoSaveM
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: Core.dispatch("config.set", { fontMono: monoInput.text })
-                }
+            FontPicker {
+                currentFont: root.fontMono
+                previewMono: true
+                onFontSelected: family => Core.dispatch("config.set", { fontMono: family })
             }
         }
     }

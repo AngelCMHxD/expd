@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import "../../theme"
 
 ColumnLayout {
@@ -83,7 +82,7 @@ ColumnLayout {
             Text { text: root.tempK + " K"; color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 12; font.weight: Font.DemiBold }
         }
 
-        Slider {
+        M3ESlider {
             Layout.fillWidth: true
             enabled: root.hasBackend
             from: 2000

@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import "../../theme"
 
 ColumnLayout {
@@ -56,7 +55,7 @@ ColumnLayout {
             Item { Layout.fillWidth: true }
             Text { text: root.warnPct + "%"; color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 12; font.weight: Font.DemiBold }
         }
-        Slider {
+        M3ESlider {
             Layout.fillWidth: true
             from: 5; to: 40; stepSize: 1
             value: root.warnPct

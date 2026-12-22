@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import "../../theme"
 
 ColumnLayout {
@@ -220,7 +219,7 @@ ColumnLayout {
             Item { Layout.fillWidth: true }
             Text { text: Number(root.cfg.morphStiffness || 420).toFixed(0); color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 11 }
         }
-        Slider {
+        M3ESlider {
             Layout.fillWidth: true
             from: 180; to: 800; stepSize: 10
             value: Number(root.cfg.morphStiffness || 420)
@@ -233,7 +232,7 @@ ColumnLayout {
             Item { Layout.fillWidth: true }
             Text { text: Number(root.cfg.morphDampingRatio || 0.72).toFixed(2); color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 11 }
         }
-        Slider {
+        M3ESlider {
             Layout.fillWidth: true
             from: 0.40; to: 1.20; stepSize: 0.02
             value: Number(root.cfg.morphDampingRatio || 0.72)
@@ -246,7 +245,7 @@ ColumnLayout {
             Item { Layout.fillWidth: true }
             Text { text: Number(root.cfg.popStiffness || 480).toFixed(0); color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 11 }
         }
-        Slider {
+        M3ESlider {
             Layout.fillWidth: true
             from: 180; to: 800; stepSize: 10
             value: Number(root.cfg.popStiffness || 480)
@@ -259,7 +258,7 @@ ColumnLayout {
             Item { Layout.fillWidth: true }
             Text { text: Number(root.cfg.popDampingRatio || 0.68).toFixed(2); color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 11 }
         }
-        Slider {
+        M3ESlider {
             Layout.fillWidth: true
             from: 0.40; to: 1.20; stepSize: 0.02
             value: Number(root.cfg.popDampingRatio || 0.68)
