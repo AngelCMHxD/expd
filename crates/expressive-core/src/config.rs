@@ -69,6 +69,28 @@ pub const ALL_TOP_BAR_ITEMS: &[&str] = &[
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct PillOverride {
+    /// `""` (inherit), `"none"`, `"filled"`, or `"border"`
+    pub surface: String,
+    /// `-1` (inherit global `pill_border_width`), `0..=6`
+    pub border_width: i32,
+    /// `""` (default), `"surface"`, `"primary"`, `"primaryContainer"`,
+    /// `"secondary"`, `"secondaryContainer"`, `"tertiary"`
+    pub bg_tone: String,
+}
+
+impl Default for PillOverride {
+    fn default() -> Self {
+        Self {
+            surface: String::new(),
+            border_width: -1,
+            bg_tone: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BarConfig {
     pub top_bar_items: Vec<String>,
     pub top_bar_left: Vec<String>,
@@ -76,6 +98,48 @@ pub struct BarConfig {
     pub top_bar_right: Vec<String>,
     pub qs_tiles: Vec<String>,
     pub qs_tile_spans: HashMap<String, u8>,
+    // Geometry & surface
+    pub height: u32,
+    pub edge_margin: u32,
+    pub section_spacing: u32,
+    /// `"top"` or `"bottom"`
+    pub position: String,
+    /// `"gradient"`, `"solid"`, `"floating"`, or `"transparent"`
+    pub bg_style: String,
+    pub bg_opacity: f64,
+    pub pill_opacity: f64,
+    /// `-1` uses Theme.radiusPill; `0..=24` sets explicit pixel radius
+    pub pill_radius: i32,
+    pub pill_border_width: u32,
+    /// `"default"` (workspaces/media only), `"filled"` (all pills), or `"border"` (border only on all pills)
+    pub pill_surface_mode: String,
+    pub pill_overrides: HashMap<String, PillOverride>,
+    // Clock & Date
+    pub clock_show_seconds: bool,
+    pub clock_show_date: bool,
+    /// `"short"`, `"numeric"`, `"iso"`, or `"weekday"`
+    pub clock_date_format: String,
+    // Workspaces
+    pub ws_hide_empty: bool,
+    pub ws_show_scratchpads: bool,
+    pub ws_scroll_switch: bool,
+    // Media pill
+    pub media_show_artist: bool,
+    pub media_max_width: u32,
+    pub media_show_play_controls: bool,
+    pub media_dynamic_color: bool,
+    // Status cluster
+    pub status_show_audio: bool,
+    pub status_show_network: bool,
+    pub status_show_bluetooth: bool,
+    pub status_show_battery: bool,
+    pub status_show_battery_pct: bool,
+    pub status_show_volume_pct: bool,
+    // Notifications, tray, keyboard
+    pub notif_hide_when_empty: bool,
+    pub notif_show_badge: bool,
+    pub tray_icon_size: u32,
+    pub kb_always_show: bool,
 }
 
 impl BarConfig {
@@ -234,6 +298,37 @@ impl Default for BarConfig {
             ],
             qs_tiles,
             qs_tile_spans,
+            height: 34,
+            edge_margin: 14,
+            section_spacing: 8,
+            position: "top".to_string(),
+            bg_style: "gradient".to_string(),
+            bg_opacity: 0.80,
+            pill_opacity: 1.0,
+            pill_radius: -1,
+            pill_border_width: 1,
+            pill_surface_mode: "default".to_string(),
+            pill_overrides: HashMap::new(),
+            clock_show_seconds: false,
+            clock_show_date: true,
+            clock_date_format: "short".to_string(),
+            ws_hide_empty: false,
+            ws_show_scratchpads: true,
+            ws_scroll_switch: true,
+            media_show_artist: false,
+            media_max_width: 184,
+            media_show_play_controls: true,
+            media_dynamic_color: true,
+            status_show_audio: true,
+            status_show_network: true,
+            status_show_bluetooth: true,
+            status_show_battery: true,
+            status_show_battery_pct: false,
+            status_show_volume_pct: false,
+            notif_hide_when_empty: false,
+            notif_show_badge: true,
+            tray_icon_size: 15,
+            kb_always_show: false,
         }
     }
 }

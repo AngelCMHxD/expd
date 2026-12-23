@@ -11,13 +11,101 @@ LayerWindow {
     signal toggleOverlay(string name)
     signal closeOverlay()
 
+    readonly property var cfg: Core.config || ({})
+    readonly property int barHeight: cfg.barHeight !== undefined ? Number(cfg.barHeight) : 34
+    readonly property int barEdgeMargin: cfg.barEdgeMargin !== undefined ? Number(cfg.barEdgeMargin) : 14
+    readonly property bool isBottomBar: Core.sideBySide || String(cfg.barPosition || "top") === "bottom"
+    readonly property string barBgStyle: String(cfg.barBgStyle || "gradient")
+    readonly property real barBgOpacity: cfg.barBgOpacity !== undefined ? Number(cfg.barBgOpacity) : 0.80
+    readonly property real barPillOpacity: cfg.barPillOpacity !== undefined ? Number(cfg.barPillOpacity) : 1.0
+    readonly property int barPillRadius: (cfg.barPillRadius !== undefined && Number(cfg.barPillRadius) >= 0) ? Number(cfg.barPillRadius) : Theme.radiusPill
+    readonly property int barPillBorderWidth: cfg.barPillBorderWidth !== undefined ? Number(cfg.barPillBorderWidth) : 1
+    readonly property string barPillSurfaceMode: String(cfg.barPillSurfaceMode || "default")
+    readonly property var barPillOverrides: (cfg.barPillOverrides && typeof cfg.barPillOverrides === "object") ? cfg.barPillOverrides : ({})
+
+    function pillOverride(id) {
+        const o = barPillOverrides ? barPillOverrides[id] : null;
+        return (o && typeof o === "object") ? o : ({});
+    }
+
+    function pillSurface(id, defaultMode) {
+        const o = pillOverride(id);
+        if (o.surface && String(o.surface).length > 0) return String(o.surface);
+        if (barPillSurfaceMode === "filled") return "filled";
+        if (barPillSurfaceMode === "border") return "border";
+        return defaultMode;
+    }
+
+    function pillBorderWidth(id, defaultMode) {
+        const s = pillSurface(id, defaultMode);
+        if (s === "none") return 0;
+        const o = pillOverride(id);
+        if (o.border_width !== undefined && Number(o.border_width) >= 0) return Number(o.border_width);
+        return barPillBorderWidth;
+    }
+
+    function pillBgToneColor(tone) {
+        switch (tone) {
+        case "surface": return Theme.surfaceContainer;
+        case "primary": return Theme.primary;
+        case "primaryContainer": return Theme.primaryContainer;
+        case "secondary": return Theme.secondary;
+        case "secondaryContainer": return Theme.secondaryContainer;
+        case "tertiary": return Theme.tertiary;
+        default: return "";
+        }
+    }
+
+    function pillBgColor(id, defaultColor, defaultMode) {
+        const s = pillSurface(id, defaultMode);
+        if (s === "none" || s === "border") return "transparent";
+        const o = pillOverride(id);
+        const tone = o.bg_tone ? String(o.bg_tone) : "";
+        if (tone.length > 0) {
+            const c = pillBgToneColor(tone);
+            if (c !== "") return Theme.alpha(c, barPillOpacity);
+        }
+        if (defaultMode === "none" && defaultColor === "transparent") {
+            return Theme.alpha(Theme.surfaceContainer, (Theme.darkMode ? 0.62 : 0.74) * barPillOpacity);
+        }
+        return defaultColor;
+    }
+
+    function pillBorderColor(id, defaultColor, defaultMode) {
+        const o = pillOverride(id);
+        const tone = o.bg_tone ? String(o.bg_tone) : "";
+        if (tone.length > 0 && pillSurface(id, defaultMode) === "border") {
+            const c = pillBgToneColor(tone);
+            if (c !== "") return Theme.alpha(c, 0.75);
+        }
+        return defaultColor;
+    }
+
+    function pillFgColor(id, fallbackColor, defaultMode) {
+        const s = pillSurface(id, defaultMode);
+        if (s !== "filled") return fallbackColor;
+        const o = pillOverride(id);
+        const tone = o.bg_tone ? String(o.bg_tone) : "";
+        switch (tone) {
+        case "primary": return Theme.fgPrimary;
+        case "primaryContainer": return Theme.fgPrimaryContainer;
+        case "secondary": return Theme.surface;
+        case "secondaryContainer": return Theme.fgSecondaryContainer;
+        case "tertiary": return Theme.surface;
+        default: return fallbackColor;
+        }
+    }
+    readonly property bool clockShowSeconds: Boolean(cfg.clockShowSeconds)
+    readonly property bool clockShowDate: cfg.clockShowDate !== undefined ? Boolean(cfg.clockShowDate) : true
+    readonly property string clockDateFormat: String(cfg.clockDateFormat || "short")
+
     layerVisible: true
-    height: 34
-    anchorTop: !Core.sideBySide
-    anchorBottom: Core.sideBySide
+    height: barHeight + (barBgStyle === "floating" ? 8 : 0)
+    anchorTop: !isBottomBar
+    anchorBottom: isBottomBar
     anchorLeft: true
     anchorRight: true
-    exclusiveZone: 34
+    exclusiveZone: height
     layer: "top"
     keyboardFocus: "none"
     scope: "expressive-topbar"
@@ -27,21 +115,36 @@ LayerWindow {
 
     function updateClock() {
         const d = new Date();
-        const use24 = Core.config && Core.config.use24hClock;
+        const use24 = cfg.use24hClock;
         let h = d.getHours();
         const m = String(d.getMinutes()).padStart(2, "0");
+        const s = String(d.getSeconds()).padStart(2, "0");
+        const secPart = clockShowSeconds ? (":" + s) : "";
         if (use24) {
-            timeText = String(h).padStart(2, "0") + ":" + m;
+            timeText = String(h).padStart(2, "0") + ":" + m + secPart;
         } else {
             const ampm = h >= 12 ? "PM" : "AM";
             h = h % 12;
             if (h === 0) h = 12;
-            timeText = h + ":" + m + " " + ampm;
+            timeText = h + ":" + m + secPart + " " + ampm;
         }
         const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
         const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        dateText = days[d.getDay()] + ", " + months[d.getMonth()] + " " + d.getDate();
+        const dd = String(d.getDate()).padStart(2, "0");
+        const mm = String(d.getMonth() + 1).padStart(2, "0");
+        if (clockDateFormat === "numeric") {
+            dateText = dd + "/" + mm + "/" + d.getFullYear();
+        } else if (clockDateFormat === "iso") {
+            dateText = d.getFullYear() + "-" + mm + "-" + dd;
+        } else if (clockDateFormat === "weekday") {
+            dateText = days[d.getDay()];
+        } else {
+            dateText = days[d.getDay()] + ", " + months[d.getMonth()] + " " + d.getDate();
+        }
     }
+
+    onClockShowSecondsChanged: updateClock()
+    onClockDateFormatChanged: updateClock()
 
     Timer {
         interval: 1000
@@ -51,32 +154,54 @@ LayerWindow {
         onTriggered: topBar.updateClock()
     }
 
-    // Android-style top-to-bottom contrast scrim (flipped bottom-to-top in --side-by-side mode)
+    // Bar background: gradient scrim (default), solid, floating, or transparent
     Rectangle {
+        visible: topBar.barBgStyle === "gradient"
         anchors.fill: parent
         gradient: Gradient {
             GradientStop {
-                position: Core.sideBySide ? 1.0 : 0.0
-                color: Theme.alpha(Theme.surface, Theme.darkMode ? 0.78 : 0.80)
+                position: topBar.isBottomBar ? 1.0 : 0.0
+                color: Theme.alpha(Theme.surface, topBar.barBgOpacity)
                 Behavior on color { ColorAnimation { duration: Motion.medium } }
             }
             GradientStop {
-                position: Core.sideBySide ? 0.38 : 0.62
-                color: Theme.alpha(Theme.surface, Theme.darkMode ? 0.42 : 0.44)
+                position: topBar.isBottomBar ? 0.38 : 0.62
+                color: Theme.alpha(Theme.surface, topBar.barBgOpacity * 0.54)
                 Behavior on color { ColorAnimation { duration: Motion.medium } }
             }
             GradientStop {
-                position: Core.sideBySide ? 0.0 : 1.0
+                position: topBar.isBottomBar ? 0.0 : 1.0
                 color: "transparent"
             }
         }
+    }
+
+    Rectangle {
+        visible: topBar.barBgStyle === "solid"
+        anchors.fill: parent
+        color: Theme.alpha(Theme.surface, topBar.barBgOpacity)
+        Behavior on color { ColorAnimation { duration: Motion.medium } }
+    }
+
+    Rectangle {
+        visible: topBar.barBgStyle === "floating"
+        anchors.fill: parent
+        anchors.topMargin: topBar.isBottomBar ? 2 : 6
+        anchors.bottomMargin: topBar.isBottomBar ? 6 : 2
+        anchors.leftMargin: Math.max(4, topBar.barEdgeMargin)
+        anchors.rightMargin: Math.max(4, topBar.barEdgeMargin)
+        radius: topBar.barPillRadius
+        color: Theme.alpha(Theme.surfaceContainerLow, topBar.barBgOpacity)
+        border.width: topBar.barPillBorderWidth
+        border.color: Theme.glassBorder
+        Behavior on color { ColorAnimation { duration: Motion.medium } }
     }
 
     readonly property var allItemIds: ["clock", "pss", "workspaces", "media", "tray", "keyboard", "notifications", "status"]
     readonly property var topBarLeft: (Core.config && Core.config.topBarLeft !== undefined && Core.config.topBarLeft !== null) ? Core.config.topBarLeft : ["clock"]
     readonly property var topBarCenter: (Core.config && Core.config.topBarCenter !== undefined && Core.config.topBarCenter !== null) ? Core.config.topBarCenter : ["workspaces"]
     readonly property var topBarRight: (Core.config && Core.config.topBarRight !== undefined && Core.config.topBarRight !== null) ? Core.config.topBarRight : ["media", "tray", "keyboard", "notifications", "status"]
-    readonly property int sectionSpacing: 8
+    readonly property int sectionSpacing: cfg.barSectionSpacing !== undefined ? Number(cfg.barSectionSpacing) : 8
 
     property bool layoutReady: false
     property bool reorderSpringActive: false
@@ -195,6 +320,7 @@ LayerWindow {
     onTopBarLeftChanged: recomputeLayout(true)
     onTopBarCenterChanged: recomputeLayout(true)
     onTopBarRightChanged: recomputeLayout(true)
+    onSectionSpacingChanged: recomputeLayout(true)
 
     function componentForItem(itemId) {
         switch (itemId) {
@@ -217,10 +343,14 @@ LayerWindow {
             readonly property bool calOpen: topBar.activeOverlay === "calendar"
             Layout.preferredHeight: 26
             Layout.preferredWidth: clockRow.implicitWidth + 16
-            radius: Theme.radiusPill
+            radius: topBar.barPillRadius
             color: calOpen
                 ? Theme.primary
-                : (clockMouse.containsMouse ? Theme.alpha(Theme.surfaceContainerHigh, 0.75) : "transparent")
+                : (clockMouse.containsMouse
+                    ? Theme.alpha(Theme.surfaceContainerHigh, 0.75)
+                    : topBar.pillBgColor("clock", "transparent", "none"))
+            border.width: calOpen ? 0 : topBar.pillBorderWidth("clock", "none")
+            border.color: topBar.pillBorderColor("clock", Theme.glassBorder, "none")
             Behavior on color { ColorAnimation { duration: Motion.fast } }
 
             RowLayout {
@@ -230,15 +360,16 @@ LayerWindow {
 
                 Text {
                     text: topBar.timeText
-                    color: clockPill.calOpen ? Theme.fgPrimary : Theme.fgSurface
+                    color: clockPill.calOpen ? Theme.fgPrimary : topBar.pillFgColor("clock", Theme.fgSurface, "none")
                     font.family: Theme.fontSans
                     font.pixelSize: 12
                     font.weight: Font.DemiBold
                     Behavior on color { ColorAnimation { duration: Motion.fast } }
                 }
                 Text {
+                    visible: topBar.clockShowDate
                     text: topBar.dateText
-                    color: clockPill.calOpen ? Theme.alpha(Theme.fgPrimary, 0.85) : Theme.fgSurfaceVariant
+                    color: clockPill.calOpen ? Theme.alpha(Theme.fgPrimary, 0.85) : topBar.pillFgColor("clock", Theme.fgSurfaceVariant, "none")
                     font.family: Theme.fontSans
                     font.pixelSize: 12
                     font.weight: Font.Medium
@@ -272,7 +403,9 @@ LayerWindow {
 
     Component {
         id: workspacesComp
-        TopBarCenterPill {}
+        TopBarCenterPill {
+            barWin: topBar
+        }
     }
 
     Component {
@@ -292,7 +425,7 @@ LayerWindow {
         Rectangle {
             id: kbPill
             readonly property var umb: Core.umbriel || ({})
-            readonly property bool shown: Boolean(umb.hasMultipleLayouts)
+            readonly property bool shown: Boolean(umb.hasMultipleLayouts) || Boolean(topBar.cfg.kbAlwaysShow)
             readonly property bool barShown: opacity > 0.01 || Layout.preferredWidth > 1
             readonly property bool kbOpen: topBar.activeOverlay === "keyboard"
             visible: barShown
@@ -302,10 +435,14 @@ LayerWindow {
 
             Layout.preferredWidth: shown ? Math.max(24, kbCodeTxt.implicitWidth + 10) : 0
             Layout.preferredHeight: 24
-            radius: 12
+            radius: Math.min(12, topBar.barPillRadius)
             color: kbOpen
                 ? Theme.primary
-                : (kbBarMouse.containsMouse ? Theme.alpha(Theme.surfaceContainerHigh, 0.75) : "transparent")
+                : (kbBarMouse.containsMouse
+                    ? Theme.alpha(Theme.surfaceContainerHigh, 0.75)
+                    : topBar.pillBgColor("keyboard", "transparent", "none"))
+            border.width: kbOpen ? 0 : topBar.pillBorderWidth("keyboard", "none")
+            border.color: topBar.pillBorderColor("keyboard", Theme.glassBorder, "none")
 
             Behavior on Layout.preferredWidth { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.5 } }
             Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
@@ -316,7 +453,7 @@ LayerWindow {
                 id: kbCodeTxt
                 anchors.centerIn: parent
                 text: String(kbPill.umb.currentLayoutCode || "")
-                color: kbPill.kbOpen ? Theme.fgPrimary : Theme.fgSurface
+                color: kbPill.kbOpen ? Theme.fgPrimary : topBar.pillFgColor("keyboard", Theme.fgSurface, "none")
                 font.family: Theme.fontSans
                 font.pixelSize: 10
                 font.weight: Font.Bold
@@ -345,23 +482,31 @@ LayerWindow {
             readonly property bool dnd: Boolean(n.dnd)
             readonly property int unreadCount: Number(n.count || 0)
             readonly property bool notifOpen: topBar.activeOverlay === "notifications"
+            readonly property bool hideWhenEmpty: Boolean(topBar.cfg.notifHideWhenEmpty)
+            readonly property bool showBadge: topBar.cfg.notifShowBadge !== undefined ? Boolean(topBar.cfg.notifShowBadge) : true
+            readonly property bool barShown: !hideWhenEmpty || unreadCount > 0 || dnd || notifOpen
+            visible: barShown
 
-            Layout.preferredWidth: 24
+            Layout.preferredWidth: barShown ? 24 : 0
             Layout.preferredHeight: 24
-            radius: 12
+            radius: Math.min(12, topBar.barPillRadius)
             color: notifOpen
                 ? Theme.primary
-                : (bellMouse.containsMouse ? Theme.alpha(Theme.surfaceContainerHigh, 0.75) : "transparent")
+                : (bellMouse.containsMouse
+                    ? Theme.alpha(Theme.surfaceContainerHigh, 0.75)
+                    : topBar.pillBgColor("notifications", "transparent", "none"))
+            border.width: notifOpen ? 0 : topBar.pillBorderWidth("notifications", "none")
+            border.color: topBar.pillBorderColor("notifications", Theme.glassBorder, "none")
             Behavior on color { ColorAnimation { duration: Motion.fast } }
 
             VectorIcon {
                 anchors.centerIn: parent
                 name: "bell"
                 iconSize: 15
-                color: bellPill.notifOpen ? Theme.fgPrimary : Theme.fgSurface
+                color: bellPill.notifOpen ? Theme.fgPrimary : topBar.pillFgColor("notifications", Theme.fgSurface, "none")
                 accentColor: bellPill.notifOpen ? Theme.fgPrimary : Theme.primary
                 stateDnd: bellPill.dnd
-                stateUnread: bellPill.unreadCount > 0
+                stateUnread: bellPill.showBadge && bellPill.unreadCount > 0
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Behavior on accentColor { ColorAnimation { duration: Motion.fast } }
             }
@@ -386,8 +531,10 @@ LayerWindow {
     Item {
         id: barCanvas
         anchors.fill: parent
-        anchors.leftMargin: 14
-        anchors.rightMargin: 14
+        anchors.leftMargin: topBar.barBgStyle === "floating" ? topBar.barEdgeMargin + 10 : topBar.barEdgeMargin
+        anchors.rightMargin: topBar.barBgStyle === "floating" ? topBar.barEdgeMargin + 10 : topBar.barEdgeMargin
+        anchors.topMargin: topBar.barBgStyle === "floating" ? (topBar.isBottomBar ? 2 : 6) : 0
+        anchors.bottomMargin: topBar.barBgStyle === "floating" ? (topBar.isBottomBar ? 6 : 2) : 0
 
         onWidthChanged: topBar.recomputeLayout(false)
         Component.onCompleted: Qt.callLater(function() { topBar.recomputeLayout(false); })

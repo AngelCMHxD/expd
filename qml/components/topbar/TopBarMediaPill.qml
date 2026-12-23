@@ -7,9 +7,21 @@ ClippingRect {
     id: mediaPill
     required property var barWin
 
+    readonly property var cfg: Core.config || ({})
     readonly property var m: Core.media || ({})
     readonly property bool isPlaying: Boolean(m.isPlaying)
-    readonly property string titleText: String(m.title || "")
+    readonly property bool showArtist: Boolean(cfg.mediaShowArtist)
+    readonly property string artistText: String(m.artist || "")
+    readonly property string rawTitle: String(m.title || "")
+    readonly property string titleText: (showArtist && artistText.length > 0 && rawTitle.length > 0)
+        ? (artistText + " – " + rawTitle)
+        : rawTitle
+    readonly property int mediaMaxWidth: cfg.mediaMaxWidth !== undefined ? Number(cfg.mediaMaxWidth) : 184
+    readonly property bool showPlayControls: cfg.mediaShowPlayControls !== undefined ? Boolean(cfg.mediaShowPlayControls) : true
+    readonly property bool dynamicColor: cfg.mediaDynamicColor !== undefined ? Boolean(cfg.mediaDynamicColor) : true
+    readonly property real pillOpacity: cfg.barPillOpacity !== undefined ? Number(cfg.barPillOpacity) : 1.0
+    readonly property int pillRadius: (cfg.barPillRadius !== undefined && Number(cfg.barPillRadius) >= 0) ? Number(cfg.barPillRadius) : 12
+    readonly property int pillBorderWidth: cfg.barPillBorderWidth !== undefined ? Number(cfg.barPillBorderWidth) : 1
     readonly property string playerIconSource: {
         const de = String(m.desktopEntry || m.playerName || "");
         if (de.length > 0) return "image://expressive/app/" + encodeURIComponent(de);
@@ -17,26 +29,35 @@ ClippingRect {
         return "";
     }
     readonly property bool mediaOpen: barWin.activeOverlay === "media"
-    readonly property bool isBright: mediaOpen || isPlaying
-    readonly property bool showPlayBtn: mediaPillM.containsMouse || mediaPlayM.containsMouse
-    readonly property bool vizEnabled: Core.config && Core.config.visualizerEnabled !== undefined
-        ? Boolean(Core.config.visualizerEnabled)
+    readonly property bool activePlayShift: dynamicColor && isPlaying
+    readonly property bool isBright: mediaOpen || activePlayShift
+    readonly property bool showPlayBtn: showPlayControls && (mediaPillM.containsMouse || mediaPlayM.containsMouse)
+    readonly property bool vizEnabled: cfg.visualizerEnabled !== undefined
+        ? Boolean(cfg.visualizerEnabled)
         : true
 
-    readonly property bool shown: Boolean(m.hasPlayer) && titleText.length > 0
+    readonly property bool shown: Boolean(m.hasPlayer) && rawTitle.length > 0
     readonly property bool barShown: opacity > 0.01 || Layout.preferredWidth > 1
     visible: barShown
     opacity: shown ? 1.0 : 0.0
     Layout.preferredHeight: 24
-    Layout.preferredWidth: shown ? Math.min(184, mediaPillRow.implicitWidth + 14) : 0
-    radius: 12
+    Layout.preferredWidth: shown ? Math.min(mediaMaxWidth, mediaPillRow.implicitWidth + 14) : 0
+    radius: pillRadius
     color: mediaOpen
         ? Theme.primary
-        : (isPlaying ? Theme.primaryContainer : Theme.surfaceContainerLow)
-    border.width: 1
+        : barWin.pillBgColor(
+            "media",
+            Theme.alpha(activePlayShift ? Theme.primaryContainer : Theme.surfaceContainerLow, pillOpacity),
+            "filled"
+        )
+    border.width: mediaOpen ? 1 : barWin.pillBorderWidth("media", "filled")
     border.color: mediaOpen
         ? Theme.primary
-        : (isPlaying ? Theme.alpha(Theme.primary, 0.35) : Theme.alpha(Theme.fgSurface, 0.28))
+        : barWin.pillBorderColor(
+            "media",
+            activePlayShift ? Theme.alpha(Theme.primary, 0.35) : Theme.alpha(Theme.fgSurface, 0.28),
+            "filled"
+        )
     contentUnderBorder: true
 
     scale: !shown ? 0.85 : (mediaPillM.pressed ? 0.95 : 1.0)

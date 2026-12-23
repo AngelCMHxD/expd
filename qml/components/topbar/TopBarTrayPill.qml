@@ -4,6 +4,8 @@ import "../../theme"
 
 Row {
     id: trayRow
+    readonly property var cfg: Core.config || ({})
+    readonly property int trayIconSize: cfg.trayIconSize !== undefined ? Number(cfg.trayIconSize) : 15
     readonly property bool barShown: trayModel.count > 0
 
     ListModel { id: trayModel }
@@ -86,8 +88,8 @@ Row {
             Component.onCompleted: entered = true
 
             visible: opacity > 0.01 || width > 0.5
-            width: entered ? 26 : 0
-            height: 22
+            width: entered ? (trayRow.trayIconSize + 11) : 0
+            height: Math.max(22, trayRow.trayIconSize + 7)
             opacity: entered ? 1.0 : 0.0
             scale: entered ? 1.0 : 0.5
             clip: true
@@ -99,18 +101,18 @@ Row {
             Rectangle {
                 id: trayBtn
                 anchors.centerIn: parent
-                width: 22
-                height: 22
-                radius: 11
+                width: Math.max(22, trayRow.trayIconSize + 7)
+                height: Math.max(22, trayRow.trayIconSize + 7)
+                radius: height / 2
                 color: trayM.containsMouse ? Theme.alpha(Theme.surfaceContainerHigh, 0.75) : "transparent"
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
 
                 Image {
                     anchors.centerIn: parent
-                    width: 15
-                    height: 15
-                    sourceSize.width: 30
-                    sourceSize.height: 30
+                    width: trayRow.trayIconSize
+                    height: trayRow.trayIconSize
+                    sourceSize.width: trayRow.trayIconSize * 2
+                    sourceSize.height: trayRow.trayIconSize * 2
                     smooth: true
                     mipmap: true
                     source: traySlot.iconSource

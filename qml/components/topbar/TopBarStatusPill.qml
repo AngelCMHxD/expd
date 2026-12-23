@@ -9,13 +9,21 @@ Rectangle {
     id: statusPill
     required property var barWin
 
+    readonly property var cfg: Core.config || ({})
+    readonly property bool showAudio: cfg.statusShowAudio !== undefined ? Boolean(cfg.statusShowAudio) : true
+    readonly property bool showNetwork: cfg.statusShowNetwork !== undefined ? Boolean(cfg.statusShowNetwork) : true
+    readonly property bool showBluetooth: cfg.statusShowBluetooth !== undefined ? Boolean(cfg.statusShowBluetooth) : true
+    readonly property bool showBattery: cfg.statusShowBattery !== undefined ? Boolean(cfg.statusShowBattery) : true
+    readonly property bool showBatteryPct: Boolean(cfg.statusShowBatteryPct)
+    readonly property bool showVolumePct: Boolean(cfg.statusShowVolumePct)
+
     readonly property var aud: Core.audio || ({})
     readonly property var net: Core.network || ({})
     readonly property var bt: Core.bluetooth || ({})
     readonly property var bat: Core.battery || ({})
 
     readonly property bool qsOpen: barWin.activeOverlay === "qs"
-    property color iconFg: qsOpen ? Theme.fgPrimary : Theme.fgSurface
+    property color iconFg: qsOpen ? Theme.fgPrimary : barWin.pillFgColor("status", Theme.fgSurface, "none")
     property color iconAccent: qsOpen ? Theme.fgPrimary : Theme.primary
     property color iconErr: qsOpen ? Theme.fgPrimary : Theme.error
 
@@ -25,10 +33,14 @@ Rectangle {
 
     Layout.preferredHeight: 24
     Layout.preferredWidth: statusRow.implicitWidth + 14
-    radius: 12
+    radius: (cfg.barPillRadius !== undefined && Number(cfg.barPillRadius) >= 0) ? Math.min(12, Number(cfg.barPillRadius)) : 12
     color: qsOpen
         ? Theme.primary
-        : (statusMouse.containsMouse ? Theme.alpha(Theme.surfaceContainerHigh, 0.75) : "transparent")
+        : (statusMouse.containsMouse
+            ? Theme.alpha(Theme.surfaceContainerHigh, 0.75)
+            : barWin.pillBgColor("status", "transparent", "none"))
+    border.width: qsOpen ? 0 : barWin.pillBorderWidth("status", "none")
+    border.color: barWin.pillBorderColor("status", Theme.glassBorder, "none")
 
     Behavior on Layout.preferredWidth { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.5 } }
     Behavior on color { ColorAnimation { duration: Motion.fast } }
@@ -67,7 +79,7 @@ Rectangle {
 
         // 1. Optional Mic Muted icon
         StatusIconSlot {
-            shown: Boolean(statusPill.aud.micMuted)
+            shown: statusPill.showAudio && Boolean(statusPill.aud.micMuted)
             contentW: 14
             gapAfter: 7
             VectorIcon {
@@ -81,7 +93,7 @@ Rectangle {
 
         // 2. Network icon (Wi-Fi or Ethernet)
         StatusIconSlot {
-            shown: true
+            shown: statusPill.showNetwork
             contentW: 16
             gapAfter: 0
             VectorIcon {
@@ -103,9 +115,9 @@ Rectangle {
             property real connAnim: btConn ? 1.0 : 0.0
             Behavior on connAnim { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.01 } }
 
-            shown: Boolean(statusPill.bt.available && statusPill.bt.powered)
+            shown: statusPill.showBluetooth && Boolean(statusPill.bt.available && statusPill.bt.powered)
             contentW: 10 + 5 * connAnim
-            gapBefore: 7
+            gapBefore: statusPill.showNetwork ? 7 : 0
             gapAfter: 0
 
             VectorIcon {
@@ -121,34 +133,51 @@ Rectangle {
 
         // 4. Speaker / Volume icon
         StatusIconSlot {
-            shown: true
-            contentW: 15
-            gapBefore: 7
+            shown: statusPill.showAudio
+            contentW: statusPill.showVolumePct ? (15 + 3 + volPctTxt.implicitWidth) : 15
+            gapBefore: (statusPill.showNetwork || (statusPill.showBluetooth && Boolean(statusPill.bt.available && statusPill.bt.powered))) ? 7 : 0
             gapAfter: 0
-            VectorIcon {
+            Row {
                 anchors.centerIn: parent
-                name: "volume"
-                iconSize: 15
-                color: statusPill.iconFg
-                errorColor: statusPill.iconErr
-                stateVolume: Number(statusPill.aud.volume || 0)
-                stateMuted: Boolean(statusPill.aud.muted)
+                spacing: 3
+                VectorIcon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "volume"
+                    iconSize: 15
+                    color: statusPill.iconFg
+                    errorColor: statusPill.iconErr
+                    stateVolume: Number(statusPill.aud.volume || 0)
+                    stateMuted: Boolean(statusPill.aud.muted)
+                }
+                Text {
+                    id: volPctTxt
+                    visible: statusPill.showVolumePct
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: Math.round(Number(statusPill.aud.volume || 0) * 100) + "%"
+                    color: statusPill.iconFg
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                }
             }
         }
 
         // 5. Optional Rounded-Shell Proportional Inner-Fill Battery icon (exact GTK4 style)
         StatusIconSlot {
-            shown: Boolean(statusPill.bat.hasBattery)
-            contentW: 27
+            shown: statusPill.showBattery && Boolean(statusPill.bat.hasBattery)
+            contentW: statusPill.showBatteryPct ? (27 + 4 + batPctTxt.implicitWidth) : 27
             gapBefore: 8
             gapAfter: 0
 
-            Canvas {
-                id: batCanvas
+            Row {
                 anchors.centerIn: parent
-                width: 27
-                height: 16
-                antialiasing: true
+                spacing: 4
+                Canvas {
+                    id: batCanvas
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 27
+                    height: 16
+                    antialiasing: true
 
                 property int pct: Math.max(0, Math.min(100, Number(statusPill.bat.percent || 0)))
                 property real fillFrac: pct / 100.0
@@ -257,6 +286,17 @@ Rectangle {
                         ctx.fill();
                         ctx.restore();
                     }
+                }
+                }
+                Text {
+                    id: batPctTxt
+                    visible: statusPill.showBatteryPct
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: Math.max(0, Math.min(100, Number(statusPill.bat.percent || 0))) + "%"
+                    color: statusPill.iconFg
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
                 }
             }
         }

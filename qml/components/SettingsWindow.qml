@@ -54,7 +54,7 @@ Window {
     readonly property var shellTabFallbackKeys: ({
         general:     "general clock 24 hour time launcher usage typography ui font mono font startup",
         appearance:  "appearance dark light mode theme polarity material 3 palette colors scheme visualizer spectrum fft bars media font",
-        barDock:     "bar dock top bar mode auto hide popup floating height position",
+        barDock:     "bar dock top bar mode auto hide popup floating height position margin spacing opacity radius border clock seconds date format workspaces empty scratchpads scroll media artist width play visualizer status network bluetooth audio volume battery percentage notifications bell badge tray icon size keyboard layout",
         wallpapers:  "wallpapers wallpaper background image picker folder awww transitions",
         templates:   "templates noctalia themes apps chromium kitty hyprland colors",
         nightLight:  "night light temperature kelvin warmth blue light schedule sunset gamma",

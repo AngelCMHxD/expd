@@ -6,6 +6,7 @@ import ".."
 // icon pop-in, column reorder, gliding focus halo, and scratchpad spring plays smoothly!
 Rectangle {
     id: wsContainer
+    required property var barWin
 
     ListModel { id: wsModel }
     ListModel { id: scratchpadModel }
@@ -13,9 +14,18 @@ Rectangle {
     property bool firstWsActive: false
     property bool lastWsActive: false
 
+    readonly property var cfg: Core.config || ({})
+    readonly property bool wsHideEmpty: Boolean(cfg.wsHideEmpty)
+    readonly property bool wsShowScratchpads: cfg.wsShowScratchpads !== undefined ? Boolean(cfg.wsShowScratchpads) : true
+    readonly property bool wsScrollSwitch: cfg.wsScrollSwitch !== undefined ? Boolean(cfg.wsScrollSwitch) : true
+    readonly property real pillOpacity: cfg.barPillOpacity !== undefined ? Number(cfg.barPillOpacity) : 1.0
+    readonly property int pillRadius: (cfg.barPillRadius !== undefined && Number(cfg.barPillRadius) >= 0) ? Number(cfg.barPillRadius) : Theme.radiusPill
+    readonly property int pillBorderWidth: cfg.barPillBorderWidth !== undefined ? Number(cfg.barPillBorderWidth) : 1
+
     function syncAll() {
         const umb = Core.umbriel || ({});
-        const list = umb.workspaces || [];
+        const rawList = umb.workspaces || [];
+        const list = wsHideEmpty ? rawList.filter(w => Boolean(w.active) || Boolean(w.occupied)) : rawList;
         firstWsActive = list.length > 0 && Boolean(list[0].active);
         lastWsActive = list.length > 0 && Boolean(list[list.length - 1].active);
 
@@ -49,7 +59,7 @@ Rectangle {
         }
 
         // Incremental scratchpads sync
-        const spList = umb.scratchpads || [];
+        const spList = wsShowScratchpads ? (umb.scratchpads || []) : [];
         const nextNames = {};
         for (let i = 0; i < spList.length; i++) {
             nextNames[String(spList[i].name)] = true;
@@ -98,6 +108,7 @@ Rectangle {
     Connections {
         target: Core
         function onUmbrielChanged() { wsContainer.syncAll(); }
+        function onConfigChanged() { wsContainer.syncAll(); }
     }
 
     Component.onCompleted: syncAll()
@@ -114,10 +125,14 @@ Rectangle {
     implicitWidth: Math.max(36, wsRow.implicitWidth + padLeft + padRight)
     implicitHeight: 26
     width: implicitWidth
-    radius: Theme.radiusPill
-    color: Theme.glassSurface
-    border.width: 1
-    border.color: Theme.glassBorder
+    radius: pillRadius
+    color: barWin.pillBgColor(
+        "workspaces",
+        Theme.alpha(Theme.surfaceContainer, (Theme.darkMode ? 0.62 : 0.74) * pillOpacity),
+        "filled"
+    )
+    border.width: barWin.pillBorderWidth("workspaces", "filled")
+    border.color: barWin.pillBorderColor("workspaces", Theme.glassBorder, "filled")
 
     Behavior on implicitWidth {
         SpringAnimation {
@@ -127,6 +142,7 @@ Rectangle {
     }
 
     WheelHandler {
+        enabled: wsContainer.wsScrollSwitch
         onWheel: event => {
             if (event.angleDelta.y > 0) Core.dispatch("umbriel.prevWorkspace");
             else if (event.angleDelta.y < 0) Core.dispatch("umbriel.nextWorkspace");

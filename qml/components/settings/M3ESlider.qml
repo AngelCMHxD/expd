@@ -13,6 +13,7 @@ Item {
     property real value: 0
     property bool pressed: dragArea.pressed
     signal moved()
+    signal dragFinished()
 
     Layout.fillWidth: true
     Layout.preferredHeight: 28
@@ -20,10 +21,23 @@ Item {
     implicitWidth: 200
     opacity: enabled ? 1.0 : 0.42
 
+    property bool _ready: false
     property real _dragValue: value
     readonly property real _effectiveValue: dragArea.isDragging ? _dragValue : value
     readonly property real _span: Math.max(0.00001, to - from)
     readonly property real _frac: Math.max(0.0, Math.min(1.0, (_effectiveValue - from) / _span))
+    property real _displayFrac: _frac
+
+    Behavior on _displayFrac {
+        enabled: root._ready
+        SpringAnimation {
+            spring: Motion.spatialSpring
+            damping: Motion.spatialDamping
+            epsilon: 0.0005
+        }
+    }
+
+    Component.onCompleted: Qt.callLater(function() { root._ready = true; })
 
     readonly property real trackH: 6
     readonly property real handleW: dragArea.pressed ? 3 : 4
@@ -31,7 +45,7 @@ Item {
     readonly property real gap: dragArea.pressed ? 5 : 6
     readonly property real minX: 2
     readonly property real maxX: Math.max(minX + 1, width - 2)
-    readonly property real handleX: minX + (maxX - minX) * _frac
+    readonly property real handleX: minX + (maxX - minX) * _displayFrac
 
     function _snap(raw) {
         const clamped = Math.max(from, Math.min(to, raw));
@@ -95,6 +109,7 @@ Item {
         anchors.fill: parent
         enabled: root.enabled
         hoverEnabled: true
+        preventStealing: true
         cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
         property bool isDragging: false
 
@@ -104,10 +119,16 @@ Item {
             root._applyFromX(mouse.x);
         }
         onPositionChanged: mouse => {
-            if (!pressed) return;
+            if (!isDragging) return;
             root._applyFromX(mouse.x);
         }
-        onReleased: isDragging = false
-        onCanceled: isDragging = false
+        onReleased: {
+            isDragging = false;
+            root.dragFinished();
+        }
+        onCanceled: {
+            isDragging = false;
+            root.dragFinished();
+        }
     }
 }

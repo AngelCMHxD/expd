@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use expressive_core::audio::{self, AudioHandle};
 use expressive_core::audio_viz::{self, AudioVizHandle};
 use expressive_core::backlight::{self, BacklightHandle};
@@ -141,6 +143,37 @@ fn config_json(c: &ShellConfig) -> Value {
         "topBarRight": c.bar.top_bar_right,
         "qsTiles": c.bar.qs_tiles,
         "qsTileSpans": c.bar.qs_tile_spans,
+        "barHeight": c.bar.height,
+        "barEdgeMargin": c.bar.edge_margin,
+        "barSectionSpacing": c.bar.section_spacing,
+        "barPosition": c.bar.position,
+        "barBgStyle": c.bar.bg_style,
+        "barBgOpacity": c.bar.bg_opacity,
+        "barPillOpacity": c.bar.pill_opacity,
+        "barPillRadius": c.bar.pill_radius,
+        "barPillBorderWidth": c.bar.pill_border_width,
+        "barPillSurfaceMode": c.bar.pill_surface_mode,
+        "barPillOverrides": c.bar.pill_overrides,
+        "clockShowSeconds": c.bar.clock_show_seconds,
+        "clockShowDate": c.bar.clock_show_date,
+        "clockDateFormat": c.bar.clock_date_format,
+        "wsHideEmpty": c.bar.ws_hide_empty,
+        "wsShowScratchpads": c.bar.ws_show_scratchpads,
+        "wsScrollSwitch": c.bar.ws_scroll_switch,
+        "mediaShowArtist": c.bar.media_show_artist,
+        "mediaMaxWidth": c.bar.media_max_width,
+        "mediaShowPlayControls": c.bar.media_show_play_controls,
+        "mediaDynamicColor": c.bar.media_dynamic_color,
+        "statusShowAudio": c.bar.status_show_audio,
+        "statusShowNetwork": c.bar.status_show_network,
+        "statusShowBluetooth": c.bar.status_show_bluetooth,
+        "statusShowBattery": c.bar.status_show_battery,
+        "statusShowBatteryPct": c.bar.status_show_battery_pct,
+        "statusShowVolumePct": c.bar.status_show_volume_pct,
+        "notifHideWhenEmpty": c.bar.notif_hide_when_empty,
+        "notifShowBadge": c.bar.notif_show_badge,
+        "trayIconSize": c.bar.tray_icon_size,
+        "kbAlwaysShow": c.bar.kb_always_show,
         "sortByUsage": c.launcher.sort_by_usage,
         "launchCounts": c.launcher.launch_counts,
         "wallpaperDir": c.wallpaper.dir,
@@ -1567,6 +1600,137 @@ pub extern "C" fn es_core_dispatch(
                 }
                 if touched_bar_sections {
                     c.bar.normalize_top_bar_sections();
+                }
+                if let Some(v) = payload.get("barHeight").and_then(Value::as_u64) {
+                    c.bar.height = (v as u32).clamp(26, 56);
+                }
+                if let Some(v) = payload.get("barEdgeMargin").and_then(Value::as_u64) {
+                    c.bar.edge_margin = (v as u32).clamp(0, 48);
+                }
+                if let Some(v) = payload.get("barSectionSpacing").and_then(Value::as_u64) {
+                    c.bar.section_spacing = (v as u32).clamp(0, 24);
+                }
+                if let Some(v) = payload.get("barPosition").and_then(Value::as_str)
+                    && matches!(v, "top" | "bottom")
+                {
+                    c.bar.position = v.to_string();
+                }
+                if let Some(v) = payload.get("barBgStyle").and_then(Value::as_str)
+                    && matches!(v, "gradient" | "solid" | "floating" | "transparent")
+                {
+                    c.bar.bg_style = v.to_string();
+                }
+                if let Some(v) = payload.get("barBgOpacity").and_then(Value::as_f64) {
+                    c.bar.bg_opacity = v.clamp(0.0, 1.0);
+                }
+                if let Some(v) = payload.get("barPillOpacity").and_then(Value::as_f64) {
+                    c.bar.pill_opacity = v.clamp(0.0, 1.0);
+                }
+                if let Some(v) = payload.get("barPillRadius").and_then(Value::as_i64) {
+                    c.bar.pill_radius = if v < 0 { -1 } else { (v as i32).clamp(0, 24) };
+                }
+                if let Some(v) = payload.get("barPillBorderWidth").and_then(Value::as_u64) {
+                    c.bar.pill_border_width = (v as u32).clamp(0, 6);
+                }
+                if let Some(v) = payload.get("barPillSurfaceMode").and_then(Value::as_str)
+                    && matches!(v, "default" | "filled" | "border")
+                {
+                    c.bar.pill_surface_mode = v.to_string();
+                }
+                if let Some(obj) = payload.get("barPillOverrideSet").and_then(Value::as_object)
+                    && let Some(id) = obj.get("id").and_then(Value::as_str)
+                    && expressive_core::config::ALL_TOP_BAR_ITEMS.contains(&id)
+                {
+                    let entry = c.bar.pill_overrides.entry(id.to_string()).or_default();
+                    if let Some(s) = obj.get("surface").and_then(Value::as_str)
+                        && matches!(s, "" | "none" | "filled" | "border")
+                    {
+                        entry.surface = s.to_string();
+                    }
+                    if let Some(bw) = obj.get("borderWidth").and_then(Value::as_i64) {
+                        entry.border_width = if bw < 0 { -1 } else { (bw as i32).clamp(0, 6) };
+                    }
+                    if let Some(bt) = obj.get("bgTone").and_then(Value::as_str)
+                        && matches!(
+                            bt,
+                            "" | "surface"
+                                | "primary"
+                                | "primaryContainer"
+                                | "secondary"
+                                | "secondaryContainer"
+                                | "tertiary"
+                        )
+                    {
+                        entry.bg_tone = bt.to_string();
+                    }
+                    if entry.surface.is_empty()
+                        && entry.border_width < 0
+                        && entry.bg_tone.is_empty()
+                    {
+                        c.bar.pill_overrides.remove(id);
+                    }
+                }
+                if let Some(v) = payload.get("mediaDynamicColor").and_then(Value::as_bool) {
+                    c.bar.media_dynamic_color = v;
+                }
+                if let Some(v) = payload.get("clockShowSeconds").and_then(Value::as_bool) {
+                    c.bar.clock_show_seconds = v;
+                }
+                if let Some(v) = payload.get("clockShowDate").and_then(Value::as_bool) {
+                    c.bar.clock_show_date = v;
+                }
+                if let Some(v) = payload.get("clockDateFormat").and_then(Value::as_str)
+                    && matches!(v, "short" | "numeric" | "iso" | "weekday")
+                {
+                    c.bar.clock_date_format = v.to_string();
+                }
+                if let Some(v) = payload.get("wsHideEmpty").and_then(Value::as_bool) {
+                    c.bar.ws_hide_empty = v;
+                }
+                if let Some(v) = payload.get("wsShowScratchpads").and_then(Value::as_bool) {
+                    c.bar.ws_show_scratchpads = v;
+                }
+                if let Some(v) = payload.get("wsScrollSwitch").and_then(Value::as_bool) {
+                    c.bar.ws_scroll_switch = v;
+                }
+                if let Some(v) = payload.get("mediaShowArtist").and_then(Value::as_bool) {
+                    c.bar.media_show_artist = v;
+                }
+                if let Some(v) = payload.get("mediaMaxWidth").and_then(Value::as_u64) {
+                    c.bar.media_max_width = (v as u32).clamp(100, 360);
+                }
+                if let Some(v) = payload.get("mediaShowPlayControls").and_then(Value::as_bool) {
+                    c.bar.media_show_play_controls = v;
+                }
+                if let Some(v) = payload.get("statusShowAudio").and_then(Value::as_bool) {
+                    c.bar.status_show_audio = v;
+                }
+                if let Some(v) = payload.get("statusShowNetwork").and_then(Value::as_bool) {
+                    c.bar.status_show_network = v;
+                }
+                if let Some(v) = payload.get("statusShowBluetooth").and_then(Value::as_bool) {
+                    c.bar.status_show_bluetooth = v;
+                }
+                if let Some(v) = payload.get("statusShowBattery").and_then(Value::as_bool) {
+                    c.bar.status_show_battery = v;
+                }
+                if let Some(v) = payload.get("statusShowBatteryPct").and_then(Value::as_bool) {
+                    c.bar.status_show_battery_pct = v;
+                }
+                if let Some(v) = payload.get("statusShowVolumePct").and_then(Value::as_bool) {
+                    c.bar.status_show_volume_pct = v;
+                }
+                if let Some(v) = payload.get("notifHideWhenEmpty").and_then(Value::as_bool) {
+                    c.bar.notif_hide_when_empty = v;
+                }
+                if let Some(v) = payload.get("notifShowBadge").and_then(Value::as_bool) {
+                    c.bar.notif_show_badge = v;
+                }
+                if let Some(v) = payload.get("trayIconSize").and_then(Value::as_u64) {
+                    c.bar.tray_icon_size = (v as u32).clamp(12, 24);
+                }
+                if let Some(v) = payload.get("kbAlwaysShow").and_then(Value::as_bool) {
+                    c.bar.kb_always_show = v;
                 }
                 if let Some(arr) = payload.get("qsTiles").and_then(Value::as_array) {
                     let list: Vec<String> = arr
