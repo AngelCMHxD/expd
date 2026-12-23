@@ -809,6 +809,36 @@ Canvas {
         }
     }
 
+    function drawTopBar(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        roundedRect(ctx, -6.1, -4.7, 12.2, 9.4, 2.0);
+        ctx.fillStyle = rgba(fg, 0.14);
+        ctx.fill();
+        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = rgba(fg, 0.88);
+        ctx.stroke();
+
+        roundedRect(ctx, -4.5, -3.2, 9.0, 2.0, 1.0);
+        ctx.fillStyle = rgba(fg, 0.95);
+        ctx.fill();
+    }
+
+    function drawDock(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        roundedRect(ctx, -6.1, -4.7, 12.2, 9.4, 2.0);
+        ctx.fillStyle = rgba(fg, 0.14);
+        ctx.fill();
+        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = rgba(fg, 0.88);
+        ctx.stroke();
+
+        roundedRect(ctx, -4.1, 1.4, 8.2, 2.0, 1.0);
+        ctx.fillStyle = rgba(fg, 0.95);
+        ctx.fill();
+    }
+
     onPaint: {
         const ctx = getContext("2d");
         ctx.clearRect(0, 0, width, height);
@@ -846,6 +876,8 @@ Canvas {
         else if (name === "close") drawClose(ctx, color);
         else if (name === "check") drawCheck(ctx, color);
         else if (name === "apps") drawApps(ctx, color);
+        else if (name === "topBar") drawTopBar(ctx, color);
+        else if (name === "dock") drawDock(ctx, color);
 
         ctx.restore();
     }

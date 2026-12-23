@@ -54,7 +54,8 @@ QtObject {
         if (menuWin) menuWin.closeMenu();
         let t = (tab && tab.length > 0) ? String(tab) : "general";
         const low = t.toLowerCase();
-        if (low === "bardock" || low === "dock" || low === "bar") t = "barDock";
+        if (low === "bardock" || low === "bar" || low === "topbar") t = "bar";
+        else if (low === "dock" || low === "taskbar") t = "dock";
         else if (low === "nightlight" || low === "night") t = "nightLight";
         else if (low === "screenshot" || low === "screenshots") t = "screenshots";
         else if (low === "template" || low === "templates") t = "templates";

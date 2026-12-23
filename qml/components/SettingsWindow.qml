@@ -37,7 +37,8 @@ Window {
         const list = [
             { id: "general", label: "General", icon: "settings" },
             { id: "appearance", label: "Appearance", icon: "themeSwitch" },
-            { id: "barDock", label: "Bar & Dock", icon: "customize" },
+            { id: "bar", label: "Top Bar", icon: "topBar" },
+            { id: "dock", label: "Dock", icon: "dock" },
             { id: "wallpapers", label: "Wallpapers", icon: "wallpaper" },
             { id: "templates", label: "Templates", icon: "brightness" },
             { id: "nightLight", label: "Night Light", icon: "moon" },
@@ -54,7 +55,8 @@ Window {
     readonly property var shellTabFallbackKeys: ({
         general:     "general clock 24 hour time launcher usage typography ui font mono font startup",
         appearance:  "appearance dark light mode theme polarity material 3 palette colors scheme visualizer spectrum fft bars media font",
-        barDock:     "bar dock top bar mode auto hide popup floating height position margin spacing opacity radius border clock seconds date format workspaces empty scratchpads scroll media artist width play visualizer status network bluetooth audio volume battery percentage notifications bell badge tray icon size keyboard layout",
+        bar:         "bar top bar floating height position margin spacing opacity radius border clock seconds date format strftime workspaces empty scratchpads scroll media artist width play visualizer status network bluetooth audio volume battery percentage notifications bell badge tray icon size keyboard layout",
+        dock:        "dock taskbar mode auto hide popup always visible tooltips pinned apps",
         wallpapers:  "wallpapers wallpaper background image picker folder awww transitions",
         templates:   "templates noctalia themes apps chromium kitty hyprland colors",
         nightLight:  "night light temperature kelvin warmth blue light schedule sunset gamma",
@@ -92,7 +94,8 @@ Window {
         switch (tabId) {
             case "general": return tabGeneral;
             case "appearance": return tabAppearance;
-            case "barDock": return tabBarDock;
+            case "bar": return tabBar;
+            case "dock": return tabDock;
             case "wallpapers": return tabWallpapers;
             case "templates": return tabTemplates;
             case "nightLight": return tabNightLight;
@@ -287,7 +290,8 @@ Window {
         return [
             { id: "general",     item: tabGeneral },
             { id: "appearance",  item: tabAppearance },
-            { id: "barDock",     item: tabBarDock },
+            { id: "bar",         item: tabBar },
+            { id: "dock",        item: tabDock },
             { id: "wallpapers",  item: tabWallpapers },
             { id: "templates",   item: tabTemplates },
             { id: "nightLight",  item: tabNightLight },
@@ -465,7 +469,8 @@ Window {
         }
         let id = String(tabId || "general");
         const low = id.toLowerCase();
-        if (low === "bardock" || low === "dock" || low === "bar") id = "barDock";
+        if (low === "bardock" || low === "bar" || low === "topbar") id = "bar";
+        else if (low === "dock" || low === "taskbar") id = "dock";
         else if (low === "nightlight" || low === "night") id = "nightLight";
         else if (low === "screenshot" || low === "screenshots") id = "screenshots";
         else if (low === "template" || low === "templates") id = "templates";
@@ -878,9 +883,15 @@ Window {
                                 Layout.fillWidth: true
                             }
 
-                            BarDockTab {
-                                id: tabBarDock
-                                visible: win.searching ? (win._matchedTabIds.indexOf("barDock") !== -1) : (win.activeTab === "barDock")
+                            BarTab {
+                                id: tabBar
+                                visible: win.searching ? (win._matchedTabIds.indexOf("bar") !== -1) : (win.activeTab === "bar")
+                                Layout.fillWidth: true
+                            }
+
+                            DockTab {
+                                id: tabDock
+                                visible: win.searching ? (win._matchedTabIds.indexOf("dock") !== -1) : (win.activeTab === "dock")
                                 Layout.fillWidth: true
                             }
 
