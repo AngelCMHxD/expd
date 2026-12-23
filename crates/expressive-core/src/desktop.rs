@@ -325,12 +325,17 @@ pub fn launch_desktop_app(app: &DesktopApp, files: &[String]) {
     if argv.is_empty() {
         return;
     }
+    let ts_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
     let unit = format!(
-        "expressive-app-{}",
+        "expressive-app-{}-{}",
         app.id
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect::<String>()
+            .collect::<String>(),
+        ts_ms
     );
     let spawned = std::process::Command::new("systemd-run")
         .args(["--user", "--scope", "--unit", &unit, "--"])
@@ -339,13 +344,31 @@ pub fn launch_desktop_app(app: &DesktopApp, files: &[String]) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
-    if spawned.is_err() {
-        let _ = std::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+    match spawned {
+        Ok(mut child) => {
+            let started = std::time::Instant::now();
+            std::thread::spawn(move || {
+                if let Ok(status) = child.wait() {
+                    if !status.success() && started.elapsed() < std::time::Duration::from_millis(250)
+                    {
+                        let _ = std::process::Command::new(&argv[0])
+                            .args(&argv[1..])
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn();
+                    }
+                }
+            });
+        }
+        Err(_) => {
+            let _ = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
     }
 }
 
