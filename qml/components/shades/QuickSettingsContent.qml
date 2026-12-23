@@ -590,13 +590,14 @@ Item {
                         onClicked: dynSlot.triggerToggle()
                     }
 
-                    // Compact (1x1): circular icon pill with hover tooltip
+                    // Compact (1x1): circular icon pill morphing to squircle when active
                     Rectangle {
                         visible: !dynSlot.isWide
                         anchors.fill: parent
-                        radius: height / 2
+                        radius: dynSlot.isActive ? 18 : (height / 2)
                         color: dynSlot.isActive ? Theme.primaryContainer : Theme.surfaceContainerHigh
                         scale: compactM.pressed ? 0.92 : 1.0
+                        Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 } }
                         Behavior on color { ColorAnimation { duration: Motion.fast } }
                         Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
 
