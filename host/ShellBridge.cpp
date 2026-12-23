@@ -83,6 +83,17 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "templates") {
         m_templates = doc.object().toVariantMap();
         emit templatesChanged();
+    } else if (topic == "compositor") {
+        const QVariantMap next = doc.object().toVariantMap();
+        if (!next.value(QStringLiteral("ok"), true).toBool() && !m_compositor.isEmpty()) {
+            m_compositor.insert(QStringLiteral("ok"), false);
+            m_compositor.insert(QStringLiteral("saved"), false);
+            m_compositor.insert(QStringLiteral("error"), next.value(QStringLiteral("error")));
+            m_compositor.insert(QStringLiteral("_errSeq"), m_compositor.value(QStringLiteral("_errSeq")).toInt() + 1);
+        } else {
+            m_compositor = next;
+        }
+        emit compositorChanged();
     } else if (topic == "umbriel") {
         m_umbriel = doc.object().toVariantMap();
         emit umbrielChanged();

@@ -17,6 +17,7 @@ class ShellBridge : public QObject
     Q_PROPERTY(QVariantMap config READ config NOTIFY configChanged)
     Q_PROPERTY(QVariantMap deps READ deps NOTIFY depsChanged)
     Q_PROPERTY(QVariantMap templates READ templates NOTIFY templatesChanged)
+    Q_PROPERTY(QVariantMap compositor READ compositor NOTIFY compositorChanged)
     Q_PROPERTY(QVariantMap umbriel READ umbriel NOTIFY umbrielChanged)
     Q_PROPERTY(QVariantMap audio READ audio NOTIFY audioChanged)
     Q_PROPERTY(QVariantList spectrum READ spectrum NOTIFY spectrumChanged)
@@ -51,6 +52,7 @@ public:
     QVariantMap config() const { return m_config; }
     QVariantMap deps() const { return m_deps; }
     QVariantMap templates() const { return m_templates; }
+    QVariantMap compositor() const { return m_compositor; }
     QVariantMap umbriel() const { return m_umbriel; }
     QVariantMap audio() const { return m_audio; }
     QVariantList spectrum() const { return m_spectrum; }
@@ -89,6 +91,7 @@ signals:
     void configChanged();
     void depsChanged();
     void templatesChanged();
+    void compositorChanged();
     void umbrielChanged();
     void audioChanged();
     void spectrumChanged();
@@ -134,6 +137,7 @@ private:
     QVariantMap m_config;
     QVariantMap m_deps;
     QVariantMap m_templates;
+    QVariantMap m_compositor;
     QVariantMap m_umbriel;
     QVariantMap m_audio;
     QVariantList m_spectrum;

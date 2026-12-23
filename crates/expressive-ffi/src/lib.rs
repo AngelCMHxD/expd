@@ -465,6 +465,17 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     sink.emit("palette", &palette_json(&Palette::load(cfg.appearance.dark_mode)));
     sink.emit("config", &config_json(&cfg));
     sink.emit("deps", &deps_json(""));
+    {
+        let comp_sink = sink.clone();
+        rt.spawn(async move {
+            let state = tokio::task::spawn_blocking(
+                expressive_core::compositor_config::read_compositor_state,
+            )
+            .await
+            .unwrap_or_else(|_| json!({ "ok": false, "available": false }));
+            comp_sink.emit("compositor", &state);
+        });
+    }
     sink.emit("apps", &apps_json(&catalog));
 
     let cfg_arc = Arc::new(Mutex::new(cfg));
@@ -1740,6 +1751,38 @@ pub extern "C" fn es_core_dispatch(
                 })
                 .await;
             });
+        }
+
+        // Compositor configuration (modular adapter; currently Umbriel)
+        "compositor.read" => {
+            let sink = core.sink.clone();
+            h.spawn(async move {
+                let state = tokio::task::spawn_blocking(
+                    expressive_core::compositor_config::read_compositor_state,
+                )
+                .await
+                .unwrap_or_else(|_| json!({ "ok": false, "available": false }));
+                sink.emit("compositor", &state);
+            });
+        }
+        "compositor.patch" => {
+            let sink = core.sink.clone();
+            let patch = payload.clone();
+            h.spawn(async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    expressive_core::compositor_config::apply_compositor_patch(&patch)
+                })
+                .await
+                .unwrap_or_else(|_| json!({ "ok": false, "error": "Compositor config task failed" }));
+                sink.emit("compositor", &res);
+            });
+        }
+        "compositor.openConfig" => {
+            if let Some(adapter) = expressive_core::compositor_config::active_adapter()
+                && let Some(path) = adapter.config_path()
+            {
+                let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+            }
         }
 
         // Screen recording (wf-recorder)
