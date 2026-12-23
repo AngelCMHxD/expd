@@ -662,9 +662,30 @@ ColumnLayout {
             }
             readonly property var activePillItem: subTabRep.count > activeIndex ? subTabRep.itemAt(activeIndex) : null
 
+            // Layer 0: inactive pill backgrounds (always behind the gliding active pill)
+            Row {
+                z: 0
+                y: 1
+                spacing: 6
+
+                Repeater {
+                    model: root.subTabs
+                    delegate: Rectangle {
+                        required property var modelData
+                        required property int index
+                        readonly property var refItem: subTabRep.count > index ? subTabRep.itemAt(index) : null
+                        height: 30
+                        width: refItem ? refItem.width : 64
+                        radius: 15
+                        color: Theme.surfaceContainerHigh
+                    }
+                }
+            }
+
+            // Layer 1: spring-gliding colorful active pill
             Rectangle {
                 id: glidingSubPill
-                z: 0
+                z: 1
                 visible: subTabTrack.activePillItem !== null
                 x: subTabTrack.activePillItem ? subTabTrack.activePillItem.x : 0
                 y: 1
@@ -677,9 +698,10 @@ ColumnLayout {
                 Behavior on width { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.4 } }
             }
 
+            // Layer 2: transparent interactive labels & hover overlay
             Row {
                 id: subTabRow
-                z: 1
+                z: 2
                 y: 1
                 spacing: 6
 
@@ -692,7 +714,7 @@ ColumnLayout {
                         height: 30
                         width: stTxt.implicitWidth + 22
                         radius: 15
-                        color: sel ? "transparent" : Theme.surfaceContainerHigh
+                        color: "transparent"
                         scale: stM.pressed ? 0.94 : 1.0
                         Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping; epsilon: 0.002 } }
 
