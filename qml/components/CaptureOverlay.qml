@@ -206,7 +206,7 @@ LayerWindow {
     function eraseNear(px, py) {
         const thresh = 20;
         const next = [];
-        let changed = false;
+        const removed = [];
         for (let i = 0; i < annotations.length; i++) {
             const s = annotations[i];
             let hit = false;
@@ -223,11 +223,12 @@ LayerWindow {
                     || Math.hypot(s.x1 - px, s.y1 - py) < thresh
                     || Math.hypot(s.x2 - px, s.y2 - py) < thresh;
             }
-            if (hit) changed = true;
+            if (hit) removed.push(s);
             else next.push(s);
         }
-        if (changed) {
+        if (removed.length > 0) {
             annotations = next;
+            redoStack = redoStack.concat(removed);
             annoCanvas.requestPaint();
         }
     }
@@ -432,6 +433,16 @@ LayerWindow {
             }
         }
         Keys.onPressed: event => {
+            if (!capWin.textInputActive && capWin.mode === "screenshot" && (event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C) {
+                capWin.commitScreenshot(false, true);
+                event.accepted = true;
+                return;
+            }
+            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_Y) {
+                capWin.redoAnnotation();
+                event.accepted = true;
+                return;
+            }
             if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_Z) {
                 if (event.modifiers & Qt.ShiftModifier) capWin.redoAnnotation();
                 else capWin.undoAnnotation();
@@ -558,11 +569,19 @@ LayerWindow {
 
         // Main pointer handler (selection / annotations / eyedropper / colorpicker)
         MouseArea {
+            id: mainMouse
             anchors.fill: parent
             hoverEnabled: true
             enabled: capWin.ready
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             cursorShape: Qt.CrossCursor
+
+            property bool movingSelection: false
+            property bool cancelledByRightClick: false
+            property real moveOffX: 0
+            property real moveOffY: 0
+            property real lastMouseX: 0
+            property real lastMouseY: 0
 
             onEntered: {
                 root.forceActiveFocus();
@@ -582,6 +601,8 @@ LayerWindow {
             onPressed: mouse => {
                 capWin.hoverX = mouse.x;
                 capWin.hoverY = mouse.y;
+                lastMouseX = mouse.x;
+                lastMouseY = mouse.y;
                 if (capWin.colorPickerOpen) capWin.colorPickerOpen = false;
                 if (capWin.delayPopupOpen) capWin.delayPopupOpen = false;
                 if (capWin.textInputActive) { capWin.commitTextInput(); return; }
@@ -594,20 +615,49 @@ LayerWindow {
                     return;
                 }
 
+                if (mouse.button === Qt.RightButton) {
+                    if (mouse.buttons & Qt.LeftButton) {
+                        cancelledByRightClick = true;
+                        if (capWin.currentStroke) {
+                            capWin.currentStroke = null;
+                            annoCanvas.requestPaint();
+                        } else if (capWin.selecting || movingSelection) {
+                            capWin.selecting = false;
+                            movingSelection = false;
+                            capWin.hasSelection = false;
+                            capWin.selW = 0;
+                            capWin.selH = 0;
+                        }
+                        return;
+                    }
+                    capWin.closeClean();
+                    return;
+                }
+
                 if (mouse.button !== Qt.LeftButton) return;
+                cancelledByRightClick = false;
 
                 const t = capWin.mode === "record" ? "select" : capWin.activeTool;
                 if (t === "select") {
-                    capWin.springEnabled = false;
-                    capWin.selecting = true;
-                    capWin.hasSelection = true;
-                    capWin.startX = mouse.x;
-                    capWin.startY = mouse.y;
-                    capWin.selX = mouse.x;
-                    capWin.selY = mouse.y;
-                    capWin.selW = 0;
-                    capWin.selH = 0;
-                    capWin.springEnabled = true;
+                    if (capWin.hasSelection
+                        && mouse.x >= capWin.selX && mouse.x <= capWin.selX + capWin.selW
+                        && mouse.y >= capWin.selY && mouse.y <= capWin.selY + capWin.selH) {
+                        movingSelection = true;
+                        moveOffX = mouse.x - capWin.selX;
+                        moveOffY = mouse.y - capWin.selY;
+                    } else {
+                        movingSelection = false;
+                        capWin.springEnabled = false;
+                        capWin.selecting = true;
+                        capWin.hasSelection = true;
+                        capWin.startX = mouse.x;
+                        capWin.startY = mouse.y;
+                        capWin.selX = mouse.x;
+                        capWin.selY = mouse.y;
+                        capWin.selW = 0;
+                        capWin.selH = 0;
+                        capWin.springEnabled = true;
+                    }
                 } else if (t === "eraser") {
                     capWin.eraseNear(mouse.x, mouse.y);
                 } else if (t === "text") {
@@ -642,7 +692,35 @@ LayerWindow {
                     capWin.updateLoupe(mouse.x, mouse.y);
                     return;
                 }
+                if (cancelledByRightClick) {
+                    lastMouseX = mouse.x;
+                    lastMouseY = mouse.y;
+                    return;
+                }
+                if (movingSelection) {
+                    capWin.selX = Math.max(0, Math.min(root.width - capWin.selW, mouse.x - moveOffX));
+                    capWin.selY = Math.max(0, Math.min(root.height - capWin.selH, mouse.y - moveOffY));
+                    lastMouseX = mouse.x;
+                    lastMouseY = mouse.y;
+                    return;
+                }
                 if (capWin.selecting) {
+                    const stepX = mouse.x - lastMouseX;
+                    const stepY = mouse.y - lastMouseY;
+                    lastMouseX = mouse.x;
+                    lastMouseY = mouse.y;
+                    const moveMod = capWin.moveKey === "ctrl"
+                        ? ((mouse.modifiers & Qt.ControlModifier) !== 0)
+                        : ((mouse.modifiers & Qt.ShiftModifier) !== 0);
+                    if (moveMod) {
+                        const newSelX = Math.max(0, Math.min(root.width - capWin.selW, capWin.selX + stepX));
+                        const newSelY = Math.max(0, Math.min(root.height - capWin.selH, capWin.selY + stepY));
+                        capWin.startX += (newSelX - capWin.selX);
+                        capWin.startY += (newSelY - capWin.selY);
+                        capWin.selX = newSelX;
+                        capWin.selY = newSelY;
+                        return;
+                    }
                     const squareMod = capWin.moveKey === "ctrl"
                         ? ((mouse.modifiers & Qt.ShiftModifier) !== 0)
                         : ((mouse.modifiers & Qt.ControlModifier) !== 0);
@@ -659,6 +737,8 @@ LayerWindow {
                     capWin.selH = Math.abs(dy);
                     return;
                 }
+                lastMouseX = mouse.x;
+                lastMouseY = mouse.y;
                 if (!(mouse.buttons & Qt.LeftButton)) return;
                 if (capWin.activeTool === "eraser") {
                     capWin.eraseNear(mouse.x, mouse.y);
@@ -675,7 +755,15 @@ LayerWindow {
                 }
             }
 
-            onReleased: {
+            onReleased: mouse => {
+                if (cancelledByRightClick) {
+                    if (!(mouse.buttons & Qt.LeftButton)) cancelledByRightClick = false;
+                    return;
+                }
+                if (movingSelection) {
+                    movingSelection = false;
+                    return;
+                }
                 if (capWin.selecting) {
                     capWin.selecting = false;
                     if (capWin.selW < 4 || capWin.selH < 4) capWin.hasSelection = false;
