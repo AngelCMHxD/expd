@@ -65,6 +65,11 @@ Item {
     readonly property int wifiStrength: (Core.network && Core.network.wifiStrength !== undefined) ? Core.network.wifiStrength : 0
     readonly property bool ethConnected: Boolean(Core.network && Core.network.ethernetConnected)
     readonly property bool wifiScanning: Boolean(Core.network && Core.network.scanning)
+    readonly property bool wifiHotspotActive: Boolean(Core.network && Core.network.hotspotActive)
+    readonly property string wifiHotspotSsid: (Core.network && Core.network.hotspotSsid) ? Core.network.hotspotSsid : ""
+    readonly property string wifiHotspotPassword: (Core.network && Core.network.hotspotPassword) ? Core.network.hotspotPassword : ""
+    readonly property string wifiConnectingSsid: (Core.network && Core.network.connectingSsid) ? Core.network.connectingSsid : ""
+    readonly property string wifiStatusMsg: (Core.network && Core.network.statusMsg) ? Core.network.statusMsg : ""
 
     readonly property bool btAvailable: Boolean(Core.bluetooth && Core.bluetooth.available)
     readonly property bool btPowered: Boolean(Core.bluetooth && Core.bluetooth.powered)
@@ -149,6 +154,8 @@ Item {
 
     property string pwTargetSsid: ""
     property string pwTargetAp: ""
+    property bool hotspotBarOpen: false
+    onWifiHotspotActiveChanged: if (wifiHotspotActive) hotspotBarOpen = false
 
     function syncWifiModel() {
         const raw = (Core.network && Core.network.networks) ? Core.network.networks : [];
@@ -169,6 +176,7 @@ Item {
                     ssid: n.ssid || "",
                     apPath: n.apPath || "",
                     active: Boolean(n.active),
+                    known: Boolean(n.known),
                     strength: Math.round(n.strength || 0),
                     secured: Boolean(n.secured)
                 });
@@ -176,6 +184,7 @@ Item {
                 if (cur !== target) wifiModel.move(cur, target, 1);
                 wifiModel.setProperty(target, "apPath", n.apPath || "");
                 wifiModel.setProperty(target, "active", Boolean(n.active));
+                wifiModel.setProperty(target, "known", Boolean(n.known));
                 wifiModel.setProperty(target, "strength", Math.round(n.strength || 0));
                 wifiModel.setProperty(target, "secured", Boolean(n.secured));
             }
@@ -783,6 +792,50 @@ Item {
                 }
             }
 
+            // Hotspot toggle button on Wi-Fi subpage
+            Rectangle {
+                id: hotspotHdrBtn
+                visible: qsRoot.activePage === "wifi" && qsRoot.hasWifi && qsRoot.wifiEnabled
+                Layout.preferredWidth: 30
+                Layout.preferredHeight: 30
+                radius: 15
+                color: (qsRoot.wifiHotspotActive || qsRoot.hotspotBarOpen)
+                    ? Theme.primaryContainer
+                    : (hsHdrM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                scale: hsHdrM.pressed ? 0.90 : 1.0
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "󰀃"
+                    color: (qsRoot.wifiHotspotActive || qsRoot.hotspotBarOpen) ? Theme.fgPrimaryContainer : Theme.fgSurface
+                    font.family: Theme.fontMono
+                    font.pixelSize: 15
+                }
+
+                MouseArea {
+                    id: hsHdrM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onContainsMouseChanged: {
+                        if (containsMouse) qsRoot.tooltipRequested(hotspotHdrBtn, qsRoot.wifiHotspotActive ? "Hotspot active" : "Create hotspot");
+                        else qsRoot.tooltipDismissed(hotspotHdrBtn, false);
+                    }
+                    onClicked: {
+                        qsRoot.tooltipDismissed(hotspotHdrBtn, true);
+                        if (qsRoot.wifiHotspotActive) {
+                            Core.dispatch("network.stopHotspot", {});
+                        } else {
+                            qsRoot.pwTargetSsid = "";
+                            qsRoot.hotspotBarOpen = !qsRoot.hotspotBarOpen;
+                            if (qsRoot.hotspotBarOpen) hotspotSsidInput.forceActiveFocus();
+                        }
+                    }
+                }
+            }
+
             // Power toggle pill for Wi-Fi / Bluetooth
             Rectangle {
                 visible: (qsRoot.activePage === "wifi" && qsRoot.hasWifi)
@@ -820,6 +873,324 @@ Item {
             visible: qsRoot.activePage === "wifi"
             Layout.fillWidth: true
             spacing: 6
+
+            // Active Wi-Fi Hotspot status card
+            Rectangle {
+                id: wifiHotspotActiveCard
+                readonly property bool shown: qsRoot.wifiHotspotActive
+                property bool showPassword: false
+                onShownChanged: if (!shown) showPassword = false
+                visible: opacity > 0.01
+                opacity: shown ? 1.0 : 0.0
+                Layout.fillWidth: true
+                Layout.preferredHeight: shown ? 54 : 0
+                clip: true
+                radius: 18
+                color: Theme.primaryContainer
+
+                Behavior on Layout.preferredHeight { SpringAnimation { spring: Motion.morphSpring; damping: 0.78; epsilon: 0.5 } }
+                Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 10
+                    spacing: 8
+
+                    Text {
+                        text: "󰀃"
+                        color: Theme.fgPrimaryContainer
+                        font.family: Theme.fontMono
+                        font.pixelSize: 18
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            text: "Hotspot · " + (qsRoot.wifiHotspotSsid.length > 0 ? qsRoot.wifiHotspotSsid : "Active")
+                            color: Theme.fgPrimaryContainer
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            text: qsRoot.wifiHotspotPassword.length > 0
+                                ? ("Password: " + (wifiHotspotActiveCard.showPassword ? qsRoot.wifiHotspotPassword : "••••••••"))
+                                : "Open hotspot"
+                            color: Theme.alpha(Theme.fgPrimaryContainer, 0.8)
+                            font.family: Theme.fontSans
+                            font.pixelSize: 10
+                        }
+                    }
+
+                    Rectangle {
+                        visible: qsRoot.wifiHotspotPassword.length > 0
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        radius: 14
+                        color: hsRevealM.containsMouse ? Theme.alpha(Theme.fgPrimaryContainer, 0.22) : Theme.alpha(Theme.fgPrimaryContainer, 0.12)
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Text {
+                            anchors.centerIn: parent
+                            text: wifiHotspotActiveCard.showPassword ? "󰈉" : "󰈈"
+                            color: Theme.fgPrimaryContainer
+                            font.family: Theme.fontMono
+                            font.pixelSize: 14
+                        }
+                        MouseArea {
+                            id: hsRevealM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: wifiHotspotActiveCard.showPassword = !wifiHotspotActiveCard.showPassword
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.preferredWidth: stopHsText.implicitWidth + 20
+                        Layout.preferredHeight: 28
+                        radius: 14
+                        color: stopHsM.containsMouse ? Theme.primary : Theme.alpha(Theme.fgPrimaryContainer, 0.14)
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Text {
+                            id: stopHsText
+                            anchors.centerIn: parent
+                            text: "Stop"
+                            color: stopHsM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+                        MouseArea {
+                            id: stopHsM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Core.dispatch("network.stopHotspot", {})
+                        }
+                    }
+                }
+            }
+
+            // Inline Wi-Fi Hotspot creation bar
+            Rectangle {
+                id: wifiHotspotBar
+                readonly property bool shown: qsRoot.hotspotBarOpen && !qsRoot.wifiHotspotActive
+                visible: opacity > 0.01
+                opacity: shown ? 1.0 : 0.0
+                Layout.fillWidth: true
+                Layout.preferredHeight: shown ? (wifiHotspotCol.implicitHeight + 20) : 0
+                clip: true
+                radius: 18
+                color: Theme.surfaceContainerHigh
+                border.width: 1.5
+                border.color: Theme.primary
+
+                Behavior on Layout.preferredHeight { SpringAnimation { spring: Motion.morphSpring; damping: 0.78; epsilon: 0.5 } }
+                Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+
+                ColumnLayout {
+                    id: wifiHotspotCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 10
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Text {
+                            text: "󰀃"
+                            color: Theme.primary
+                            font.family: Theme.fontMono
+                            font.pixelSize: 14
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Create Wi-Fi hotspot"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+                        Rectangle {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                            radius: 11
+                            color: hsCloseM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                            Text { anchors.centerIn: parent; text: "󰅖"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 12 }
+                            MouseArea {
+                                id: hsCloseM
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: qsRoot.hotspotBarOpen = false
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 32
+                        radius: 16
+                        color: Theme.surfaceContainer
+                        TextInput {
+                            id: hotspotSsidInput
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            clip: true
+                            Keys.onReturnPressed: hotspotPwInput.forceActiveFocus()
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: hotspotSsidInput.text.length === 0
+                                text: "Network name (optional)"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Rectangle {
+                            id: hotspotPwBox
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 32
+                            radius: 16
+                            color: Theme.surfaceContainer
+                            property bool showPw: false
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 4
+                                spacing: 4
+                                TextInput {
+                                    id: hotspotPwInput
+                                    Layout.fillWidth: true
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    echoMode: hotspotPwBox.showPw ? TextInput.Normal : TextInput.Password
+                                    color: Theme.fgSurface
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    clip: true
+                                    Keys.onReturnPressed: {
+                                        Core.dispatch("network.startHotspot", {
+                                            ssid: hotspotSsidInput.text,
+                                            password: hotspotPwInput.text
+                                        });
+                                        qsRoot.hotspotBarOpen = false;
+                                    }
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: hotspotPwInput.text.length === 0
+                                        text: "Password (8+ chars, optional)"
+                                        color: Theme.fgSurfaceVariant
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 12
+                                    }
+                                }
+                                Rectangle {
+                                    Layout.preferredWidth: 24
+                                    Layout.preferredHeight: 24
+                                    radius: 12
+                                    color: hsPwEyeM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: hotspotPwBox.showPw ? "󰈉" : "󰈈"
+                                        color: Theme.fgSurfaceVariant
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 13
+                                    }
+                                    MouseArea {
+                                        id: hsPwEyeM
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: hotspotPwBox.showPw = !hotspotPwBox.showPw
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: startHsLabel.implicitWidth + 24
+                            Layout.preferredHeight: 32
+                            radius: 16
+                            color: Theme.primary
+                            scale: startHsM.pressed ? 0.94 : 1.0
+                            Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                            Text {
+                                id: startHsLabel
+                                anchors.centerIn: parent
+                                text: "Start"
+                                color: Theme.fgPrimary
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
+                            MouseArea {
+                                id: startHsM
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    Core.dispatch("network.startHotspot", {
+                                        ssid: hotspotSsidInput.text,
+                                        password: hotspotPwInput.text
+                                    });
+                                    qsRoot.hotspotBarOpen = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Status banner (errors only)
+            Rectangle {
+                readonly property bool shown: qsRoot.wifiStatusMsg.length > 0 && qsRoot.wifiConnectingSsid.length === 0
+                visible: opacity > 0.01
+                opacity: shown ? 1.0 : 0.0
+                Layout.fillWidth: true
+                Layout.preferredHeight: shown ? 30 : 0
+                clip: true
+                radius: 15
+                color: Theme.alpha(Theme.error, 0.22)
+                border.width: 1
+                border.color: Theme.alpha(Theme.error, 0.5)
+
+                Behavior on Layout.preferredHeight { SpringAnimation { spring: Motion.morphSpring; damping: 0.78; epsilon: 0.5 } }
+                Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    spacing: 8
+                    Text { text: "󰀪"; color: Theme.error; font.family: Theme.fontMono; font.pixelSize: 12 }
+                    Text {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        text: qsRoot.wifiStatusMsg
+                        color: Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                }
+            }
 
             Rectangle {
                 id: pwPromptBox
@@ -993,15 +1364,19 @@ Item {
                     required property string ssid
                     required property string apPath
                     required property bool active
+                    required property bool known
                     required property int strength
                     required property bool secured
+                    readonly property bool isConnecting: qsRoot.wifiConnectingSsid === ssid && !active
 
                     width: wifiListView.width
                     height: 46
                     radius: active ? 18 : 14
                     color: active
                         ? Theme.primaryContainer
-                        : (netM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                        : (isConnecting
+                            ? Theme.alpha(Theme.primaryContainer, 0.32)
+                            : (netM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh))
                     scale: netM.pressed ? 0.97 : 1.0
 
                     Behavior on color { ColorAnimation { duration: Motion.fast } }
@@ -1017,7 +1392,7 @@ Item {
                         VectorIcon {
                             name: "wifi"
                             iconSize: 16
-                            color: netTile.active ? Theme.fgPrimaryContainer : Theme.fgSurface
+                            color: netTile.active ? Theme.fgPrimaryContainer : (netTile.isConnecting ? Theme.primary : Theme.fgSurface)
                             stateEnabled: true
                             stateConnected: true
                             stateStrength: netTile.strength
@@ -1033,22 +1408,31 @@ Item {
                                 color: netTile.active ? Theme.fgPrimaryContainer : Theme.fgSurface
                                 font.family: Theme.fontSans
                                 font.pixelSize: 12
-                                font.weight: netTile.active ? Font.DemiBold : Font.Medium
+                                font.weight: (netTile.active || netTile.isConnecting) ? Font.DemiBold : Font.Medium
                             }
                             Text {
-                                visible: netTile.active
-                                text: "Connected · Click to disconnect"
-                                color: Theme.alpha(Theme.fgPrimaryContainer, 0.78)
+                                visible: netTile.active || netTile.isConnecting
+                                text: netTile.isConnecting ? "Connecting..." : "Connected · click to disconnect"
+                                color: netTile.active
+                                    ? Theme.alpha(Theme.fgPrimaryContainer, 0.78)
+                                    : Theme.primary
                                 font.family: Theme.fontSans
                                 font.pixelSize: 10
                             }
                         }
 
                         VectorIcon {
-                            visible: netTile.secured && !netTile.active
+                            visible: netTile.secured && !netTile.active && !netTile.known
                             name: "lock"
                             iconSize: 13
                             color: Theme.fgSurfaceVariant
+                        }
+
+                        Text {
+                            text: netTile.strength + "%"
+                            color: netTile.active ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 10
                         }
                     }
 
@@ -1056,11 +1440,19 @@ Item {
                         id: netM
                         anchors.fill: parent
                         hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
+                        onClicked: mouse => {
                             if (netTile.active) {
                                 Core.dispatch("network.disconnect", {});
-                            } else if (netTile.secured) {
+                            } else if (mouse.button === Qt.RightButton && netTile.secured) {
+                                qsRoot.hotspotBarOpen = false;
+                                qsRoot.pwTargetSsid = netTile.ssid;
+                                qsRoot.pwTargetAp = netTile.apPath;
+                                wifiPwInput.text = "";
+                                wifiPwInput.forceActiveFocus();
+                            } else if (netTile.secured && !netTile.known) {
+                                qsRoot.hotspotBarOpen = false;
                                 qsRoot.pwTargetSsid = netTile.ssid;
                                 qsRoot.pwTargetAp = netTile.apPath;
                                 wifiPwInput.text = "";
