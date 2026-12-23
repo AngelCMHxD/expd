@@ -29,6 +29,8 @@ static QString findQmlRoot(const QString &appDir)
     const QStringList candidates = {
         appDir + QStringLiteral("/qml"),
         appDir + QStringLiteral("/../qml"),
+        appDir + QStringLiteral("/../share/expd/qml"),
+        QStringLiteral("/usr/share/expd/qml"),
         QDir::currentPath() + QStringLiteral("/qml"),
     };
     for (const QString &c : candidates) {

@@ -53,3 +53,8 @@ target_link_libraries(expd PRIVATE
     dl
     m
 )
+
+include(GNUInstallDirs)
+install(TARGETS expd RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/qml/" DESTINATION "${CMAKE_INSTALL_DATADIR}/expd/qml")
+install(FILES "${CMAKE_SOURCE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/expd")
