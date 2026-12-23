@@ -39,6 +39,8 @@ ColumnLayout {
         color: Theme.surfaceContainerLow
         border.width: 1; border.color: Theme.alpha(Theme.outlineVariant, 0.35)
         implicitHeight: col.implicitHeight + 28
+        clip: true
+        Behavior on implicitHeight { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
         ColumnLayout { id: col; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14; spacing: 12 }
     }
 

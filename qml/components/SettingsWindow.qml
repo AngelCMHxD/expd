@@ -104,8 +104,184 @@ Window {
     }
 
     property var _hiddenNodes: []
+    property var _fadeTargets: []
+    property var _highlightedTexts: []
     property var _matchedTabIds: []
     property int _searchMatchCount: 0
+
+    function _escapeHtml(s) {
+        return String(s || "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+    }
+
+    function _fuzzySubseqIndices(text, token) {
+        const s = String(text || "");
+        const low = s.toLowerCase();
+        const tok = String(token || "").toLowerCase();
+        if (!tok) return [];
+        const direct = low.indexOf(tok);
+        if (direct !== -1) {
+            const idxs = [];
+            for (let i = 0; i < tok.length; i++) idxs.push(direct + i);
+            return idxs;
+        }
+        if (tok.length < 2) return null;
+        const idxs = [];
+        let ti = 0;
+        for (let si = 0; si < low.length && ti < tok.length; si++) {
+            if (low[si] === tok[ti]) {
+                idxs.push(si);
+                ti++;
+            }
+        }
+        if (ti < tok.length) return null;
+        const span = idxs[idxs.length - 1] - idxs[0] + 1;
+        if (span > Math.max(10, tok.length * 4 + 4)) return null;
+        return idxs;
+    }
+
+    function _highlightString(raw, tokens) {
+        const s = String(raw || "");
+        if (!s || !tokens || tokens.length === 0) return null;
+        const marked = new Array(s.length);
+        for (let i = 0; i < s.length; i++) marked[i] = false;
+        let anyHit = false;
+        for (let t = 0; t < tokens.length; t++) {
+            const idxs = _fuzzySubseqIndices(s, tokens[t]);
+            if (idxs) {
+                anyHit = true;
+                for (let k = 0; k < idxs.length; k++) marked[idxs[k]] = true;
+            }
+        }
+        if (!anyHit) return null;
+        const colorHex = Theme.primary.toString();
+        let out = "";
+        let i = 0;
+        while (i < s.length) {
+            if (marked[i]) {
+                let j = i;
+                while (j < s.length && marked[j]) j++;
+                out += "<font color=\"" + colorHex + "\"><b>" + _escapeHtml(s.slice(i, j)) + "</b></font>";
+                i = j;
+            } else {
+                let j = i;
+                while (j < s.length && !marked[j]) j++;
+                out += _escapeHtml(s.slice(i, j));
+                i = j;
+            }
+        }
+        return out;
+    }
+
+    function _restoreHighlightedTexts() {
+        for (let i = 0; i < _highlightedTexts.length; i++) {
+            const entry = _highlightedTexts[i];
+            if (entry && entry.node) {
+                entry.node.text = entry.text;
+                entry.node.textFormat = entry.fmt;
+            }
+        }
+        _highlightedTexts = [];
+    }
+
+    function _highlightNodeTexts(rootNode, tokens) {
+        function walk(node, depth) {
+            if (!node || depth > 7) return;
+            if (typeof node.text === "string" && node.text.length > 1 && node.textFormat !== undefined && (!node.children || node.children.length === 0)) {
+                const orig = node.text;
+                const html = _highlightString(orig, tokens);
+                if (html !== null) {
+                    _highlightedTexts.push({ node: node, text: orig, fmt: node.textFormat });
+                    node.textFormat = Text.StyledText;
+                    node.text = html;
+                }
+            }
+            const kids = node.children;
+            if (kids && kids.length !== undefined) {
+                for (let i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
+            }
+        }
+        walk(rootNode, 0);
+    }
+
+    Timer {
+        id: fadeSweepTimer
+        interval: 16
+        repeat: true
+        onTriggered: {
+            const list = win._fadeTargets;
+            const next = [];
+            for (let i = 0; i < list.length; i++) {
+                const entry = list[i];
+                const node = entry.node;
+                if (!node) continue;
+                if (entry.show) {
+                    const op = node.opacity + 0.16;
+                    if (op >= 1.0) {
+                        node.opacity = 1.0;
+                    } else {
+                        node.opacity = op;
+                        next.push(entry);
+                    }
+                } else {
+                    const op = node.opacity - 0.18;
+                    if (op <= 0.0) {
+                        node.visible = false;
+                        node.opacity = 1.0;
+                    } else {
+                        node.opacity = op;
+                        next.push(entry);
+                    }
+                }
+            }
+            win._fadeTargets = next;
+            if (next.length === 0) {
+                fadeSweepTimer.stop();
+            }
+        }
+    }
+
+    function _stopNodeAnim(node) {
+        const next = [];
+        for (let i = 0; i < _fadeTargets.length; i++) {
+            if (_fadeTargets[i].node !== node) next.push(_fadeTargets[i]);
+        }
+        _fadeTargets = next;
+    }
+
+    function _fadeNode(node, show) {
+        if (!node) return;
+        _stopNodeAnim(node);
+        const idx = _hiddenNodes.indexOf(node);
+        const isHidden = idx !== -1;
+
+        if (show) {
+            if (isHidden) _hiddenNodes.splice(idx, 1);
+            if (node.visible && node.opacity >= 0.99 && !isHidden) return;
+            node.visible = true;
+            if (node.opacity >= 0.99) node.opacity = 0.0;
+            _fadeTargets.push({ node: node, show: true });
+            if (!fadeSweepTimer.running) fadeSweepTimer.start();
+        } else {
+            if (isHidden) {
+                if (node.visible) {
+                    node.visible = false;
+                    node.opacity = 1.0;
+                }
+                return;
+            }
+            _hiddenNodes.push(node);
+            if (!node.visible) {
+                node.visible = false;
+                node.opacity = 1.0;
+                return;
+            }
+            _fadeTargets.push({ node: node, show: false });
+            if (!fadeSweepTimer.running) fadeSweepTimer.start();
+        }
+    }
 
     function _allShellTabs() {
         return [
@@ -122,36 +298,31 @@ Window {
     }
 
     function _matchesText(text, tokens) {
-        const hay = String(text || "").toLowerCase();
+        const hay = String(text || "");
         for (let i = 0; i < tokens.length; i++) {
-            if (tokens[i] && hay.indexOf(tokens[i]) === -1) return false;
+            if (tokens[i] && _fuzzySubseqIndices(hay, tokens[i]) === null) return false;
         }
         return true;
     }
 
     function _restoreSearchVisibility() {
+        _restoreHighlightedTexts();
         for (let i = 0; i < _hiddenNodes.length; i++) {
             const node = _hiddenNodes[i];
             if (node) {
+                _stopNodeAnim(node);
+                node.opacity = 1.0;
                 node.visible = true;
             }
         }
         _hiddenNodes = [];
     }
 
-    function _hideNode(node) {
-        if (!node) return;
-        for (let i = 0; i < _hiddenNodes.length; i++) {
-            if (_hiddenNodes[i] === node) return;
-        }
-        _hiddenNodes.push(node);
-        node.visible = false;
-    }
-
     function _applyShellSearch() {
-        _restoreSearchVisibility();
+        _restoreHighlightedTexts();
         const q = searchQuery.trim().toLowerCase();
         if (!q) {
+            _restoreSearchVisibility();
             _matchedTabIds = [];
             _searchMatchCount = 0;
             return;
@@ -169,6 +340,7 @@ Window {
             for (let i = 0; i < kids.length; i++) {
                 const child = kids[i];
                 if (!child) continue;
+                if (child.ignoreGlobalSearch) continue;
                 // Skip tab's own header (first ColumnLayout)
                 if (i === 0 && child.children && child.radius === undefined) continue;
 
@@ -180,14 +352,15 @@ Window {
                     let cardHasRowMatch = false;
                     let cardTitle = "";
                     const actualRows = [];
+                    const rowStates = [];
 
                     for (let r = 0; r < rows.length; r++) {
                         const row = rows[r];
                         if (!row) continue;
                         // Hairline divider
-                        const isDivider = (row.height !== undefined && row.height <= 2 && row.radius === undefined && row.children && row.children.length === 0);
+                        const isDivider = (row.height !== undefined && row.height <= 2 && row.implicitHeight <= 2 && row.radius === 0 && row.children && row.children.length === 0);
                         if (isDivider) {
-                            _hideNode(row);
+                            _fadeNode(row, false);
                             continue;
                         }
                         // Plain Text heading inside card
@@ -197,33 +370,37 @@ Window {
                         }
                         actualRows.push(row);
                         const rowText = collectSearchText(row) + " " + cardTitle;
-                        if (_matchesText(rowText, tokens)) {
-                            cardHasRowMatch = true;
-                        } else {
-                            _hideNode(row);
-                        }
+                        const hit = _matchesText(rowText, tokens);
+                        rowStates.push(hit);
+                        if (hit) cardHasRowMatch = true;
                     }
 
                     if (!cardHasRowMatch && actualRows.length > 0 && _matchesText(cardTitle, tokens)) {
-                        // Query matched the card title itself -> keep its rows visible
-                        for (let r = 0; r < actualRows.length; r++) {
-                            const idx = _hiddenNodes.indexOf(actualRows[r]);
-                            if (idx !== -1) _hiddenNodes.splice(idx, 1);
-                            actualRows[r].visible = true;
-                        }
+                        // Query matched the card title itself -> keep all its rows visible
+                        for (let r = 0; r < rowStates.length; r++) rowStates[r] = true;
                         cardHasRowMatch = true;
                     }
 
                     if (cardHasRowMatch) {
                         tabHasMatch = true;
+                        for (let r = 0; r < actualRows.length; r++) {
+                            _fadeNode(actualRows[r], rowStates[r]);
+                            if (rowStates[r]) _highlightNodeTexts(actualRows[r], tokens);
+                        }
+                        _fadeNode(child, true);
                     } else {
-                        _hideNode(child);
+                        for (let r = 0; r < actualRows.length; r++) {
+                            _stopNodeAnim(actualRows[r]);
+                            actualRows[r].opacity = 1.0;
+                            actualRows[r].visible = true;
+                            const hIdx = _hiddenNodes.indexOf(actualRows[r]);
+                            if (hIdx !== -1) _hiddenNodes.splice(hIdx, 1);
+                        }
+                        _fadeNode(child, false);
                     }
                 } else {
                     const childHit = _matchesText(collectSearchText(child), tokens);
-                    if (!childHit) {
-                        _hideNode(child);
-                    }
+                    _fadeNode(child, childHit);
                 }
             }
 
@@ -235,7 +412,35 @@ Window {
         _searchMatchCount = matchedIds.length;
     }
 
-    onSearchQueryChanged: Qt.callLater(_applyShellSearch)
+    onSearchingChanged: {
+        if (searching && (!Core.templates || !Core.templates.items || Core.templates.items.length === 0)) {
+            Core.dispatch("templates.list", {});
+        }
+        searchPaneAnim.restart();
+    }
+
+    Connections {
+        target: Core
+        function onTemplatesChanged() {
+            if (win.searching) Qt.callLater(win._applyShellSearch);
+        }
+    }
+
+    Timer {
+        id: searchDebounceTimer
+        interval: 120
+        repeat: false
+        onTriggered: win._applyShellSearch()
+    }
+
+    onSearchQueryChanged: {
+        if (!searching) {
+            searchDebounceTimer.stop();
+            _applyShellSearch();
+        } else {
+            searchDebounceTimer.restart();
+        }
+    }
 
     function tabMatchesQuery(tabId) {
         if (!searching) return false;
@@ -399,11 +604,16 @@ Window {
                             }
 
                             Rectangle {
-                                visible: sidebarSearchInput.text.length > 0
+                                readonly property bool shown: sidebarSearchInput.text.length > 0
+                                visible: opacity > 0.01
+                                opacity: shown ? 1.0 : 0.0
+                                scale: shown ? 1.0 : 0.7
                                 Layout.preferredWidth: 18
                                 Layout.preferredHeight: 18
                                 radius: 9
                                 color: clrSideM.containsMouse ? Theme.alpha(Theme.fgSurface, 0.14) : "transparent"
+                                Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+                                Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.002 } }
                                 Text { anchors.centerIn: parent; text: "×"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 12 }
                                 MouseArea {
                                     id: clrSideM
@@ -427,12 +637,16 @@ Window {
                         Rectangle {
                             id: activeNavPill
                             z: 0
-                            visible: !win.searching
+                            visible: opacity > 0.01
+                            opacity: win.searching ? 0.0 : 1.0
+                            scale: win.searching ? 0.94 : 1.0
                             width: parent.width
                             height: 38
                             radius: 19
                             color: Theme.primaryContainer
                             y: win.activeTabIndex * 44
+                            Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                            Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.002 } }
 
                             Behavior on y {
                                 SpringAnimation {
@@ -563,6 +777,12 @@ Window {
                     NumberAnimation { target: pageScroll; property: "opacity"; from: 0.25; to: 1.0; duration: 150; easing.type: Easing.OutQuad }
                 }
 
+                ParallelAnimation {
+                    id: searchPaneAnim
+                    NumberAnimation { target: pageSlide; property: "y"; from: 8; to: 0; duration: 190; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: pageScroll; property: "opacity"; from: 0.45; to: 1.0; duration: 170; easing.type: Easing.OutCubic }
+                }
+
                 ScrollView {
                     id: pageScroll
                     anchors.fill: parent
@@ -587,12 +807,20 @@ Window {
                             anchors.top: parent.top
                             anchors.margins: 24
                             spacing: win.searching ? 28 : 16
+                            transform: Translate { id: tabHostSlide; y: 0 }
+                            Behavior on spacing { NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
 
                             // Header shown on right pane when sidebar search switches to "All" results mode
                             RowLayout {
-                                visible: win.searching
+                                id: allResultsHeader
+                                visible: opacity > 0.01 || Layout.preferredHeight > 0.5
+                                opacity: win.searching ? 1.0 : 0.0
                                 Layout.fillWidth: true
+                                Layout.preferredHeight: win.searching ? implicitHeight : 0
+                                clip: true
                                 spacing: 10
+                                Behavior on opacity { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+                                Behavior on Layout.preferredHeight { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
@@ -665,6 +893,7 @@ Window {
 
                             TemplatesTab {
                                 id: tabTemplates
+                                hideDividers: win.searching
                                 visible: win.searching ? (win._matchedTabIds.indexOf("templates") !== -1) : (win.activeTab === "templates")
                                 Layout.fillWidth: true
                                 onOpenWallpapers: win.requestOpenOverlay("wallpapers")
@@ -703,9 +932,19 @@ Window {
                             }
 
                             Rectangle {
-                                visible: win.searching && win.matchingTabCount === 0
+                                id: emptyShellSearch
+                                readonly property bool shown: win.searching && win.matchingTabCount === 0
+                                visible: opacity > 0.01
+                                opacity: shown ? 1.0 : 0.0
+                                scale: shown ? 1.0 : 0.94
+                                transform: Translate {
+                                    y: emptyShellSearch.shown ? 0 : 8
+                                    Behavior on y { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.2 } }
+                                }
+                                Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.002 } }
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 120
+                                Layout.preferredHeight: shown ? 120 : 0
                                 radius: 18
                                 color: Theme.surfaceContainerLow
                                 border.width: 1

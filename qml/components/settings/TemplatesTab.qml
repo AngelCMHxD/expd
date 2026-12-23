@@ -10,6 +10,7 @@ ColumnLayout {
 
     property string searchQuery: ""
     property string activeFilter: "all"
+    property bool hideDividers: false
 
     readonly property var cfg: Core.config || ({})
     readonly property var enabledList: (cfg.enabledTemplates && cfg.enabledTemplates.length !== undefined) ? cfg.enabledTemplates : []
@@ -110,6 +111,8 @@ ColumnLayout {
         color: Theme.surfaceContainerLow
         border.width: 1; border.color: Theme.alpha(Theme.outlineVariant, 0.35)
         implicitHeight: col.implicitHeight + 28
+        clip: true
+        Behavior on implicitHeight { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
         ColumnLayout { id: col; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14; spacing: 12 }
     }
 
@@ -122,6 +125,8 @@ ColumnLayout {
 
     // Search bar
     Rectangle {
+        readonly property bool ignoreGlobalSearch: true
+        visible: !root.hideDividers
         Layout.fillWidth: true
         Layout.preferredHeight: 36
         radius: 18
@@ -177,6 +182,8 @@ ColumnLayout {
 
     // Category filter chips
     Flickable {
+        readonly property bool ignoreGlobalSearch: true
+        visible: !root.hideDividers
         Layout.fillWidth: true
         Layout.preferredHeight: 28
         contentWidth: chipRow.implicitWidth
@@ -228,7 +235,8 @@ ColumnLayout {
 
     // Empty state
     SettingCard {
-        visible: root.filteredItems.length === 0
+        readonly property bool ignoreGlobalSearch: true
+        visible: root.filteredItems.length === 0 && !root.hideDividers
         Text {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
@@ -258,7 +266,7 @@ ColumnLayout {
                 spacing: 10
 
                 Rectangle {
-                    visible: index > 0
+                    visible: index > 0 && !root.hideDividers
                     Layout.fillWidth: true
                     Layout.preferredHeight: 1
                     color: Theme.alpha(Theme.outlineVariant, 0.28)
@@ -307,6 +315,8 @@ ColumnLayout {
                             elide: Text.ElideRight
                         }
                     }
+
+                    Item { Layout.fillWidth: true }
 
                     TogglePill {
                         checked: tplOn

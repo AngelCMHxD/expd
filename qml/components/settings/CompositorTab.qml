@@ -12,6 +12,8 @@ ColumnLayout {
     property string searchQuery: ""
     readonly property string normalizedQuery: searchQuery.trim().toLowerCase()
     readonly property bool searching: normalizedQuery.length > 0
+    property bool searchAnimEnabled: false
+    readonly property bool animateSearch: searching || searchAnimEnabled
     property bool hasSearchResults: true
     property int _searchRev: 0
     property bool recordingKeys: false
@@ -79,6 +81,85 @@ ColumnLayout {
         "tiling":       ["layout", "scrolling", "dwindle", "master", "stacking"]
     })
 
+    function escapeHtml(s) {
+        return String(s || "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+    }
+
+    function fuzzySubseqIndices(text, token) {
+        const s = String(text || "");
+        const low = s.toLowerCase();
+        const tok = String(token || "").toLowerCase();
+        if (!tok) return [];
+        const direct = low.indexOf(tok);
+        if (direct !== -1) {
+            const idxs = [];
+            for (let i = 0; i < tok.length; i++) idxs.push(direct + i);
+            return idxs;
+        }
+        // Only run subsequence fuzzy match for tokens >= 2 chars to reduce noise
+        if (tok.length < 2) return null;
+        const idxs = [];
+        let ti = 0;
+        let maxGap = 0;
+        let lastPos = -1;
+        for (let si = 0; si < low.length && ti < tok.length; si++) {
+            if (low[si] === tok[ti]) {
+                if (lastPos !== -1) {
+                    const gap = si - lastPos - 1;
+                    if (gap > maxGap) maxGap = gap;
+                }
+                idxs.push(si);
+                lastPos = si;
+                ti++;
+            }
+        }
+        if (ti < tok.length) return null;
+        // Reject wildly scattered matches (span > 4x token length + 4)
+        const span = idxs[idxs.length - 1] - idxs[0] + 1;
+        if (span > Math.max(10, tok.length * 4 + 4)) return null;
+        return idxs;
+    }
+
+    function highlightText(raw) {
+        const s = String(raw || "");
+        if (!searching || !s) return escapeHtml(s);
+        const tokens = normalizedQuery.split(/\s+/).filter(t => t.length > 0);
+        if (tokens.length === 0) return escapeHtml(s);
+
+        const marked = new Array(s.length);
+        for (let i = 0; i < s.length; i++) marked[i] = false;
+        let anyHit = false;
+        for (let t = 0; t < tokens.length; t++) {
+            const idxs = fuzzySubseqIndices(s, tokens[t]);
+            if (idxs) {
+                anyHit = true;
+                for (let k = 0; k < idxs.length; k++) marked[idxs[k]] = true;
+            }
+        }
+        if (!anyHit) return escapeHtml(s);
+
+        const colorHex = Theme.primary.toString();
+        let out = "";
+        let i = 0;
+        while (i < s.length) {
+            if (marked[i]) {
+                let j = i;
+                while (j < s.length && marked[j]) j++;
+                out += "<font color=\"" + colorHex + "\"><b>" + escapeHtml(s.slice(i, j)) + "</b></font>";
+                i = j;
+            } else {
+                let j = i;
+                while (j < s.length && !marked[j]) j++;
+                out += escapeHtml(s.slice(i, j));
+                i = j;
+            }
+        }
+        return out;
+    }
+
     function matchesSearch(haystack) {
         if (!searching) return true;
         const text = String(haystack || "").toLowerCase();
@@ -86,7 +167,7 @@ ColumnLayout {
         for (let i = 0; i < tokens.length; i++) {
             const tok = tokens[i];
             if (!tok) continue;
-            if (text.indexOf(tok) !== -1) continue;
+            if (fuzzySubseqIndices(text, tok) !== null) continue;
             let synHit = false;
             const directSyns = searchSynonyms[tok];
             if (directSyns && directSyns.length !== undefined) {
@@ -163,7 +244,16 @@ ColumnLayout {
         hasSearchResults = any;
     }
 
+    Timer {
+        id: searchAnimHoldTimer
+        interval: 340
+        repeat: false
+        onTriggered: root.searchAnimEnabled = false
+    }
+
     onNormalizedQueryChanged: {
+        searchAnimEnabled = true;
+        searchAnimHoldTimer.restart();
         _searchRev += 1;
         Qt.callLater(refreshSearchStatus);
     }
@@ -308,13 +398,23 @@ ColumnLayout {
             if (hasRows) return anyRow;
             return root.matchesSearch(root.collectSearchText(scard));
         }
-        visible: baseVisible && searchMatch
+        readonly property bool shown: baseVisible && searchMatch
+        visible: root.animateSearch ? (opacity > 0.01 || Layout.preferredHeight > 0.5) : shown
+        opacity: shown ? 1.0 : 0.0
+        scale: shown ? 1.0 : 0.97
+        clip: root.animateSearch && opacity < 0.99
         Layout.fillWidth: true
+        Layout.minimumHeight: 0
+        Layout.preferredHeight: shown ? (col.implicitHeight + 28) : 0
         radius: 18
         color: Theme.surfaceContainerLow
         border.width: 1
         border.color: Theme.alpha(Theme.outlineVariant, 0.35)
         implicitHeight: col.implicitHeight + 28
+
+        Behavior on opacity { enabled: root.animateSearch; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+        Behavior on scale { enabled: root.animateSearch; NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+        Behavior on Layout.preferredHeight { enabled: root.animateSearch; NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
 
         ColumnLayout {
             id: col
@@ -326,7 +426,8 @@ ColumnLayout {
 
             Text {
                 visible: title.length > 0
-                text: title
+                textFormat: Text.StyledText
+                text: root.highlightText(title)
                 color: Theme.primary
                 font.family: Theme.fontSans
                 font.pixelSize: 12
@@ -376,6 +477,8 @@ ColumnLayout {
             return !root.searching || root.matchesSearch(tr.label + " " + tr.subtitle);
         }
         visible: rowMatches
+        opacity: rowMatches ? 1.0 : 0.0
+        Behavior on opacity { enabled: root.animateSearch; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
         signal toggled(bool next)
         Layout.fillWidth: true
         spacing: 12
@@ -386,7 +489,8 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
-                text: tr.label
+                textFormat: Text.StyledText
+                text: root.highlightText(tr.label)
                 color: Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 13
@@ -396,7 +500,8 @@ ColumnLayout {
                 visible: tr.subtitle.length > 0
                 Layout.fillWidth: true
                 elide: Text.ElideRight
-                text: tr.subtitle
+                textFormat: Text.StyledText
+                text: root.highlightText(tr.subtitle)
                 color: Theme.fgSurfaceVariant
                 font.family: Theme.fontSans
                 font.pixelSize: 11
@@ -429,12 +534,15 @@ ColumnLayout {
             return root.matchesSearch(text);
         }
         visible: rowMatches
+        opacity: rowMatches ? 1.0 : 0.0
+        Behavior on opacity { enabled: root.animateSearch; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
         signal selected(string value)
         Layout.fillWidth: true
         spacing: 6
 
         Text {
-            text: sr.label
+            textFormat: Text.StyledText
+            text: root.highlightText(sr.label)
             color: Theme.fgSurface
             font.family: Theme.fontSans
             font.pixelSize: 13
@@ -513,6 +621,8 @@ ColumnLayout {
             return !root.searching || root.matchesSearch(st.label + " " + st.suffix);
         }
         visible: rowMatches
+        opacity: rowMatches ? 1.0 : 0.0
+        Behavior on opacity { enabled: root.animateSearch; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
         signal valueChangedRequest(real nextVal)
         Layout.fillWidth: true
         spacing: 10
@@ -563,7 +673,8 @@ ColumnLayout {
         Text {
             Layout.fillWidth: true
             elide: Text.ElideRight
-            text: st.label
+            textFormat: Text.StyledText
+            text: root.highlightText(st.label)
             color: Theme.fgSurface
             font.family: Theme.fontSans
             font.pixelSize: 13
@@ -817,10 +928,14 @@ ColumnLayout {
         }
     }
 
-    // ── Independent Umbriel search bar ──
-    Rectangle {
+    // ── Independent Umbriel search bar + collapsible sub-tab bar ──
+    ColumnLayout {
         Layout.fillWidth: true
-        Layout.preferredHeight: 36
+        spacing: 0
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 36
         radius: 18
         color: Theme.surfaceContainerHigh
         border.width: umbSearchInput.activeFocus ? 1.5 : 1
@@ -874,11 +989,16 @@ ColumnLayout {
             }
 
             Rectangle {
-                visible: umbSearchInput.text.length > 0
+                readonly property bool shown: umbSearchInput.text.length > 0
+                visible: opacity > 0.01
+                opacity: shown ? 1.0 : 0.0
+                scale: shown ? 1.0 : 0.7
                 Layout.preferredWidth: 20
                 Layout.preferredHeight: 20
                 radius: 10
                 color: clearUmbM.containsMouse ? Theme.alpha(Theme.fgSurface, 0.14) : "transparent"
+                Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+                Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.002 } }
                 Text { anchors.centerIn: parent; text: "×"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 13 }
                 MouseArea {
                     id: clearUmbM
@@ -897,13 +1017,20 @@ ColumnLayout {
     // ── Sub-tab pill bar with spring-gliding active pill ──
     Flickable {
         id: subTabFlick
-        visible: !root.searching
+        enabled: !root.searching
+        opacity: root.searching ? 0.0 : 1.0
         Layout.fillWidth: true
-        Layout.preferredHeight: 34
+        Layout.topMargin: root.searching ? 0 : 12
+        Layout.minimumHeight: 0
+        Layout.preferredHeight: root.searching ? 0 : 34
+        Layout.maximumHeight: Layout.preferredHeight
         contentWidth: subTabTrack.implicitWidth
         contentHeight: height
         clip: true
         boundsBehavior: Flickable.StopAtBounds
+        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+        Behavior on Layout.topMargin { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+        Behavior on Layout.preferredHeight { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
 
         Item {
             id: subTabTrack
@@ -1006,6 +1133,7 @@ ColumnLayout {
                 }
             }
         }
+    }
     }
 
     SequentialAnimation {
@@ -2326,9 +2454,18 @@ ColumnLayout {
     // Empty search state
     Rectangle {
         id: emptyUmbSearch
-        visible: root.searching && !root.hasSearchResults
+        readonly property bool shown: root.searching && !root.hasSearchResults
+        visible: opacity > 0.01
+        opacity: shown ? 1.0 : 0.0
+        scale: shown ? 1.0 : 0.94
+        transform: Translate {
+            y: emptyUmbSearch.shown ? 0 : 8
+            Behavior on y { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.2 } }
+        }
+        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.002 } }
         Layout.fillWidth: true
-        Layout.preferredHeight: 110
+        Layout.preferredHeight: shown ? 110 : 0
         radius: 18
         color: Theme.surfaceContainerLow
         border.width: 1
