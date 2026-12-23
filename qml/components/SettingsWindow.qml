@@ -28,17 +28,26 @@ Window {
         win.closedDone();
     }
 
-    readonly property var tabs: [
-        { id: "general", label: "General", icon: "settings" },
-        { id: "appearance", label: "Appearance", icon: "themeSwitch" },
-        { id: "barDock", label: "Bar & Dock", icon: "customize" },
-        { id: "wallpapers", label: "Wallpapers", icon: "wallpaper" },
-        { id: "templates", label: "Templates", icon: "brightness" },
-        { id: "nightLight", label: "Night Light", icon: "moon" },
-        { id: "screenshots", label: "Screenshots", icon: "apps" },
-        { id: "power", label: "Power", icon: "powerProfile" },
-        { id: "system", label: "System", icon: "sysmon" }
-    ]
+    readonly property bool hasCompositor: Boolean(Core.compositor && Core.compositor.available)
+    readonly property string compositorLabel: (Core.compositor && Core.compositor.compositorName) ? String(Core.compositor.compositorName) : "Compositor"
+
+    readonly property var tabs: {
+        const list = [
+            { id: "general", label: "General", icon: "settings" },
+            { id: "appearance", label: "Appearance", icon: "themeSwitch" },
+            { id: "barDock", label: "Bar & Dock", icon: "customize" },
+            { id: "wallpapers", label: "Wallpapers", icon: "wallpaper" },
+            { id: "templates", label: "Templates", icon: "brightness" },
+            { id: "nightLight", label: "Night Light", icon: "moon" },
+            { id: "screenshots", label: "Screenshots", icon: "apps" },
+            { id: "power", label: "Power", icon: "powerProfile" }
+        ];
+        if (hasCompositor) {
+            list.push({ id: "compositor", label: compositorLabel, icon: "customize" });
+        }
+        list.push({ id: "system", label: "System", icon: "sysmon" });
+        return list;
+    }
 
     readonly property int activeTabIndex: {
         for (let i = 0; i < tabs.length; i++) {
@@ -54,6 +63,7 @@ Window {
         else if (low === "nightlight" || low === "night") id = "nightLight";
         else if (low === "screenshot" || low === "screenshots") id = "screenshots";
         else if (low === "template" || low === "templates") id = "templates";
+        else if (low === "umbriel" || low === "compositor") id = "compositor";
         if (id === activeTab) return;
         activeTab = id;
         pageFade.restart();
@@ -62,7 +72,10 @@ Window {
     Item {
         anchors.fill: parent
         focus: true
-        Keys.onEscapePressed: win.closedDone()
+        Keys.onEscapePressed: {
+            if (win.activeTab === "compositor" && compositorTab.recordingKeys) return;
+            win.closedDone();
+        }
 
         RowLayout {
             anchors.fill: parent
@@ -269,6 +282,12 @@ Window {
                     clip: true
                     transform: Translate { id: pageSlide; y: 0 }
 
+                    Binding {
+                        target: pageScroll.contentItem
+                        property: "interactive"
+                        value: !(win.activeTab === "compositor" && compositorTab.draggingMonitor)
+                    }
+
                     Item {
                         width: pageScroll.availableWidth
                         implicitHeight: tabHost.implicitHeight + 48
@@ -321,6 +340,12 @@ Window {
 
                             PowerTab {
                                 visible: win.activeTab === "power"
+                                Layout.fillWidth: true
+                            }
+
+                            CompositorTab {
+                                id: compositorTab
+                                visible: win.activeTab === "compositor"
                                 Layout.fillWidth: true
                             }
 
