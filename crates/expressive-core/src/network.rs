@@ -10,6 +10,7 @@ pub struct WifiNetwork {
     pub strength: u8,
     pub secured: bool,
     pub active: bool,
+    pub known: bool,
     pub ap_path: String,
 }
 
@@ -23,6 +24,11 @@ pub struct NetworkState {
     pub ethernet_connected: bool,
     pub networks: Vec<WifiNetwork>,
     pub scanning: bool,
+    pub hotspot_active: bool,
+    pub hotspot_ssid: String,
+    pub hotspot_password: String,
+    pub connecting_ssid: String,
+    pub status_msg: String,
 }
 
 #[derive(Debug, Clone)]
@@ -35,6 +41,11 @@ pub enum NetworkCommand {
         password: Option<String>,
     },
     DisconnectWifi,
+    StartHotspot {
+        ssid: Option<String>,
+        password: Option<String>,
+    },
+    StopHotspot,
 }
 
 pub struct NetworkHandle {
@@ -59,6 +70,12 @@ impl NetworkHandle {
     pub fn disconnect_wifi(&self) {
         let _ = self.cmd_tx.send(NetworkCommand::DisconnectWifi);
     }
+    pub fn start_hotspot(&self, ssid: Option<String>, password: Option<String>) {
+        let _ = self.cmd_tx.send(NetworkCommand::StartHotspot { ssid, password });
+    }
+    pub fn stop_hotspot(&self) {
+        let _ = self.cmd_tx.send(NetworkCommand::StopHotspot);
+    }
 }
 
 /// Native `zbus` `org.freedesktop.NetworkManager` client (eliminates all `nmcli` forks).
@@ -72,16 +89,33 @@ pub fn spawn_network(rt: &tokio::runtime::Handle) -> NetworkHandle {
         };
 
         let mut last = NetworkState::default();
+        let mut connecting_since: Option<std::time::Instant> = None;
         let mut tick = tokio::time::interval(Duration::from_secs(4));
 
         loop {
             tokio::select! {
                 _ = tick.tick() => {
-                    if let Ok(next) = query_network(&conn, last.scanning).await
-                        && next != last
-                    {
-                        last = next.clone();
-                        let _ = state_tx.send(next);
+                    if let Ok(mut next) = query_network(&conn, last.scanning).await {
+                        if !last.connecting_ssid.is_empty() {
+                            let timed_out = connecting_since
+                                .is_some_and(|t| t.elapsed() > Duration::from_secs(20));
+                            let connected_to_target = next.wifi_connected
+                                && next.active_ssid == last.connecting_ssid;
+                            if connected_to_target || timed_out {
+                                last.connecting_ssid.clear();
+                                connecting_since = None;
+                            } else {
+                                next.connecting_ssid = last.connecting_ssid.clone();
+                            }
+                        }
+                        next.status_msg = last.status_msg.clone();
+                        if next.hotspot_active && next.hotspot_password.is_empty() && !last.hotspot_password.is_empty() {
+                            next.hotspot_password = last.hotspot_password.clone();
+                        }
+                        if next != last {
+                            last = next.clone();
+                            let _ = state_tx.send(next);
+                        }
                     }
                 }
                 Some(cmd) = cmd_rx.recv() => {
@@ -97,13 +131,56 @@ pub fn spawn_network(rt: &tokio::runtime::Handle) -> NetworkHandle {
                             last.scanning = false;
                         }
                         NetworkCommand::Connect { ap_path, ssid, password } => {
-                            let _ = connect_wifi(&conn, &ap_path, &ssid, password.as_deref()).await;
+                            last.connecting_ssid = ssid.clone();
+                            connecting_since = Some(std::time::Instant::now());
+                            last.status_msg.clear();
+                            let _ = state_tx.send(last.clone());
+                            if let Err(err) = connect_wifi(&conn, &ap_path, &ssid, password.as_deref()).await {
+                                last.status_msg = format!("Failed to connect to {ssid}: {err}");
+                                last.connecting_ssid.clear();
+                                connecting_since = None;
+                            }
                         }
                         NetworkCommand::DisconnectWifi => {
+                            last.status_msg.clear();
+                            last.connecting_ssid.clear();
+                            connecting_since = None;
                             let _ = disconnect_wifi(&conn).await;
                         }
+                        NetworkCommand::StartHotspot { ssid, password } => {
+                            last.status_msg.clear();
+                            match start_hotspot(&conn, ssid.as_deref(), password.as_deref()).await {
+                                Ok((hs_ssid, hs_pw)) => {
+                                    last.hotspot_active = true;
+                                    last.hotspot_ssid = hs_ssid;
+                                    last.hotspot_password = hs_pw;
+                                }
+                                Err(err) => {
+                                    last.status_msg = format!("Hotspot failed: {err}");
+                                }
+                            }
+                        }
+                        NetworkCommand::StopHotspot => {
+                            last.status_msg.clear();
+                            let _ = stop_hotspot(&conn).await;
+                            last.hotspot_active = false;
+                            last.hotspot_ssid.clear();
+                            last.hotspot_password.clear();
+                        }
                     }
-                    if let Ok(next) = query_network(&conn, last.scanning).await {
+                    if let Ok(mut next) = query_network(&conn, last.scanning).await {
+                        if !last.connecting_ssid.is_empty()
+                            && next.wifi_connected
+                            && next.active_ssid == last.connecting_ssid
+                        {
+                            last.connecting_ssid.clear();
+                            connecting_since = None;
+                        }
+                        next.connecting_ssid = last.connecting_ssid.clone();
+                        next.status_msg = last.status_msg.clone();
+                        if next.hotspot_active && next.hotspot_password.is_empty() && !last.hotspot_password.is_empty() {
+                            next.hotspot_password = last.hotspot_password.clone();
+                        }
                         last = next.clone();
                         let _ = state_tx.send(next);
                     }
@@ -182,6 +259,66 @@ async fn disconnect_wifi(conn: &Connection) -> zbus::Result<()> {
     Ok(())
 }
 
+async fn saved_wifi_connections(conn: &Connection) -> HashMap<String, OwnedObjectPath> {
+    let mut map = HashMap::new();
+    let Ok(settings) = Proxy::new(
+        conn,
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager/Settings",
+        "org.freedesktop.NetworkManager.Settings",
+    )
+    .await
+    else {
+        return map;
+    };
+    let Ok(conns) = settings
+        .call::<_, _, Vec<OwnedObjectPath>>("ListConnections", &())
+        .await
+    else {
+        return map;
+    };
+    for c_path in conns {
+        let Ok(c_proxy) = Proxy::new(
+            conn,
+            "org.freedesktop.NetworkManager",
+            c_path.as_str(),
+            "org.freedesktop.NetworkManager.Settings.Connection",
+        )
+        .await
+        else {
+            continue;
+        };
+        let Ok(data) = c_proxy
+            .call::<_, _, HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>>>(
+                "GetSettings",
+                &(),
+            )
+            .await
+        else {
+            continue;
+        };
+        let Some(wifi_sec) = data.get("802-11-wireless") else {
+            continue;
+        };
+        // Skip AP/hotspot profiles when matching client Wi-Fi networks
+        if let Some(mode_val) = wifi_sec.get("mode")
+            && let Ok(mode) = String::try_from(mode_val.clone())
+            && mode == "ap"
+        {
+            continue;
+        }
+        if let Some(ssid_val) = wifi_sec.get("ssid")
+            && let Ok(bytes) = Vec::<u8>::try_from(ssid_val.clone())
+        {
+            let ssid = String::from_utf8_lossy(&bytes).trim().to_string();
+            if !ssid.is_empty() {
+                map.entry(ssid).or_insert(c_path);
+            }
+        }
+    }
+    map
+}
+
 async fn connect_wifi(
     conn: &Connection,
     ap_path: &str,
@@ -198,6 +335,23 @@ async fn connect_wifi(
         "org.freedesktop.NetworkManager",
     )
     .await?;
+
+    let ap_obj = zbus::zvariant::ObjectPath::try_from(ap_path)?;
+    let has_new_pw = password.is_some_and(|pw| !pw.is_empty());
+
+    // Prefer activating an existing saved profile so known networks don't re-prompt for password.
+    if !has_new_pw {
+        let saved = saved_wifi_connections(conn).await;
+        if let Some(conn_path) = saved.get(ssid) {
+            let _active: OwnedObjectPath = nm
+                .call(
+                    "ActivateConnection",
+                    &(conn_path.as_ref(), dev_path.as_ref(), ap_obj),
+                )
+                .await?;
+            return Ok(());
+        }
+    }
 
     let mut settings: HashMap<&str, HashMap<&str, Value<'_>>> = HashMap::new();
     let mut conn_sec: HashMap<&str, Value<'_>> = HashMap::new();
@@ -218,7 +372,6 @@ async fn connect_wifi(
         settings.insert("802-11-wireless-security", sec);
     }
 
-    let ap_obj = zbus::zvariant::ObjectPath::try_from(ap_path)?;
     let _res: (OwnedObjectPath, OwnedObjectPath) = nm
         .call(
             "AddAndActivateConnection",
@@ -226,6 +379,72 @@ async fn connect_wifi(
         )
         .await?;
     Ok(())
+}
+
+async fn start_hotspot(
+    conn: &Connection,
+    ssid_opt: Option<&str>,
+    password_opt: Option<&str>,
+) -> zbus::Result<(String, String)> {
+    let Some(dev_path) = find_wifi_device(conn).await? else {
+        return Err(zbus::Error::Failure("No Wi-Fi device found".into()));
+    };
+    let nm = Proxy::new(
+        conn,
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.NetworkManager",
+    )
+    .await?;
+
+    let ssid = ssid_opt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| "expd-hotspot".to_string());
+    let pw = password_opt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_default();
+
+    let mut settings: HashMap<&str, HashMap<&str, Value<'_>>> = HashMap::new();
+    let mut conn_sec: HashMap<&str, Value<'_>> = HashMap::new();
+    conn_sec.insert("id", Value::from("expd-hotspot"));
+    conn_sec.insert("type", Value::from("802-11-wireless"));
+    conn_sec.insert("autoconnect", Value::from(false));
+    settings.insert("connection", conn_sec);
+
+    let mut wifi_sec: HashMap<&str, Value<'_>> = HashMap::new();
+    wifi_sec.insert("ssid", Value::from(ssid.as_bytes().to_vec()));
+    wifi_sec.insert("mode", Value::from("ap"));
+    settings.insert("802-11-wireless", wifi_sec);
+
+    if pw.len() >= 8 {
+        let mut sec: HashMap<&str, Value<'_>> = HashMap::new();
+        sec.insert("key-mgmt", Value::from("wpa-psk"));
+        sec.insert("psk", Value::from(pw.as_str()));
+        settings.insert("802-11-wireless-security", sec);
+    }
+
+    let mut ipv4: HashMap<&str, Value<'_>> = HashMap::new();
+    ipv4.insert("method", Value::from("shared"));
+    settings.insert("ipv4", ipv4);
+
+    let mut ipv6: HashMap<&str, Value<'_>> = HashMap::new();
+    ipv6.insert("method", Value::from("ignore"));
+    settings.insert("ipv6", ipv6);
+
+    let root = zbus::zvariant::ObjectPath::try_from("/")?;
+    let _res: (OwnedObjectPath, OwnedObjectPath) = nm
+        .call("AddAndActivateConnection", &(settings, dev_path.as_ref(), root))
+        .await?;
+
+    Ok((ssid, if pw.len() >= 8 { pw } else { String::new() }))
+}
+
+async fn stop_hotspot(conn: &Connection) -> zbus::Result<()> {
+    disconnect_wifi(conn).await
 }
 
 async fn query_network(conn: &Connection, scanning: bool) -> zbus::Result<NetworkState> {
@@ -239,12 +458,15 @@ async fn query_network(conn: &Connection, scanning: bool) -> zbus::Result<Networ
 
     let wifi_enabled: bool = nm.get_property("WirelessEnabled").await.unwrap_or(false);
     let devices: Vec<OwnedObjectPath> = nm.call("GetDevices", &()).await.unwrap_or_default();
+    let saved_map = saved_wifi_connections(conn).await;
 
     let mut has_wifi = false;
     let mut wifi_connected = false;
     let mut ethernet_connected = false;
     let mut active_ssid = String::new();
     let mut wifi_strength = 0u8;
+    let mut hotspot_active = false;
+    let mut hotspot_ssid = String::new();
     let mut networks_by_ssid: HashMap<String, WifiNetwork> = HashMap::new();
 
     for dev_path in devices {
@@ -285,6 +507,25 @@ async fn query_network(conn: &Connection, scanning: bool) -> zbus::Result<Networ
                 .map(|p| p.as_str().to_string())
                 .unwrap_or_default();
 
+            // Check if the Wi-Fi device is currently in AP (hotspot) mode (NM_802_11_MODE_AP == 3)
+            let mode: u32 = wifi.get_property("Mode").await.unwrap_or(0);
+            if mode == 3 && state == 100 {
+                hotspot_active = true;
+                if !active_ap_str.is_empty()
+                    && active_ap_str != "/"
+                    && let Ok(ap) = Proxy::new(
+                        conn,
+                        "org.freedesktop.NetworkManager",
+                        active_ap_str.as_str(),
+                        "org.freedesktop.NetworkManager.AccessPoint",
+                    )
+                    .await
+                    && let Ok(ssid_bytes) = ap.get_property::<Vec<u8>>("Ssid").await
+                {
+                    hotspot_ssid = String::from_utf8_lossy(&ssid_bytes).trim().to_string();
+                }
+            }
+
             let aps: Vec<OwnedObjectPath> =
                 wifi.call("GetAccessPoints", &()).await.unwrap_or_default();
             for ap_path in aps {
@@ -315,12 +556,14 @@ async fn query_network(conn: &Connection, scanning: bool) -> zbus::Result<Networ
                     wifi_strength = strength;
                 }
 
+                let is_known = saved_map.contains_key(&ssid);
                 networks_by_ssid
                     .entry(ssid.clone())
                     .and_modify(|existing| {
                         if is_active || strength > existing.strength {
                             existing.strength = existing.strength.max(strength);
                             existing.active |= is_active;
+                            existing.known |= is_known;
                             if is_active {
                                 existing.ap_path = ap_path.as_str().to_string();
                             }
@@ -331,6 +574,7 @@ async fn query_network(conn: &Connection, scanning: bool) -> zbus::Result<Networ
                         strength,
                         secured,
                         active: is_active,
+                        known: is_known,
                         ap_path: ap_path.as_str().to_string(),
                     });
             }
@@ -355,5 +599,10 @@ async fn query_network(conn: &Connection, scanning: bool) -> zbus::Result<Networ
         ethernet_connected,
         networks,
         scanning,
+        hotspot_active,
+        hotspot_ssid,
+        hotspot_password: String::new(),
+        connecting_ssid: String::new(),
+        status_msg: String::new(),
     })
 }

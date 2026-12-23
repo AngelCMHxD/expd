@@ -682,6 +682,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                             "strength": n.strength,
                             "secured": n.secured,
                             "active": n.active,
+                            "known": n.known,
                             "apPath": n.ap_path,
                         })
                     })
@@ -696,6 +697,11 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                         "wifiStrength": st.wifi_strength,
                         "ethernetConnected": st.ethernet_connected,
                         "scanning": st.scanning,
+                        "hotspotActive": st.hotspot_active,
+                        "hotspotSsid": st.hotspot_ssid,
+                        "hotspotPassword": st.hotspot_password,
+                        "connectingSsid": st.connecting_ssid,
+                        "statusMsg": st.status_msg,
                         "networks": nets,
                     }),
                 );
@@ -1137,6 +1143,18 @@ pub extern "C" fn es_core_dispatch(
         "network.toggleWifi" => core.network.toggle_wifi(),
         "network.scan" => core.network.request_scan(),
         "network.disconnect" => core.network.disconnect_wifi(),
+        "network.startHotspot" => {
+            let ssid = payload
+                .get("ssid")
+                .and_then(Value::as_str)
+                .map(String::from);
+            let pw = payload
+                .get("password")
+                .and_then(Value::as_str)
+                .map(String::from);
+            core.network.start_hotspot(ssid, pw);
+        }
+        "network.stopHotspot" => core.network.stop_hotspot(),
         "network.connect" => {
             if let (Some(ap), Some(ssid)) = (
                 payload.get("apPath").and_then(Value::as_str),
