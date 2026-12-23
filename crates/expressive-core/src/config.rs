@@ -16,6 +16,44 @@ pub struct ShellConfig {
     pub night_light: NightLightConfig,
     pub screenshots: ScreenshotsConfig,
     pub power: PowerConfig,
+    pub desktop: DesktopConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopWidgetItem {
+    pub uid: String,
+    #[serde(rename = "type")]
+    pub widget_type: String,
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Default for DesktopWidgetItem {
+    fn default() -> Self {
+        Self {
+            uid: "w-clock".to_string(),
+            widget_type: "clock".to_string(),
+            x: 24,
+            y: 52,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopConfig {
+    pub widgets_visible: bool,
+    pub widgets: Vec<DesktopWidgetItem>,
+}
+
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        Self {
+            widgets_visible: false,
+            widgets: vec![DesktopWidgetItem::default()],
+        }
+    }
 }
 
 pub const ALL_TOP_BAR_ITEMS: &[&str] = &[
@@ -156,6 +194,7 @@ impl Default for ShellConfig {
             night_light: NightLightConfig::default(),
             screenshots: ScreenshotsConfig::default(),
             power: PowerConfig::default(),
+            desktop: DesktopConfig::default(),
         }
     }
 }

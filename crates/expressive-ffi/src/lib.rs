@@ -161,6 +161,8 @@ fn config_json(c: &ShellConfig) -> Value {
         "screenshotMoveKey": c.screenshots.move_key,
         "colorPickerFormat": c.screenshots.color_picker_format,
         "recentColors": c.screenshots.recent_colors,
+        "desktopWidgetsVisible": c.desktop.widgets_visible,
+        "desktopWidgets": c.desktop.widgets,
         "batteryWarnThreshold": c.power.battery_warn_threshold,
         "idleLockSec": c.power.idle_lock_sec,
         "idleSuspendSec": c.power.idle_suspend_sec,
@@ -1458,6 +1460,8 @@ pub extern "C" fn es_core_dispatch(
         // System monitor (always sampled; shipped to the UI only while viewing)
         "sysmon.start" => core.sysmon.set_viewing(true),
         "sysmon.stop" => core.sysmon.set_viewing(false),
+        "sysmon.widgetsStart" => core.sysmon.set_widgets_viewing(true),
+        "sysmon.widgetsStop" => core.sysmon.set_widgets_viewing(false),
 
         // Generic live config updates (persisted to config.toml and re-emitted to QML)
         "config.set" => {
@@ -1624,6 +1628,29 @@ pub extern "C" fn es_core_dispatch(
                     c.power.battery_warn_threshold = (v as u32).clamp(5, 40);
                 }
                 let mut idle_dirty = false;
+                if let Some(v) = payload.get("desktopWidgetsVisible").and_then(Value::as_bool) {
+                    c.desktop.widgets_visible = v;
+                }
+                if let Some(arr) = payload.get("desktopWidgets").and_then(Value::as_array) {
+                    let mut list = Vec::with_capacity(arr.len());
+                    for item in arr {
+                        let Some(obj) = item.as_object() else { continue; };
+                        let uid = obj.get("uid").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                        let widget_type = obj.get("type").and_then(Value::as_str).unwrap_or("clock").trim().to_string();
+                        if uid.is_empty() || widget_type.is_empty() {
+                            continue;
+                        }
+                        let x = obj.get("x").and_then(Value::as_f64).unwrap_or(24.0).round() as i32;
+                        let y = obj.get("y").and_then(Value::as_f64).unwrap_or(52.0).round() as i32;
+                        list.push(expressive_core::config::DesktopWidgetItem {
+                            uid,
+                            widget_type,
+                            x: x.max(0),
+                            y: y.max(0),
+                        });
+                    }
+                    c.desktop.widgets = list;
+                }
                 if let Some(v) = payload.get("idleLockSec").and_then(Value::as_u64) {
                     c.power.idle_lock_sec = v as u32;
                     idle_dirty = true;

@@ -18,6 +18,7 @@ type Emit = Arc<dyn Fn(Value) + Send + Sync + 'static>;
 
 pub struct SysMonHandle {
     viewing: AtomicBool,
+    widgets_viewing: AtomicBool,
     latest: Mutex<Option<Value>>,
     emit: Emit,
 }
@@ -31,6 +32,15 @@ impl SysMonHandle {
             (self.emit)(v);
         }
     }
+
+    /// Independent viewing flag for desktop widgets so closing Quick Settings never
+    /// pauses live updates on visible System Monitor / Storage & RAM widgets.
+    pub fn set_widgets_viewing(&self, on: bool) {
+        self.widgets_viewing.store(on, Ordering::Relaxed);
+        if on && let Some(v) = self.latest.lock().unwrap().clone() {
+            (self.emit)(v);
+        }
+    }
 }
 
 pub fn spawn_sysmon(
@@ -39,6 +49,7 @@ pub fn spawn_sysmon(
 ) -> Arc<SysMonHandle> {
     let handle = Arc::new(SysMonHandle {
         viewing: AtomicBool::new(false),
+        widgets_viewing: AtomicBool::new(false),
         latest: Mutex::new(None),
         emit: Arc::new(emit),
     });
@@ -59,7 +70,7 @@ pub fn spawn_sysmon(
                 }
             }
             *h.latest.lock().unwrap() = Some(payload.clone());
-            if h.viewing.load(Ordering::Relaxed) {
+            if h.viewing.load(Ordering::Relaxed) || h.widgets_viewing.load(Ordering::Relaxed) {
                 (h.emit)(payload);
             }
         }
