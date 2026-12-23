@@ -6,6 +6,7 @@
 #include <QRect>
 #include <QRegion>
 #include <QString>
+#include <QVariantList>
 
 class LayerWindow : public QQuickWindow, public QQmlParserStatus
 {
@@ -30,6 +31,7 @@ class LayerWindow : public QQuickWindow, public QQmlParserStatus
 
     Q_PROPERTY(bool maskEnabled READ maskEnabled WRITE setMaskEnabled NOTIFY maskChanged)
     Q_PROPERTY(QRect maskRect READ maskRect WRITE setMaskRect NOTIFY maskChanged)
+    Q_PROPERTY(QVariantList maskRects READ maskRects WRITE setMaskRects NOTIFY maskChanged)
 
 public:
     explicit LayerWindow(QWindow *parent = nullptr);
@@ -77,6 +79,9 @@ public:
     QRect maskRect() const { return m_maskRect; }
     void setMaskRect(const QRect &v);
 
+    QVariantList maskRects() const { return m_maskRects; }
+    void setMaskRects(const QVariantList &v);
+
 signals:
     void layerVisibleChanged();
     void layoutPropsChanged();
@@ -108,5 +113,6 @@ private:
 
     bool m_maskEnabled = false;
     QRect m_maskRect;
+    QVariantList m_maskRects;
     bool m_complete = false;
 };

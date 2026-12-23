@@ -121,6 +121,28 @@ void LayerWindow::applyMask()
         setMask(QRegion());
         return;
     }
+    if (!m_maskRects.isEmpty()) {
+        QRegion region;
+        for (const QVariant &item : std::as_const(m_maskRects)) {
+            QRect r;
+            if (item.canConvert<QRect>()) {
+                r = item.toRect();
+            } else if (item.canConvert<QVariantMap>()) {
+                const QVariantMap m = item.toMap();
+                r = QRect(
+                    m.value(QStringLiteral("x")).toInt(),
+                    m.value(QStringLiteral("y")).toInt(),
+                    m.value(QStringLiteral("width")).toInt(),
+                    m.value(QStringLiteral("height")).toInt()
+                );
+            }
+            if (r.isValid() && r.width() > 0 && r.height() > 0) {
+                region |= r;
+            }
+        }
+        setMask(region.isEmpty() ? QRegion(0, 0, 0, 0) : region);
+        return;
+    }
     if (m_maskRect.isValid() && m_maskRect.width() > 0 && m_maskRect.height() > 0) {
         setMask(QRegion(m_maskRect));
     } else {
@@ -237,6 +259,14 @@ void LayerWindow::setMaskRect(const QRect &v)
 {
     if (m_maskRect == v) return;
     m_maskRect = v;
+    if (m_complete && m_maskEnabled) applyMask();
+    emit maskChanged();
+}
+
+void LayerWindow::setMaskRects(const QVariantList &v)
+{
+    if (m_maskRects == v) return;
+    m_maskRects = v;
     if (m_complete && m_maskEnabled) applyMask();
     emit maskChanged();
 }
