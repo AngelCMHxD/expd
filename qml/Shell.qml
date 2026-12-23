@@ -194,8 +194,9 @@ QtObject {
         });
     }
 
-    // ── Always-Alive Chrome: Static WallpaperLayer (standalone), TopBar + BottomDock ──
+    // ── Always-Alive Chrome: Static WallpaperLayer (standalone), DesktopWidgets, TopBar + BottomDock ──
     property WallpaperLayer wallpaperLayer: WallpaperLayer {}
+    property DesktopWidgets desktopWidgets: DesktopWidgets {}
 
     property TopBar topBar: TopBar {
         activeOverlay: shellRoot.activeOverlay
@@ -576,6 +577,15 @@ QtObject {
             } else if (cmd.startsWith("dock-mode ")) {
                 const mode = cmd.slice("dock-mode ".length).trim();
                 Core.dispatch("dock.setMode", { mode: mode });
+            } else if (cmd === "widgets" || cmd === "widgets-toggle" || cmd === "toggle widgets") {
+                const cur = Boolean(Core.config && Core.config.desktopWidgetsVisible);
+                Core.dispatch("config.set", { desktopWidgetsVisible: !cur });
+            } else if (cmd === "widgets-edit") {
+                if (!(Core.config && Core.config.desktopWidgetsVisible)) {
+                    Core.dispatch("config.set", { desktopWidgetsVisible: true });
+                }
+                shellRoot.closeOverlay();
+                shellRoot.desktopWidgets.editing = true;
             }
         }
     }

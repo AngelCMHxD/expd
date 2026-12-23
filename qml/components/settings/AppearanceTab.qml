@@ -120,6 +120,37 @@ ColumnLayout {
                 onToggled: Core.dispatch("media.setVisualizer", { enabled: !root.vizOn })
             }
         }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text {
+                    Layout.fillWidth: true
+                    text: "Desktop widgets"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Show cards on the wallpaper layer (right-click any widget to edit)"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+            }
+            TogglePill {
+                checked: Boolean(root.cfg.desktopWidgetsVisible)
+                onToggled: Core.dispatch("config.set", { desktopWidgetsVisible: !Boolean(root.cfg.desktopWidgetsVisible) })
+            }
+        }
     }
 
     // Active Material 3 Expressive palette swatches
