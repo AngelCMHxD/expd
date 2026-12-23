@@ -1177,10 +1177,20 @@ Item {
                         }
                     }
                     move: Transition {
-                        NumberAnimation { properties: "x,y"; duration: 200; easing.type: Easing.OutCubic }
+                        ParallelAnimation {
+                            NumberAnimation { properties: "y"; duration: 200; easing.type: Easing.OutCubic }
+                            NumberAnimation { property: "x"; to: 0; duration: 160; easing.type: Easing.OutCubic }
+                            NumberAnimation { property: "opacity"; to: 1.0; duration: 120; easing.type: Easing.OutCubic }
+                            NumberAnimation { property: "scale"; to: 1.0; duration: 120; easing.type: Easing.OutCubic }
+                        }
                     }
                     displaced: Transition {
-                        NumberAnimation { properties: "x,y"; duration: 200; easing.type: Easing.OutCubic }
+                        ParallelAnimation {
+                            NumberAnimation { properties: "y"; duration: 200; easing.type: Easing.OutCubic }
+                            NumberAnimation { property: "x"; to: 0; duration: 160; easing.type: Easing.OutCubic }
+                            NumberAnimation { property: "opacity"; to: 1.0; duration: 120; easing.type: Easing.OutCubic }
+                            NumberAnimation { property: "scale"; to: 1.0; duration: 120; easing.type: Easing.OutCubic }
+                        }
                     }
 
                     ScrollBar.vertical: ScrollBar {
