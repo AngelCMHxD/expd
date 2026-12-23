@@ -4,6 +4,7 @@ import "../../theme"
 
 Row {
     id: trayRow
+    readonly property bool barShown: trayModel.count > 0
 
     ListModel { id: trayModel }
 

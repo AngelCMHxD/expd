@@ -24,7 +24,8 @@ ClippingRect {
         : true
 
     readonly property bool shown: Boolean(m.hasPlayer) && titleText.length > 0
-    visible: opacity > 0.01 || Layout.preferredWidth > 1
+    readonly property bool barShown: opacity > 0.01 || Layout.preferredWidth > 1
+    visible: barShown
     opacity: shown ? 1.0 : 0.0
     Layout.preferredHeight: 24
     Layout.preferredWidth: shown ? Math.min(184, mediaPillRow.implicitWidth + 14) : 0

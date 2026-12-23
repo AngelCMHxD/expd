@@ -108,10 +108,12 @@ Rectangle {
         : wsContainer.lastWsActive
     readonly property int padRight: rightEdgePillActive ? 2 : 9
 
-    anchors.centerIn: parent
-    visible: wsModel.count > 0 || scratchpadModel.count > 0
+    readonly property bool barShown: wsModel.count > 0 || scratchpadModel.count > 0
+    visible: barShown
     height: 26
     width: Math.max(36, wsRow.implicitWidth + padLeft + padRight)
+    implicitWidth: width
+    implicitHeight: height
     radius: Theme.radiusPill
     color: Theme.glassSurface
     border.width: 1
