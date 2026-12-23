@@ -84,6 +84,7 @@ public:
     Q_INVOKABLE QVariantMap samplePixelInfo(int x, int y, int viewW, int viewH, int radius = 5) const;
     Q_INVOKABLE void clearFrozenFrame();
     Q_INVOKABLE void trimHeap() const;
+    Q_INVOKABLE void runCommand(const QString &command);
     Q_INVOKABLE void quit() const;
 
 signals:

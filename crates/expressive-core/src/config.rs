@@ -50,8 +50,8 @@ pub struct DesktopConfig {
 impl Default for DesktopConfig {
     fn default() -> Self {
         Self {
-            widgets_visible: false,
-            widgets: vec![DesktopWidgetItem::default()],
+            widgets_visible: true,
+            widgets: Vec::new(),
         }
     }
 }

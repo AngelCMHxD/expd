@@ -441,6 +441,11 @@ void ShellBridge::clearFrozenFrame()
     m_frozenFrame = QImage();
 }
 
+void ShellBridge::runCommand(const QString &command)
+{
+    emit ipcCommand(command);
+}
+
 void ShellBridge::trimHeap() const
 {
 #ifdef __linux__
