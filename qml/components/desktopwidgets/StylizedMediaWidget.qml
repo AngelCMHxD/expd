@@ -27,6 +27,9 @@ Item {
     Image {
         anchors.fill: parent
         source: widgetRoot.artSource
+        sourceSize.width: 680
+        sourceSize.height: 348
+        asynchronous: true
         fillMode: Image.PreserveAspectCrop
         visible: widgetRoot.artSource.length > 0 && status === Image.Ready
         smooth: true
@@ -41,85 +44,108 @@ Item {
         }
     }
 
-    Canvas {
-        id: mcRipple
+    property var ripples: []
+
+    function triggerRipple(ox, oy) {
+        const pts = [];
+        for (let i = 0; i < 40; i++) {
+            pts.push({
+                angle: Math.random() * Math.PI * 2,
+                distFrac: 0.08 + Math.random() * 0.92,
+                size: 0.7 + Math.random() * 0.9,
+                phase: Math.random() * Math.PI * 2
+            });
+        }
+        const next = ripples.slice(-3);
+        next.push({
+            originX: ox,
+            originY: oy,
+            startMs: Date.now(),
+            sparkles: pts
+        });
+        ripples = next;
+    }
+
+    Loader {
+        id: mcRippleLoader
         anchors.fill: parent
-        visible: mcRippleAnim.running
+        active: widgetRoot.ripples.length > 0
+        sourceComponent: Component {
+            Canvas {
+                id: mcRipple
+                anchors.fill: parent
+                readonly property real durationMs: 1450
+                property real nowMs: Date.now()
 
-        property real originX: width * 0.85
-        property real originY: height * 0.55
-        property real progress: 0.0
-        property var sparkles: []
+                FrameAnimation {
+                    running: widgetRoot.ripples.length > 0
+                    onTriggered: {
+                        const t = Date.now();
+                        mcRipple.nowMs = t;
+                        const alive = widgetRoot.ripples.filter(r => (t - r.startMs) < mcRipple.durationMs);
+                        if (alive.length !== widgetRoot.ripples.length) {
+                            widgetRoot.ripples = alive;
+                        }
+                        if (alive.length > 0) mcRipple.requestPaint();
+                    }
+                }
 
-        function trigger(ox, oy) {
-            originX = ox;
-            originY = oy;
-            const pts = [];
-            for (let i = 0; i < 48; i++) {
-                pts.push({
-                    angle: Math.random() * Math.PI * 2,
-                    distFrac: 0.08 + Math.random() * 0.92,
-                    size: 0.7 + Math.random() * 0.9,
-                    phase: Math.random() * Math.PI * 2
-                });
-            }
-            sparkles = pts;
-            mcRippleAnim.restart();
-        }
+                Component.onCompleted: requestPaint()
 
-        NumberAnimation {
-            id: mcRippleAnim
-            target: mcRipple
-            property: "progress"
-            from: 0.0; to: 1.0; duration: 1450
-            easing.type: Easing.OutQuad
-            onFinished: mcRipple.progress = 0.0
-        }
+                onPaint: {
+                    const ctx = getContext("2d");
+                    ctx.clearRect(0, 0, width, height);
+                    const list = widgetRoot.ripples;
+                    if (!list || list.length === 0) return;
 
-        onProgressChanged: { if (visible) requestPaint(); }
+                    const maxR = Math.hypot(width, height) * 1.22;
+                    const c = Theme.primary;
+                    const lr = Math.min(1, c.r * 0.45 + 0.55);
+                    const lg = Math.min(1, c.g * 0.45 + 0.55);
+                    const lb = Math.min(1, c.b * 0.45 + 0.55);
 
-        onPaint: {
-            const ctx = getContext("2d");
-            ctx.clearRect(0, 0, width, height);
-            if (progress <= 0 || progress >= 1) return;
-            const maxR = Math.hypot(width, height) * 1.22;
-            const r = Math.max(20, maxR * progress);
-            const fadeIn = Math.min(1.0, progress / 0.14);
-            const fadeOut = Math.pow(1.0 - progress, 1.15);
-            const alpha = fadeIn * fadeOut;
+                    for (let k = 0; k < list.length; k++) {
+                        const rp = list[k];
+                        const raw = (nowMs - rp.startMs) / durationMs;
+                        if (raw <= 0 || raw >= 1) continue;
+                        // EaseOutQuad
+                        const progress = 1.0 - (1.0 - raw) * (1.0 - raw);
+                        const r = Math.max(20, maxR * progress);
+                        const fadeIn = Math.min(1.0, progress / 0.14);
+                        const fadeOut = Math.pow(1.0 - progress, 1.15);
+                        const alpha = fadeIn * fadeOut;
 
-            const c = Theme.primary;
-            const lr = Math.min(1, c.r * 0.45 + 0.55);
-            const lg = Math.min(1, c.g * 0.45 + 0.55);
-            const lb = Math.min(1, c.b * 0.45 + 0.55);
+                        const grad = ctx.createRadialGradient(rp.originX, rp.originY, 0, rp.originX, rp.originY, r);
+                        grad.addColorStop(0.0, Qt.rgba(lr, lg, lb, 0.12 * alpha));
+                        grad.addColorStop(0.32, Qt.rgba(lr, lg, lb, 0.24 * alpha));
+                        grad.addColorStop(0.62, Qt.rgba(lr, lg, lb, 0.34 * alpha));
+                        grad.addColorStop(0.82, Qt.rgba(1, 1, 1, 0.22 * alpha));
+                        grad.addColorStop(1.0, "rgba(255, 255, 255, 0)");
 
-            const grad = ctx.createRadialGradient(originX, originY, 0, originX, originY, r);
-            grad.addColorStop(0.0, Qt.rgba(lr, lg, lb, 0.12 * alpha));
-            grad.addColorStop(0.32, Qt.rgba(lr, lg, lb, 0.24 * alpha));
-            grad.addColorStop(0.62, Qt.rgba(lr, lg, lb, 0.34 * alpha));
-            grad.addColorStop(0.82, Qt.rgba(1, 1, 1, 0.22 * alpha));
-            grad.addColorStop(1.0, "rgba(255, 255, 255, 0)");
+                        ctx.fillStyle = grad;
+                        ctx.beginPath();
+                        ctx.arc(rp.originX, rp.originY, r, 0, Math.PI * 2);
+                        ctx.fill();
 
-            ctx.fillStyle = grad;
-            ctx.beginPath();
-            ctx.arc(originX, originY, r, 0, Math.PI * 2);
-            ctx.fill();
-
-            const bandHalf = Math.max(48, maxR * 0.34);
-            const waveCenter = r * 0.68;
-            for (let i = 0; i < sparkles.length; i++) {
-                const s = sparkles[i];
-                const d = s.distFrac * maxR;
-                const delta = Math.abs(d - waveCenter);
-                if (delta > bandHalf) continue;
-                const env = (1.0 - delta / bandHalf) * alpha;
-                const twinkle = 0.5 + 0.5 * Math.sin(progress * 14.0 + s.phase);
-                const a = Math.min(0.45, env * twinkle * 0.48);
-                if (a <= 0.015) continue;
-                ctx.fillStyle = Qt.rgba(1, 1, 1, a);
-                ctx.beginPath();
-                ctx.arc(originX + Math.cos(s.angle) * d, originY + Math.sin(s.angle) * d, s.size, 0, Math.PI * 2);
-                ctx.fill();
+                        const bandHalf = Math.max(48, maxR * 0.34);
+                        const waveCenter = r * 0.68;
+                        const sp = rp.sparkles;
+                        for (let i = 0; i < sp.length; i++) {
+                            const s = sp[i];
+                            const d = s.distFrac * maxR;
+                            const delta = Math.abs(d - waveCenter);
+                            if (delta > bandHalf) continue;
+                            const env = (1.0 - delta / bandHalf) * alpha;
+                            const twinkle = 0.5 + 0.5 * Math.sin(progress * 14.0 + s.phase);
+                            const a = Math.min(0.45, env * twinkle * 0.48);
+                            if (a <= 0.015) continue;
+                            ctx.fillStyle = Qt.rgba(1, 1, 1, a);
+                            ctx.beginPath();
+                            ctx.arc(rp.originX + Math.cos(s.angle) * d, rp.originY + Math.sin(s.angle) * d, s.size, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+                    }
+                }
             }
         }
     }
@@ -210,8 +236,8 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: mouse => {
-                        const pt = mapToItem(mcRipple, mouse.x, mouse.y);
-                        mcRipple.trigger(pt.x, pt.y);
+                        const pt = mapToItem(widgetRoot, mouse.x, mouse.y);
+                        widgetRoot.triggerRipple(pt.x, pt.y);
                         Core.dispatch("media.togglePlay");
                     }
                 }

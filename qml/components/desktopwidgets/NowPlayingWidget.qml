@@ -32,6 +32,9 @@ ColumnLayout {
             Image {
                 anchors.fill: parent
                 source: widgetRoot.artSource
+                sourceSize.width: 96
+                sourceSize.height: 96
+                asynchronous: true
                 fillMode: Image.PreserveAspectCrop
                 visible: widgetRoot.artSource.length > 0 && status === Image.Ready
                 smooth: true

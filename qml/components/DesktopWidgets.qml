@@ -64,10 +64,16 @@ QtObject {
         if (widgetsVisible) {
             unmountTimer.stop();
             _widgetsMounted = true;
+            heapTrimTimer.restart();
         } else {
             editing = false;
             unmountTimer.restart();
+            heapTrimTimer.restart();
         }
+    }
+
+    onEditingChanged: {
+        if (!editing) heapTrimTimer.restart();
     }
 
     onNeedsSysmonChanged: {
@@ -85,6 +91,13 @@ QtObject {
             _sysmonRunning = true;
             Core.dispatch("sysmon.widgetsStart");
         }
+        heapTrimTimer.restart();
+    }
+
+    property Timer heapTrimTimer: Timer {
+        interval: 1500
+        repeat: false
+        onTriggered: Core.trimHeap()
     }
 
     Component.onDestruction: {
@@ -192,8 +205,13 @@ QtObject {
         }
     }
 
-    property var editorWin: DesktopWidgetEditor {
+    property var editorLoader: Loader {
         active: root.widgetsVisible && root.editing
-        onDoneRequested: root.editing = false
+        sourceComponent: Component {
+            DesktopWidgetEditor {
+                active: true
+                onDoneRequested: root.editing = false
+            }
+        }
     }
 }
