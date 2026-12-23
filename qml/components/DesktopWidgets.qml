@@ -4,8 +4,9 @@ import "../theme"
 import "desktopwidgets"
 
 // M3 Expressive Desktop Widgets on the wallpaper layer:
-// - Normal mode: tight per-widget bottom-layer LayerWindows with input mask
-// - Edit mode: fullscreen overlay editor with snap grid & floating toolbar
+// - Normal mode: ONE shared bottom-layer LayerWindow with multi-rect input mask
+//   (cuts GPU/QQuickWindow/atlas overhead dramatically vs 1 window per widget).
+// - Edit mode: fullscreen overlay editor with snap grid & floating toolbar.
 QtObject {
     id: root
 
@@ -23,6 +24,41 @@ QtObject {
 
     property bool _widgetsMounted: widgetsVisible
     property bool _sysmonRunning: false
+
+    function widgetSize(wType) {
+        const w = (wType === "mediacard") ? 340
+            : ((wType === "notifications" || wType === "quicktoggles") ? 286
+                : ((wType === "media" || wType === "calendar") ? 268
+                    : (wType === "clock_analog" ? 208 : 244)));
+        const h = (wType === "clock") ? 286
+            : (wType === "calendar" ? 266
+                : (wType === "notifications" ? 216
+                    : (wType === "clock_analog" ? 208
+                        : (wType === "agenda" ? 186
+                            : (wType === "mediacard" ? 174
+                                : (wType === "sysmon" ? 148
+                                    : ((wType === "storage" || wType === "quicktoggles") ? 144
+                                        : (wType === "battery" ? 112
+                                            : (wType === "clock_digital" ? 124 : 136)))))))));
+        return { w: w, h: h };
+    }
+
+    readonly property var inputMaskRects: {
+        if (!widgetsVisible || editing) return [];
+        const out = [];
+        for (let i = 0; i < widgetsList.length; i++) {
+            const w = widgetsList[i];
+            if (!w) continue;
+            const sz = widgetSize(String(w.type || "clock"));
+            out.push({
+                x: Math.round(Number(w.x || 24)),
+                y: Math.round(Number(w.y || 52)),
+                width: sz.w,
+                height: sz.h
+            });
+        }
+        return out;
+    }
 
     onWidgetsVisibleChanged: {
         if (widgetsVisible) {
@@ -64,91 +100,89 @@ QtObject {
         }
     }
 
-    property var widgetWindows: Instantiator {
-        model: (root._widgetsMounted && !root.editing) ? root.widgetsList : []
+    property var hostWin: LayerWindow {
+        id: sharedWin
+        layerVisible: root._widgetsMounted && !root.editing
+        anchorTop: true
+        anchorBottom: true
+        anchorLeft: true
+        anchorRight: true
+        exclusiveZone: 0
+        layer: "bottom"
+        keyboardFocus: "none"
+        scope: "expressive-widgets"
+        maskEnabled: true
+        maskRects: root.inputMaskRects
 
-        delegate: LayerWindow {
-            id: staticWin
-            required property var modelData
-            required property int index
+        Repeater {
+            model: (root._widgetsMounted && !root.editing) ? root.widgetsList : []
 
-            readonly property int pad: 18
-            property bool _entered: false
-            property bool _animReady: false
-            property bool _barsRevealed: false
-            readonly property bool _showing: root.widgetsVisible && _entered
-
-            layerVisible: true
-            anchorTop: true
-            anchorLeft: true
-            marginTop: Math.round(Number(modelData.y || 52)) - pad
-            marginLeft: Math.round(Number(modelData.x || 24)) - pad
-            width: body.width + pad * 2
-            height: body.height + pad * 2
-            exclusiveZone: 0
-            layer: "bottom"
-            keyboardFocus: "none"
-            scope: "expressive-widget"
-            maskEnabled: true
-            maskRect: Qt.rect(pad, pad, body.width, body.height)
-
-            on_ShowingChanged: {
-                if (_showing) {
-                    barsRevealTimer.restart();
-                } else {
-                    barsRevealTimer.stop();
-                    _barsRevealed = false;
-                }
-            }
-
-            Component.onCompleted: {
-                _animReady = true;
-                enterTimer.start();
-            }
-
-            Timer {
-                id: enterTimer
-                interval: 24 + Math.min(staticWin.index, 6) * 38
-                running: false
-                onTriggered: staticWin._entered = true
-            }
-
-            Timer {
-                id: barsRevealTimer
-                interval: 110
-                running: false
-                onTriggered: if (staticWin._showing) staticWin._barsRevealed = true
-            }
-
-            WidgetBody {
+            delegate: WidgetBody {
                 id: body
-                widgetData: staticWin.modelData
+                required property var modelData
+                required property int index
+
+                property bool _entered: false
+                property bool _animReady: false
+                property bool _barsRevealed: false
+                readonly property bool _showing: root.widgetsVisible && _entered
+                property real slideY: _showing ? 0 : 14
+
+                widgetData: modelData
                 editMode: false
-                barsRevealed: staticWin._barsRevealed
-                property real slideY: staticWin._showing ? 0 : 14
-                x: staticWin.pad
-                y: staticWin.pad + slideY
-                opacity: staticWin._showing ? 1.0 : 0.0
-                scale: staticWin._showing ? 1.0 : 0.88
+                barsRevealed: _barsRevealed
+                x: Math.round(Number(modelData.x || 24))
+                y: Math.round(Number(modelData.y || 52)) + slideY
+                z: index
+                opacity: _showing ? 1.0 : 0.0
+                scale: _showing ? 1.0 : 0.88
                 transformOrigin: Item.Center
                 onRequestEdit: root.editing = true
 
+                on_ShowingChanged: {
+                    if (_showing) {
+                        barsRevealTimer.restart();
+                    } else {
+                        barsRevealTimer.stop();
+                        _barsRevealed = false;
+                    }
+                }
+
+                Component.onCompleted: {
+                    _animReady = true;
+                    enterTimer.start();
+                }
+
+                Timer {
+                    id: enterTimer
+                    interval: 24 + Math.min(body.index, 6) * 38
+                    running: false
+                    onTriggered: body._entered = true
+                }
+
+                Timer {
+                    id: barsRevealTimer
+                    interval: 110
+                    running: false
+                    onTriggered: if (body._showing) body._barsRevealed = true
+                }
+
                 Behavior on opacity {
-                    enabled: staticWin._animReady
+                    enabled: body._animReady
                     NumberAnimation {
-                        duration: staticWin._showing ? 220 : 150
-                        easing.type: staticWin._showing ? Easing.OutCubic : Easing.InQuad
+                        duration: body._showing ? 220 : 150
+                        easing.type: body._showing ? Easing.OutCubic : Easing.InQuad
                     }
                 }
                 Behavior on scale {
-                    enabled: staticWin._animReady
+                    enabled: body._animReady
                     SpringAnimation {
                         spring: Motion.popSpring
                         damping: Motion.popDamping
                     }
                 }
                 Behavior on slideY {
-                    enabled: staticWin._animReady
+                    enabled: body._animReady
                     SpringAnimation {
                         spring: Motion.popSpring
                         damping: Motion.popDamping
