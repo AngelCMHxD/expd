@@ -110,7 +110,7 @@ QtObject {
         exclusiveZone: 0
         layer: "bottom"
         keyboardFocus: "none"
-        scope: "expressive-widgets"
+        scope: "expressive-widget"
         maskEnabled: true
         maskRects: root.inputMaskRects
 
