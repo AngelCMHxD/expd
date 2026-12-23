@@ -111,15 +111,15 @@ Rectangle {
     readonly property bool barShown: wsModel.count > 0 || scratchpadModel.count > 0
     visible: barShown
     height: 26
-    width: Math.max(36, wsRow.implicitWidth + padLeft + padRight)
-    implicitWidth: width
-    implicitHeight: height
+    implicitWidth: Math.max(36, wsRow.implicitWidth + padLeft + padRight)
+    implicitHeight: 26
+    width: implicitWidth
     radius: Theme.radiusPill
     color: Theme.glassSurface
     border.width: 1
     border.color: Theme.glassBorder
 
-    Behavior on width {
+    Behavior on implicitWidth {
         SpringAnimation {
             spring: Motion.morphSpring
             damping: Motion.morphDamping
