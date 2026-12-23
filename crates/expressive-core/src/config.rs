@@ -18,12 +18,42 @@ pub struct ShellConfig {
     pub power: PowerConfig,
 }
 
+pub const ALL_TOP_BAR_ITEMS: &[&str] = &[
+    "clock",
+    "pss",
+    "workspaces",
+    "media",
+    "tray",
+    "keyboard",
+    "notifications",
+    "status",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BarConfig {
     pub top_bar_items: Vec<String>,
+    pub top_bar_left: Vec<String>,
+    pub top_bar_center: Vec<String>,
+    pub top_bar_right: Vec<String>,
     pub qs_tiles: Vec<String>,
     pub qs_tile_spans: HashMap<String, u8>,
+}
+
+impl BarConfig {
+    /// Ensures every known top bar item appears at most once across left/center/right
+    /// and strips unknown ids. Missing items remain hidden until re-added by the user.
+    pub fn normalize_top_bar_sections(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        let filter_section = |items: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
+            items.retain(|id| {
+                ALL_TOP_BAR_ITEMS.contains(&id.as_str()) && seen.insert(id.clone())
+            });
+        };
+        filter_section(&mut self.top_bar_left, &mut seen);
+        filter_section(&mut self.top_bar_center, &mut seen);
+        filter_section(&mut self.top_bar_right, &mut seen);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,6 +178,15 @@ impl Default for BarConfig {
         }
         Self {
             top_bar_items: vec![
+                "media".to_string(),
+                "tray".to_string(),
+                "keyboard".to_string(),
+                "notifications".to_string(),
+                "status".to_string(),
+            ],
+            top_bar_left: vec!["clock".to_string()],
+            top_bar_center: vec!["workspaces".to_string()],
+            top_bar_right: vec![
                 "media".to_string(),
                 "tray".to_string(),
                 "keyboard".to_string(),
@@ -298,6 +337,7 @@ impl ShellConfig {
         if cfg.wallpaper.current.is_empty() && cfg.launcher.launch_counts.is_empty() {
             cfg.seed_from_legacy_settings();
         }
+        cfg.bar.normalize_top_bar_sections();
         cfg
     }
 
@@ -354,5 +394,40 @@ impl ShellConfig {
         let content = toml::to_string_pretty(self)?;
         std::fs::write(Self::config_path(), content)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_config_defaults_when_upgrading_old_toml() {
+        let old = r#"
+[bar]
+top_bar_items = ["media", "tray", "keyboard", "notifications", "status"]
+"#;
+        let mut cfg: ShellConfig = toml::from_str(old).expect("parse old config");
+        cfg.bar.normalize_top_bar_sections();
+        assert_eq!(cfg.bar.top_bar_left, vec!["clock"]);
+        assert_eq!(cfg.bar.top_bar_center, vec!["workspaces"]);
+        assert_eq!(
+            cfg.bar.top_bar_right,
+            vec!["media", "tray", "keyboard", "notifications", "status"]
+        );
+    }
+
+    #[test]
+    fn bar_config_preserves_removed_items_and_dedups() {
+        let mut bar = BarConfig {
+            top_bar_left: vec![],
+            top_bar_center: vec!["workspaces".into(), "bogus".into()],
+            top_bar_right: vec!["status".into(), "workspaces".into(), "status".into()],
+            ..BarConfig::default()
+        };
+        bar.normalize_top_bar_sections();
+        assert!(bar.top_bar_left.is_empty());
+        assert_eq!(bar.top_bar_center, vec!["workspaces"]);
+        assert_eq!(bar.top_bar_right, vec!["status"]);
     }
 }

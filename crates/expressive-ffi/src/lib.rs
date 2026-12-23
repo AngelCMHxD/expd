@@ -136,6 +136,9 @@ fn config_json(c: &ShellConfig) -> Value {
         "dockTooltips": c.dock.tooltips,
         "pinnedApps": c.dock.pinned_apps,
         "topBarItems": c.bar.top_bar_items,
+        "topBarLeft": c.bar.top_bar_left,
+        "topBarCenter": c.bar.top_bar_center,
+        "topBarRight": c.bar.top_bar_right,
         "qsTiles": c.bar.qs_tiles,
         "qsTileSpans": c.bar.qs_tile_spans,
         "sortByUsage": c.launcher.sort_by_usage,
@@ -1514,6 +1517,34 @@ pub extern "C" fn es_core_dispatch(
                     if !list.is_empty() {
                         c.bar.top_bar_items = list;
                     }
+                }
+                let mut touched_bar_sections = false;
+                if let Some(arr) = payload.get("topBarLeft").and_then(Value::as_array) {
+                    c.bar.top_bar_left = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.to_string())
+                        .collect();
+                    touched_bar_sections = true;
+                }
+                if let Some(arr) = payload.get("topBarCenter").and_then(Value::as_array) {
+                    c.bar.top_bar_center = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.to_string())
+                        .collect();
+                    touched_bar_sections = true;
+                }
+                if let Some(arr) = payload.get("topBarRight").and_then(Value::as_array) {
+                    c.bar.top_bar_right = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.to_string())
+                        .collect();
+                    touched_bar_sections = true;
+                }
+                if touched_bar_sections {
+                    c.bar.normalize_top_bar_sections();
                 }
                 if let Some(arr) = payload.get("qsTiles").and_then(Value::as_array) {
                     let list: Vec<String> = arr
