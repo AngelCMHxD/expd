@@ -9,6 +9,11 @@ ColumnLayout {
     property string activeSubTab: "layout"
     property string displayedSubTab: "layout"
     property int subTabSlideDir: 1
+    property string searchQuery: ""
+    readonly property string normalizedQuery: searchQuery.trim().toLowerCase()
+    readonly property bool searching: normalizedQuery.length > 0
+    property bool hasSearchResults: true
+    property int _searchRev: 0
     property bool recordingKeys: false
     property bool draggingMonitor: false
     property string statusMsg: ""
@@ -43,6 +48,130 @@ ColumnLayout {
         { id: "outputs",    label: "Displays" },
         { id: "system",     label: "System" }
     ]
+
+    readonly property var searchSynonyms: ({
+        "gap":          ["spacing", "margin", "padding", "gaps"],
+        "spacing":      ["gap", "margin", "padding"],
+        "margin":       ["gap", "spacing", "padding", "strut"],
+        "blur":         ["frost", "frosted", "glass", "acrylic", "transparency"],
+        "opacity":      ["transparency", "alpha", "translucent", "dim"],
+        "border":       ["outline", "frame", "stroke", "edge"],
+        "corner":       ["radius", "round", "rounded", "rounding"],
+        "radius":       ["corner", "round", "rounded"],
+        "shadow":       ["elevation", "drop", "softness", "offset"],
+        "animation":    ["anim", "motion", "speed", "duration", "physics", "transition"],
+        "anim":         ["animation", "motion", "speed", "duration"],
+        "cursor":       ["pointer", "mouse", "size", "hardware"],
+        "mouse":        ["cursor", "pointer", "sensitivity", "accel", "scroll", "focus"],
+        "touchpad":     ["trackpad", "tap", "natural", "scroll", "click"],
+        "trackpad":     ["touchpad", "tap", "natural", "scroll"],
+        "keyboard":     ["repeat", "numlock", "layout", "delay", "rate"],
+        "monitor":      ["display", "screen", "output", "mode", "scale", "vrr", "hdr"],
+        "display":      ["monitor", "screen", "output", "mode", "scale", "vrr", "hdr"],
+        "output":       ["monitor", "display", "screen", "scale", "vrr"],
+        "hz":           ["mode", "refresh", "vrr", "fps"],
+        "freesync":     ["vrr", "adaptive", "sync"],
+        "keybind":      ["shortcut", "hotkey", "bind", "key"],
+        "shortcut":     ["keybind", "hotkey", "bind"],
+        "autostart":    ["startup", "boot", "launch", "command"],
+        "focus":        ["hover", "sloppy", "follows", "raise"],
+        "overview":     ["workspace", "hot", "corner", "zoom", "spread"],
+        "tiling":       ["layout", "scrolling", "dwindle", "master", "stacking"]
+    })
+
+    function matchesSearch(haystack) {
+        if (!searching) return true;
+        const text = String(haystack || "").toLowerCase();
+        const tokens = normalizedQuery.split(/\s+/);
+        for (let i = 0; i < tokens.length; i++) {
+            const tok = tokens[i];
+            if (!tok) continue;
+            if (text.indexOf(tok) !== -1) continue;
+            let synHit = false;
+            const directSyns = searchSynonyms[tok];
+            if (directSyns && directSyns.length !== undefined) {
+                for (let j = 0; j < directSyns.length; j++) {
+                    if (text.indexOf(directSyns[j]) !== -1) { synHit = true; break; }
+                }
+            }
+            if (!synHit && tok.length >= 3) {
+                for (const k in searchSynonyms) {
+                    if (k.indexOf(tok) === 0) {
+                        const list = searchSynonyms[k];
+                        for (let j = 0; j < list.length; j++) {
+                            if (text.indexOf(list[j]) !== -1) { synHit = true; break; }
+                        }
+                        if (synHit) break;
+                    }
+                }
+            }
+            if (!synHit) return false;
+        }
+        return true;
+    }
+
+    function collectSearchText(item) {
+        if (!item) return "";
+        const parts = [];
+        function walk(node, depth) {
+            if (!node || depth > 5) return;
+            if (typeof node.title === "string" && node.title) parts.push(node.title);
+            if (typeof node.label === "string" && node.label) parts.push(node.label);
+            if (typeof node.subtitle === "string" && node.subtitle) parts.push(node.subtitle);
+            if (typeof node.text === "string" && node.text && node.text.length > 1) parts.push(node.text);
+            if (node.options && node.options.length !== undefined) {
+                for (let j = 0; j < node.options.length; j++) {
+                    const o = node.options[j];
+                    if (typeof o === "string") parts.push(o);
+                    else if (o && o.label) parts.push(o.label);
+                }
+            }
+            const kids = node.children;
+            if (kids && kids.length !== undefined) {
+                for (let i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
+            }
+        }
+        walk(item, 0);
+        return parts.join(" ");
+    }
+
+    function groupHasMatch(groupCol) {
+        void(root._searchRev);
+        if (!groupCol || !groupCol.children) return false;
+        for (let i = 0; i < groupCol.children.length; i++) {
+            const c = groupCol.children[i];
+            if (c && c.isCompCard && c.baseVisible && c.searchMatch) return true;
+        }
+        return false;
+    }
+
+    function refreshSearchStatus() {
+        if (!searching) {
+            hasSearchResults = true;
+            return;
+        }
+        let any = false;
+        const groups = subPageHost.children;
+        for (let i = 0; i < groups.length; i++) {
+            const g = groups[i];
+            if (!g || g === emptyUmbSearch) continue;
+            if (groupHasMatch(g)) {
+                any = true;
+                break;
+            }
+        }
+        hasSearchResults = any;
+    }
+
+    onNormalizedQueryChanged: {
+        _searchRev += 1;
+        Qt.callLater(refreshSearchStatus);
+    }
+
+    function clearSearch() {
+        umbSearchInput.text = "";
+        searchQuery = "";
+    }
 
     function switchSubTab(nextId) {
         if (nextId === activeSubTab) return;
@@ -155,8 +284,31 @@ ColumnLayout {
 
     // ── Reusable Primitives ──
     component SettingCard: Rectangle {
+        id: scard
         default property alias body: col.data
         property string title: ""
+        property bool baseVisible: true
+        readonly property bool isCompCard: true
+        readonly property bool searchMatch: {
+            void(root._searchRev);
+            if (!root.searching) return true;
+            let hasRows = false;
+            let anyRow = false;
+            const kids = col.children || [];
+            for (let i = 0; i < kids.length; i++) {
+                const k = kids[i];
+                if (k && k.isCompRow) {
+                    hasRows = true;
+                    if (k.rowMatches) {
+                        anyRow = true;
+                        break;
+                    }
+                }
+            }
+            if (hasRows) return anyRow;
+            return root.matchesSearch(root.collectSearchText(scard));
+        }
+        visible: baseVisible && searchMatch
         Layout.fillWidth: true
         radius: 18
         color: Theme.surfaceContainerLow
@@ -218,6 +370,12 @@ ColumnLayout {
         property string label: ""
         property string subtitle: ""
         property bool checked: false
+        readonly property bool isCompRow: true
+        readonly property bool rowMatches: {
+            void(root._searchRev);
+            return !root.searching || root.matchesSearch(tr.label + " " + tr.subtitle);
+        }
+        visible: rowMatches
         signal toggled(bool next)
         Layout.fillWidth: true
         spacing: 12
@@ -256,6 +414,21 @@ ColumnLayout {
         property string label: ""
         property var options: []
         property string currentValue: ""
+        readonly property bool isCompRow: true
+        readonly property bool rowMatches: {
+            void(root._searchRev);
+            if (!root.searching) return true;
+            let text = sr.label;
+            if (sr.options && sr.options.length !== undefined) {
+                for (let i = 0; i < sr.options.length; i++) {
+                    const o = sr.options[i];
+                    if (typeof o === "string") text += " " + o;
+                    else if (o && o.label) text += " " + o.label;
+                }
+            }
+            return root.matchesSearch(text);
+        }
+        visible: rowMatches
         signal selected(string value)
         Layout.fillWidth: true
         spacing: 6
@@ -334,6 +507,12 @@ ColumnLayout {
         property real maxVal: 100
         property int decimals: 0
         property string suffix: ""
+        readonly property bool isCompRow: true
+        readonly property bool rowMatches: {
+            void(root._searchRev);
+            return !root.searching || root.matchesSearch(st.label + " " + st.suffix);
+        }
+        visible: rowMatches
         signal valueChangedRequest(real nextVal)
         Layout.fillWidth: true
         spacing: 10
@@ -638,9 +817,87 @@ ColumnLayout {
         }
     }
 
+    // ── Independent Umbriel search bar ──
+    Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 36
+        radius: 18
+        color: Theme.surfaceContainerHigh
+        border.width: umbSearchInput.activeFocus ? 1.5 : 1
+        border.color: umbSearchInput.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.38)
+        Behavior on border.color { ColorAnimation { duration: Motion.fast } }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 10
+            spacing: 8
+
+            Text {
+                text: "󰍉"
+                color: umbSearchInput.activeFocus ? Theme.primary : Theme.fgSurfaceVariant
+                font.family: Theme.fontMono
+                font.pixelSize: 13
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                Text {
+                    anchors.fill: parent
+                    verticalAlignment: Text.AlignVCenter
+                    visible: umbSearchInput.text.length === 0
+                    text: "Search " + root.compName + " settings…"
+                    color: Theme.alpha(Theme.fgSurfaceVariant, 0.72)
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                }
+
+                TextInput {
+                    id: umbSearchInput
+                    anchors.fill: parent
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    selectByMouse: true
+                    clip: true
+                    onTextChanged: root.searchQuery = text
+                    Keys.onEscapePressed: event => {
+                        if (text.length > 0) {
+                            text = "";
+                            event.accepted = true;
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                visible: umbSearchInput.text.length > 0
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+                radius: 10
+                color: clearUmbM.containsMouse ? Theme.alpha(Theme.fgSurface, 0.14) : "transparent"
+                Text { anchors.centerIn: parent; text: "×"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 13 }
+                MouseArea {
+                    id: clearUmbM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        umbSearchInput.text = "";
+                        umbSearchInput.forceActiveFocus();
+                    }
+                }
+            }
+        }
+    }
+
     // ── Sub-tab pill bar with spring-gliding active pill ──
     Flickable {
         id: subTabFlick
+        visible: !root.searching
         Layout.fillWidth: true
         Layout.preferredHeight: 34
         contentWidth: subTabTrack.implicitWidth
@@ -778,7 +1035,8 @@ ColumnLayout {
 
     // ── LAYOUT ──
     ColumnLayout {
-        visible: root.displayedSubTab === "layout"
+        id: grpLayout
+        visible: root.searching ? root.groupHasMatch(grpLayout) : (root.displayedSubTab === "layout")
         Layout.fillWidth: true
         spacing: 12
 
@@ -920,7 +1178,8 @@ ColumnLayout {
 
     // ── APPEARANCE ──
     ColumnLayout {
-        visible: root.displayedSubTab === "looks"
+        id: grpLooks
+        visible: root.searching ? root.groupHasMatch(grpLooks) : (root.displayedSubTab === "looks")
         Layout.fillWidth: true
         spacing: 12
 
@@ -1078,7 +1337,8 @@ ColumnLayout {
 
     // ── EFFECTS ──
     ColumnLayout {
-        visible: root.displayedSubTab === "effects"
+        id: grpEffects
+        visible: root.searching ? root.groupHasMatch(grpEffects) : (root.displayedSubTab === "effects")
         Layout.fillWidth: true
         spacing: 12
 
@@ -1196,7 +1456,8 @@ ColumnLayout {
 
     // ── OVERVIEW ──
     ColumnLayout {
-        visible: root.displayedSubTab === "overview"
+        id: grpOverview
+        visible: root.searching ? root.groupHasMatch(grpOverview) : (root.displayedSubTab === "overview")
         Layout.fillWidth: true
         spacing: 12
 
@@ -1278,7 +1539,8 @@ ColumnLayout {
 
     // ── INPUT ──
     ColumnLayout {
-        visible: root.displayedSubTab === "input"
+        id: grpInput
+        visible: root.searching ? root.groupHasMatch(grpInput) : (root.displayedSubTab === "input")
         Layout.fillWidth: true
         spacing: 12
 
@@ -1449,11 +1711,13 @@ ColumnLayout {
 
     // ── KEYBINDS ──
     ColumnLayout {
-        visible: root.displayedSubTab === "binds"
+        id: grpBinds
+        visible: root.searching ? root.groupHasMatch(grpBinds) : (root.displayedSubTab === "binds")
         Layout.fillWidth: true
         spacing: 10
 
         RowLayout {
+            visible: !root.searching
             Layout.fillWidth: true
             spacing: 8
 
@@ -1523,7 +1787,7 @@ ColumnLayout {
 
         // Inline add / edit card using modular KeybindRecorder
         SettingCard {
-            visible: root.bindEditorOpen
+            baseVisible: root.bindEditorOpen && !root.searching
             title: root.editingOldKey.length > 0 ? "Edit Keybind" : "New Keybind"
 
             KeybindRecorder {
@@ -1635,8 +1899,29 @@ ColumnLayout {
         }
 
         SettingCard {
+            title: root.searching ? "Keybinds" : ""
+            baseVisible: {
+                if (!root.searching) return true;
+                const q = root.normalizedQuery;
+                if (root.matchesSearch("keybinds shortcuts hotkeys")) return true;
+                for (let i = 0; i < root.keybindsList.length; i++) {
+                    const b = root.keybindsList[i];
+                    if (root.matchesSearch(String(b.key || "") + " " + String(b.action || ""))) return true;
+                }
+                return false;
+            }
             Repeater {
-                model: root.filteredKeybinds()
+                model: {
+                    if (!root.searching) return root.filteredKeybinds();
+                    const out = [];
+                    for (let i = 0; i < root.keybindsList.length; i++) {
+                        const b = root.keybindsList[i];
+                        if (root.matchesSearch(String(b.key || "") + " " + String(b.action || "") + " keybinds shortcuts")) {
+                            out.push(b);
+                        }
+                    }
+                    return out;
+                }
                 delegate: Rectangle {
                     required property var modelData
                     Layout.fillWidth: true
@@ -1735,12 +2020,13 @@ ColumnLayout {
 
     // ── DISPLAYS ──
     ColumnLayout {
-        visible: root.displayedSubTab === "outputs"
+        id: grpOutputs
+        visible: root.searching ? root.groupHasMatch(grpOutputs) : (root.displayedSubTab === "outputs")
         Layout.fillWidth: true
         spacing: 12
 
         SettingCard {
-            visible: root.outputsList.length > 0
+            baseVisible: root.outputsList.length > 0
             title: "Display Arrangement"
 
             MonitorLayoutEditor {
@@ -1842,7 +2128,8 @@ ColumnLayout {
 
     // ── SYSTEM ──
     ColumnLayout {
-        visible: root.displayedSubTab === "system"
+        id: grpSystem
+        visible: root.searching ? root.groupHasMatch(grpSystem) : (root.displayedSubTab === "system")
         Layout.fillWidth: true
         spacing: 12
 
@@ -2032,6 +2319,37 @@ ColumnLayout {
                         onClicked: autoCard.addAutostartCmd()
                     }
                 }
+            }
+        }
+    }
+
+    // Empty search state
+    Rectangle {
+        id: emptyUmbSearch
+        visible: root.searching && !root.hasSearchResults
+        Layout.fillWidth: true
+        Layout.preferredHeight: 110
+        radius: 18
+        color: Theme.surfaceContainerLow
+        border.width: 1
+        border.color: Theme.alpha(Theme.outlineVariant, 0.35)
+
+        Column {
+            anchors.centerIn: parent
+            spacing: 6
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "󰍉"
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontMono
+                font.pixelSize: 20
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "No " + root.compName + " settings matching \"" + root.searchQuery.trim() + "\""
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontSans
+                font.pixelSize: 12
             }
         }
     }
