@@ -1305,10 +1305,73 @@ ColumnLayout {
                     { id: "short", label: "Wed, Dec 23" },
                     { id: "numeric", label: "23/12/2026" },
                     { id: "iso", label: "2026-12-23" },
-                    { id: "weekday", label: "Wed" }
+                    { id: "weekday", label: "Wed" },
+                    { id: "custom", label: "strftime" }
                 ]
                 onPicked: id => Core.dispatch("config.set", { clockDateFormat: id })
                 onResetRequested: Core.dispatch("config.set", { clockDateFormat: "short" })
+            }
+            ColumnLayout {
+                visible: String(root.cfg.clockDateFormat || "short") === "custom"
+                Layout.fillWidth: true
+                spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text {
+                        text: "strftime format"
+                        color: Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+                    Item { Layout.fillWidth: true }
+                    ResetBtn {
+                        shown: String(root.cfg.clockStrftime || "") !== ""
+                        onClicked: {
+                            strftimeInput.text = "";
+                            Core.dispatch("config.set", { clockStrftime: "" });
+                        }
+                    }
+                    Rectangle {
+                        Layout.preferredWidth: 200
+                        Layout.preferredHeight: 30
+                        radius: 10
+                        color: Theme.surfaceContainerHigh
+                        border.width: strftimeInput.activeFocus ? 1.5 : 1
+                        border.color: strftimeInput.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.45)
+                        TextInput {
+                            id: strftimeInput
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Theme.fgSurface
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                            selectByMouse: true
+                            text: String(root.cfg.clockStrftime || "")
+                            onTextEdited: Core.dispatch("config.set", { clockStrftime: text })
+                            Text {
+                                anchors.fill: parent
+                                verticalAlignment: Text.AlignVCenter
+                                visible: strftimeInput.text.length === 0
+                                text: "%a, %b %d  or  %H:%M"
+                                color: Theme.alpha(Theme.fgSurfaceVariant, 0.55)
+                                font.family: Theme.fontMono
+                                font.pixelSize: 11
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: "Supports %Y %y %m %d %e %H %I %k %l %M %S %p %P %a %A %b %B %F %T %R %r %j %w %u %%. Including time tokens (%H/%I/%M/%S/%T/%R/%r) replaces the whole clock."
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
             }
             PillOverrideBlock { pillId: "clock" }
         }

@@ -117,8 +117,9 @@ pub struct BarConfig {
     // Clock & Date
     pub clock_show_seconds: bool,
     pub clock_show_date: bool,
-    /// `"short"`, `"numeric"`, `"iso"`, or `"weekday"`
+    /// `"short"`, `"numeric"`, `"iso"`, `"weekday"`, or `"custom"`
     pub clock_date_format: String,
+    pub clock_strftime: String,
     // Workspaces
     pub ws_hide_empty: bool,
     pub ws_show_scratchpads: bool,
@@ -312,6 +313,7 @@ impl Default for BarConfig {
             clock_show_seconds: false,
             clock_show_date: true,
             clock_date_format: "short".to_string(),
+            clock_strftime: String::new(),
             ws_hide_empty: false,
             ws_show_scratchpads: true,
             ws_scroll_switch: true,

@@ -98,6 +98,9 @@ LayerWindow {
     readonly property bool clockShowSeconds: Boolean(cfg.clockShowSeconds)
     readonly property bool clockShowDate: cfg.clockShowDate !== undefined ? Boolean(cfg.clockShowDate) : true
     readonly property string clockDateFormat: String(cfg.clockDateFormat || "short")
+    readonly property string clockStrftime: String(cfg.clockStrftime || "")
+    readonly property bool clockCustomActive: clockDateFormat === "custom" && clockStrftime.trim().length > 0
+    readonly property bool clockCustomHasTime: clockCustomActive && /%(H|I|k|l|M|S|T|R|r)/.test(clockStrftime)
 
     layerVisible: true
     height: barHeight + (barBgStyle === "floating" ? 8 : 0)
@@ -112,6 +115,55 @@ LayerWindow {
 
     property string timeText: ""
     property string dateText: ""
+
+    function formatStrftime(d, fmt) {
+        const shortDays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        const fullDays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        const shortMonths = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        const fullMonths = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        const pad2 = n => String(n).padStart(2, "0");
+        const H = d.getHours();
+        const I = (H % 12) === 0 ? 12 : (H % 12);
+        const M = d.getMinutes();
+        const S = d.getSeconds();
+        const dd = d.getDate();
+        const mm = d.getMonth() + 1;
+        const yyyy = d.getFullYear();
+        const ampm = H >= 12 ? "PM" : "AM";
+        const startOfYear = new Date(yyyy, 0, 1);
+        const doy = Math.floor((d - startOfYear) / 86400000) + 1;
+        const map = {
+            "%%": "%",
+            "%Y": String(yyyy),
+            "%y": pad2(yyyy % 100),
+            "%m": pad2(mm),
+            "%d": pad2(dd),
+            "%e": String(dd),
+            "%H": pad2(H),
+            "%I": pad2(I),
+            "%k": String(H),
+            "%l": String(I),
+            "%M": pad2(M),
+            "%S": pad2(S),
+            "%p": ampm,
+            "%P": ampm.toLowerCase(),
+            "%a": shortDays[d.getDay()],
+            "%A": fullDays[d.getDay()],
+            "%b": shortMonths[d.getMonth()],
+            "%h": shortMonths[d.getMonth()],
+            "%B": fullMonths[d.getMonth()],
+            "%w": String(d.getDay()),
+            "%u": String(d.getDay() === 0 ? 7 : d.getDay()),
+            "%j": String(doy).padStart(3, "0"),
+            "%F": yyyy + "-" + pad2(mm) + "-" + pad2(dd),
+            "%T": pad2(H) + ":" + pad2(M) + ":" + pad2(S),
+            "%R": pad2(H) + ":" + pad2(M),
+            "%r": pad2(I) + ":" + pad2(M) + ":" + pad2(S) + " " + ampm,
+            "%n": "\n",
+            "%t": "\t"
+        };
+        return fmt.replace(/%[YymdeHIklMSpPaAbhBwuFjTRrn%]/g, tok => map[tok] !== undefined ? map[tok] : tok);
+    }
 
     function updateClock() {
         const d = new Date();
@@ -132,7 +184,9 @@ LayerWindow {
         const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         const dd = String(d.getDate()).padStart(2, "0");
         const mm = String(d.getMonth() + 1).padStart(2, "0");
-        if (clockDateFormat === "numeric") {
+        if (clockCustomActive) {
+            dateText = formatStrftime(d, clockStrftime);
+        } else if (clockDateFormat === "numeric") {
             dateText = dd + "/" + mm + "/" + d.getFullYear();
         } else if (clockDateFormat === "iso") {
             dateText = d.getFullYear() + "-" + mm + "-" + dd;
@@ -145,6 +199,7 @@ LayerWindow {
 
     onClockShowSecondsChanged: updateClock()
     onClockDateFormatChanged: updateClock()
+    onClockStrftimeChanged: updateClock()
 
     Timer {
         interval: 1000
@@ -359,6 +414,7 @@ LayerWindow {
                 spacing: 8
 
                 Text {
+                    visible: !topBar.clockCustomHasTime
                     text: topBar.timeText
                     color: clockPill.calOpen ? Theme.fgPrimary : topBar.pillFgColor("clock", Theme.fgSurface, "none")
                     font.family: Theme.fontSans
@@ -367,12 +423,14 @@ LayerWindow {
                     Behavior on color { ColorAnimation { duration: Motion.fast } }
                 }
                 Text {
-                    visible: topBar.clockShowDate
+                    visible: topBar.clockShowDate || topBar.clockCustomHasTime
                     text: topBar.dateText
-                    color: clockPill.calOpen ? Theme.alpha(Theme.fgPrimary, 0.85) : topBar.pillFgColor("clock", Theme.fgSurfaceVariant, "none")
+                    color: clockPill.calOpen
+                        ? Theme.alpha(Theme.fgPrimary, topBar.clockCustomHasTime ? 1.0 : 0.85)
+                        : topBar.pillFgColor("clock", topBar.clockCustomHasTime ? Theme.fgSurface : Theme.fgSurfaceVariant, "none")
                     font.family: Theme.fontSans
                     font.pixelSize: 12
-                    font.weight: Font.Medium
+                    font.weight: topBar.clockCustomHasTime ? Font.DemiBold : Font.Medium
                     Behavior on color { ColorAnimation { duration: Motion.fast } }
                 }
             }

@@ -157,6 +157,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "clockShowSeconds": c.bar.clock_show_seconds,
         "clockShowDate": c.bar.clock_show_date,
         "clockDateFormat": c.bar.clock_date_format,
+        "clockStrftime": c.bar.clock_strftime,
         "wsHideEmpty": c.bar.ws_hide_empty,
         "wsShowScratchpads": c.bar.ws_show_scratchpads,
         "wsScrollSwitch": c.bar.ws_scroll_switch,
@@ -1680,9 +1681,13 @@ pub extern "C" fn es_core_dispatch(
                     c.bar.clock_show_date = v;
                 }
                 if let Some(v) = payload.get("clockDateFormat").and_then(Value::as_str)
-                    && matches!(v, "short" | "numeric" | "iso" | "weekday")
+                    && matches!(v, "short" | "numeric" | "iso" | "weekday" | "custom")
                 {
                     c.bar.clock_date_format = v.to_string();
+                }
+                if let Some(v) = payload.get("clockStrftime").and_then(Value::as_str) {
+                    let s: String = v.chars().take(128).collect();
+                    c.bar.clock_strftime = s;
                 }
                 if let Some(v) = payload.get("wsHideEmpty").and_then(Value::as_bool) {
                     c.bar.ws_hide_empty = v;
