@@ -139,11 +139,37 @@ ColumnLayout {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: "Show cards on the wallpaper layer (right-click any widget to edit)"
+                    text: "Show cards on the wallpaper layer (right-click the desktop to edit)"
                     color: Theme.fgSurfaceVariant
                     font.family: Theme.fontSans
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
+                }
+            }
+            Rectangle {
+                Layout.preferredHeight: 28
+                Layout.preferredWidth: editWidgetsTxt.implicitWidth + 22
+                radius: editWidgetsM.pressed ? 10 : 14
+                color: editWidgetsM.containsMouse ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                scale: editWidgetsM.pressed ? 0.94 : 1.0
+                Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 } }
+                Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.005 } }
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                Text {
+                    id: editWidgetsTxt
+                    anchors.centerIn: parent
+                    text: "Edit"
+                    color: editWidgetsM.containsMouse ? Theme.fgPrimaryContainer : Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+                MouseArea {
+                    id: editWidgetsM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: Core.runCommand("widgets-edit")
                 }
             }
             TogglePill {
