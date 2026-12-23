@@ -5,6 +5,7 @@ pub mod bangs;
 pub mod bluetooth;
 pub mod calendar;
 pub mod clipboard;
+pub mod compositor_config;
 pub mod config;
 pub mod desktop;
 pub mod emoji;
