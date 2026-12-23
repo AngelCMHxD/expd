@@ -10,6 +10,9 @@ import "desktopwidgets"
 QtObject {
     id: root
 
+    // Emitted when the empty desktop is right-clicked (coordinates in the desktop layer's space)
+    signal desktopMenuRequested(real x, real y)
+
     property bool editing: false
     readonly property var widgetsList: (Core.config && Core.config.desktopWidgets) ? Core.config.desktopWidgets : []
     readonly property bool widgetsVisible: Boolean(Core.config && Core.config.desktopWidgetsVisible)
@@ -58,6 +61,22 @@ QtObject {
             });
         }
         return out;
+    }
+
+    function startEditing() {
+        if (!widgetsVisible) {
+            Core.dispatch("config.set", { desktopWidgetsVisible: true });
+        }
+        editing = true;
+    }
+
+    function hitsWidget(px, py) {
+        const rects = inputMaskRects;
+        for (let i = 0; i < rects.length; i++) {
+            const r = rects[i];
+            if (px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height) return true;
+        }
+        return false;
     }
 
     onWidgetsVisibleChanged: {
@@ -113,9 +132,10 @@ QtObject {
         }
     }
 
+    // One fullscreen bottom-layer surface: hosts all widgets and catches desktop right-clicks.
     property var hostWin: LayerWindow {
         id: sharedWin
-        layerVisible: root._widgetsMounted && !root.editing
+        layerVisible: true
         anchorTop: true
         anchorBottom: true
         anchorLeft: true
@@ -124,8 +144,17 @@ QtObject {
         layer: "bottom"
         keyboardFocus: "none"
         scope: "expressive-widget"
-        maskEnabled: true
-        maskRects: root.inputMaskRects
+
+        MouseArea {
+            anchors.fill: parent
+            z: -1
+            acceptedButtons: Qt.RightButton
+            onClicked: mouse => {
+                if (!root.hitsWidget(mouse.x, mouse.y)) {
+                    root.desktopMenuRequested(mouse.x, mouse.y);
+                }
+            }
+        }
 
         Repeater {
             model: (root._widgetsMounted && !root.editing) ? root.widgetsList : []

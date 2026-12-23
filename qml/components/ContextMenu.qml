@@ -14,6 +14,8 @@ LayerWindow {
 
     property var rootItems: []
     property real anchorX: 0
+    property real anchorY: 0
+    property bool pointMode: false
     property bool fromBottom: Core.sideBySide
     property string menuKind: "tray" // "tray" or "custom"
     property string trayService: ""
@@ -73,7 +75,9 @@ LayerWindow {
         trayService = opts.service || "";
         trayMenuPath = opts.menuPath || "";
         fromBottom = (opts.fromBottom !== undefined) ? opts.fromBottom : Core.sideBySide;
+        pointMode = Boolean(opts.point);
         anchorX = opts.x || 0;
+        anchorY = opts.y || 0;
         rootItems = nextItems;
         active = true;
 
@@ -121,11 +125,19 @@ LayerWindow {
 
         readonly property real targetW: 232
         readonly property real targetH: Math.max(44, Math.min(rootArea.height - 24, menuCol.implicitHeight + 12))
-        readonly property real targetX: Math.max(10, Math.min(rootArea.width - targetW - 10,
-            menuWin.anchorX > 0 ? (menuWin.anchorX - targetW / 2) : (rootArea.width - targetW - 16)))
-        readonly property real targetY: menuWin.fromBottom
-            ? Math.max(8, rootArea.height - targetH - 6)
-            : 6
+        // Pointer-anchored mode (desktop right-click): open toward free space, flip at edges
+        readonly property bool openLeft: menuWin.pointMode && (menuWin.anchorX + targetW + 10 > rootArea.width)
+        readonly property bool openUp: menuWin.pointMode && (menuWin.anchorY + targetH + 10 > rootArea.height)
+        readonly property bool fromBottomEff: menuWin.pointMode ? openUp : menuWin.fromBottom
+        readonly property real targetX: menuWin.pointMode
+            ? Math.max(10, openLeft ? (menuWin.anchorX - targetW) : menuWin.anchorX)
+            : Math.max(10, Math.min(rootArea.width - targetW - 10,
+                menuWin.anchorX > 0 ? (menuWin.anchorX - targetW / 2) : (rootArea.width - targetW - 16)))
+        readonly property real targetY: menuWin.pointMode
+            ? Math.max(8, openUp ? (menuWin.anchorY - targetH) : menuWin.anchorY)
+            : (menuWin.fromBottom
+                ? Math.max(8, rootArea.height - targetH - 6)
+                : 6)
 
         Rectangle {
             id: menuCard
@@ -152,11 +164,15 @@ LayerWindow {
                 SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 }
             }
 
-            transformOrigin: menuWin.fromBottom ? Item.Bottom : Item.Top
+            transformOrigin: menuWin.pointMode
+                ? (rootArea.openUp
+                    ? (rootArea.openLeft ? Item.BottomRight : Item.BottomLeft)
+                    : (rootArea.openLeft ? Item.TopRight : Item.TopLeft))
+                : (menuWin.fromBottom ? Item.Bottom : Item.Top)
             state: "closed"
             opacity: 0.0
             scale: 0.88
-            transform: Translate { id: menuTranslate; y: menuWin.fromBottom ? 8 : -8 }
+            transform: Translate { id: menuTranslate; y: rootArea.fromBottomEff ? 8 : -8 }
 
             states: [
                 State {
@@ -167,7 +183,7 @@ LayerWindow {
                 State {
                     name: "closed"
                     PropertyChanges { target: menuCard; opacity: 0.0; scale: 0.88 }
-                    PropertyChanges { target: menuTranslate; y: menuWin.fromBottom ? 8 : -8 }
+                    PropertyChanges { target: menuTranslate; y: rootArea.fromBottomEff ? 8 : -8 }
                 }
             ]
 

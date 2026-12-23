@@ -159,6 +159,8 @@ QtObject {
             menuWin = menuComp.createObject(shellRoot, {
                 rootItems: opts.items || [],
                 anchorX: opts.x || 0,
+                anchorY: opts.y || 0,
+                pointMode: Boolean(opts.point),
                 fromBottom: (opts.fromBottom !== undefined) ? opts.fromBottom : Core.sideBySide,
                 menuKind: opts.kind || "tray",
                 trayService: opts.service || "",
@@ -168,6 +170,26 @@ QtObject {
         } else {
             menuWin.openMenu(opts);
         }
+    }
+
+    // Desktop right-click menu (pointer-anchored)
+    function openDesktopMenu(x, y) {
+        const widgets = (Core.config && Core.config.desktopWidgets) ? Core.config.desktopWidgets : [];
+        const visible = Boolean(Core.config && Core.config.desktopWidgetsVisible);
+        const items = [
+            { id: "widgetsEdit", label: "Edit desktop widgets", glyph: "󰏫" }
+        ];
+        if (widgets.length > 0) {
+            items.push({
+                id: "widgetsToggle",
+                label: visible ? "Hide desktop widgets" : "Show desktop widgets",
+                glyph: visible ? "󰈉" : "󰈈"
+            });
+        }
+        items.push({ isSeparator: true });
+        items.push({ id: "wallpapers", label: "Change wallpaper", glyph: "󰸉" });
+        items.push({ id: "settings", label: "Settings", glyph: "󰒓" });
+        showContextMenu({ kind: "custom", point: true, x: x, y: y, items: items });
     }
 
     function openDockAppMenu(appId, pinned, wins, anchorX) {
@@ -196,7 +218,9 @@ QtObject {
 
     // ── Always-Alive Chrome: Static WallpaperLayer (standalone), DesktopWidgets, TopBar + BottomDock ──
     property WallpaperLayer wallpaperLayer: WallpaperLayer {}
-    property DesktopWidgets desktopWidgets: DesktopWidgets {}
+    property DesktopWidgets desktopWidgets: DesktopWidgets {
+        onDesktopMenuRequested: (x, y) => shellRoot.openDesktopMenu(x, y)
+    }
 
     property TopBar topBar: TopBar {
         activeOverlay: shellRoot.activeOverlay
@@ -398,6 +422,15 @@ QtObject {
                     for (let i = 0; i < entry.winIds.length; i++) {
                         Core.dispatch("umbriel.closeWindow", { id: entry.winIds[i] });
                     }
+                } else if (entry.id === "widgetsEdit") {
+                    shellRoot.desktopWidgets.startEditing();
+                } else if (entry.id === "widgetsToggle") {
+                    const cur = Boolean(Core.config && Core.config.desktopWidgetsVisible);
+                    Core.dispatch("config.set", { desktopWidgetsVisible: !cur });
+                } else if (entry.id === "wallpapers") {
+                    shellRoot.openOverlay("wallpapers");
+                } else if (entry.id === "settings") {
+                    shellRoot.openSettings("general");
                 }
             }
             onClosedDone: {
@@ -581,11 +614,8 @@ QtObject {
                 const cur = Boolean(Core.config && Core.config.desktopWidgetsVisible);
                 Core.dispatch("config.set", { desktopWidgetsVisible: !cur });
             } else if (cmd === "widgets-edit") {
-                if (!(Core.config && Core.config.desktopWidgetsVisible)) {
-                    Core.dispatch("config.set", { desktopWidgetsVisible: true });
-                }
                 shellRoot.closeOverlay();
-                shellRoot.desktopWidgets.editing = true;
+                shellRoot.desktopWidgets.startEditing();
             }
         }
     }
