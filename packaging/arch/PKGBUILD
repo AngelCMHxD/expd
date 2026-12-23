@@ -1,0 +1,52 @@
+# Maintainer: AngelCMHxD
+pkgname=expd-git
+pkgver=r1.0000000
+pkgrel=1
+pkgdesc='Lightweight Wayland desktop shell built with Rust and Qt6/QML'
+arch=('x86_64')
+url='https://github.com/AngelCMHxD/expd'
+license=('MIT')
+depends=(
+    'qt6-base'
+    'qt6-declarative'
+    'qt6-svg'
+    'layer-shell-qt'
+    'pipewire'
+    'libpulse'
+    'pam'
+    'libxkbcommon'
+)
+makedepends=(
+    'git'
+    'cmake'
+    'cargo'
+    'pkgconf'
+)
+optdepends=(
+    'awww: animated wallpaper daemon support'
+    'fprintd: fingerprint unlock support'
+    'gnome-online-accounts: Google Calendar sync'
+    'gnome-online-accounts-gtk: account login UI for Calendar sync'
+    'polkit: authentication agent support'
+    'power-profiles-daemon: power profile switching'
+)
+provides=('expd')
+conflicts=('expd')
+source=('git+https://github.com/AngelCMHxD/expd.git#branch=main')
+sha256sums=('SKIP')
+
+pkgver() {
+    cd expd
+    printf "r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+build() {
+    cd expd
+    cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build build
+}
+
+package() {
+    cd expd
+    DESTDIR="$pkgdir" cmake --install build
+}
