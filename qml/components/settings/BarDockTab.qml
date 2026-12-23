@@ -889,7 +889,7 @@ ColumnLayout {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 1
-            Text { text: btr.label; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+            Text { text: btr.label; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; Layout.fillWidth: true }
             Text { visible: btr.desc.length > 0; text: btr.desc; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11; wrapMode: Text.WordWrap; Layout.fillWidth: true }
         }
         ResetBtn {
