@@ -422,7 +422,23 @@ pub extern "C" fn es_send_cli_ipc(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCore {
+    // Never panic on EPIPE/EIO when stderr's pipe or terminal is closed (e.g. shell restarted from a terminal).
+    struct SafeStderr;
+    impl std::io::Write for SafeStderr {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let mut err = std::io::stderr().lock();
+            let _ = std::io::Write::write_all(&mut err, buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            let mut err = std::io::stderr().lock();
+            let _ = std::io::Write::flush(&mut err);
+            Ok(())
+        }
+    }
+
     let _ = tracing_subscriber::fmt()
+        .with_writer(|| SafeStderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,zbus::proxy=error,zbus::connection=warn")),

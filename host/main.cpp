@@ -12,6 +12,7 @@
 #include <QQuickStyle>
 #include <QUrl>
 
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -43,6 +44,7 @@ static QString findQmlRoot(const QString &appDir)
 
 int main(int argc, char *argv[])
 {
+    std::signal(SIGPIPE, SIG_IGN);
 #ifdef __linux__
     mallopt(M_ARENA_MAX, 2);
     mallopt(M_TRIM_THRESHOLD, 128 * 1024);
