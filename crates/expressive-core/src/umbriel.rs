@@ -50,6 +50,20 @@ pub struct WindowInfo {
     #[serde(default)]
     pub fullscreen: bool,
     #[serde(default)]
+    pub floating: bool,
+    #[serde(default)]
+    pub minimized: bool,
+    #[serde(default)]
+    pub tab_hidden: bool,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub w: f64,
+    #[serde(default)]
+    pub h: f64,
+    #[serde(default)]
     pub scratchpad: String,
 }
 

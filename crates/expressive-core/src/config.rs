@@ -173,6 +173,7 @@ pub struct ScreenshotsConfig {
     pub format: String,
     pub copy_to_clipboard: bool,
     pub instant_on_release: bool,
+    pub window_snap: bool,
     pub delay_sec: u32,
     /// `"shift"` or `"ctrl"`
     pub move_key: String,
@@ -352,6 +353,7 @@ impl Default for ScreenshotsConfig {
             format: "png".to_string(),
             copy_to_clipboard: true,
             instant_on_release: false,
+            window_snap: true,
             delay_sec: 0,
             move_key: "shift".to_string(),
             color_picker_format: "hex".to_string(),

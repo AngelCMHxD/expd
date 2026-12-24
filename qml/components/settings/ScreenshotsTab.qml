@@ -14,6 +14,7 @@ ColumnLayout {
     readonly property string format: String(cfg.screenshotFormat || "png")
     readonly property bool copyClip: Boolean(cfg.screenshotCopyClipboard)
     readonly property bool instantShot: Boolean(cfg.screenshotInstant)
+    readonly property bool windowSnap: cfg.screenshotWindowSnap !== undefined ? Boolean(cfg.screenshotWindowSnap) : true
     readonly property int delaySec: Number(cfg.screenshotDelaySec || 0)
     readonly property string moveKey: String(cfg.screenshotMoveKey || "shift")
 
@@ -162,6 +163,19 @@ ColumnLayout {
             }
             Item { Layout.fillWidth: true }
             TogglePill { checked: root.instantShot; onToggled: Core.dispatch("config.set", { screenshotInstant: !root.instantShot }) }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            ColumnLayout {
+                spacing: 1
+                Text { text: "Window snapping"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                Text { text: "Highlight hovered windows and click to snap the selection"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            Item { Layout.fillWidth: true }
+            TogglePill { checked: root.windowSnap; onToggled: Core.dispatch("config.set", { screenshotWindowSnap: !root.windowSnap }) }
         }
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }

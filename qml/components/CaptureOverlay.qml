@@ -24,6 +24,7 @@ LayerWindow {
     readonly property string saveFmt: String(cfg.screenshotFormat || "png")
     readonly property bool autoCopy: Boolean(cfg.screenshotCopyClipboard !== undefined ? cfg.screenshotCopyClipboard : true)
     readonly property bool instantShot: Boolean(cfg.screenshotInstant)
+    readonly property bool windowSnap: cfg.screenshotWindowSnap !== undefined ? Boolean(cfg.screenshotWindowSnap) : true
     readonly property int delaySec: Number(cfg.screenshotDelaySec || 0)
     readonly property string moveKey: String(cfg.screenshotMoveKey || "shift")
 
@@ -44,6 +45,56 @@ LayerWindow {
     property real selY: 0
     property real selW: 0
     property real selH: 0
+
+    // Window snapping hover state
+    property var hoveredWindow: null
+    property real snapGuidePad: 0
+
+    NumberAnimation {
+        id: snapGuideAnim
+        target: capWin
+        property: "snapGuidePad"
+        from: 24
+        to: 0
+        duration: 180
+        easing.type: Easing.OutCubic
+    }
+
+    function updateHoveredWindow(mx, my) {
+        if (!windowSnap || mode === "colorpicker" || (mode !== "record" && activeTool !== "select") || hasSelection) {
+            hoveredWindow = null;
+            return;
+        }
+        const umb = Core.umbriel || ({});
+        const wins = umb.windows || [];
+        let best = null;
+        let bestScore = -1;
+
+        for (let i = 0; i < wins.length; i++) {
+            const w = wins[i];
+            if (!w || !w.visible || w.minimized || w.tab_hidden) continue;
+            if (!w.w || !w.h) continue;
+            const lx = Math.max(0, Number(w.x || 0));
+            const ly = Math.max(0, Number(w.y || 0));
+            const rx = Math.min(root.width, Number(w.x || 0) + Number(w.w));
+            const by = Math.min(root.height, Number(w.y || 0) + Number(w.h));
+            const lw = rx - lx;
+            const lh = by - ly;
+            if (lw < 4 || lh < 4) continue;
+            if (mx >= lx && mx <= rx && my >= ly && my <= by) {
+                const score = (w.focused || w.active ? 2 : 0) + (w.floating ? 1 : 0);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = { id: w.id || "", x: lx, y: ly, w: lw, h: lh };
+                }
+            }
+        }
+
+        if ((best && !hoveredWindow) || (!best && hoveredWindow) || (best && hoveredWindow && best.id !== hoveredWindow.id)) {
+            hoveredWindow = best;
+            if (best) snapGuideAnim.restart();
+        }
+    }
 
     // Expressive jiggly spring-smoothed visual coordinates for the cutout & border
     property bool springEnabled: true
@@ -568,6 +619,22 @@ LayerWindow {
             }
         }
 
+        // Window snapping hover guide (shrinks toward window contour)
+        Rectangle {
+            id: windowSnapGuide
+            visible: capWin.ready && capWin.windowSnap && capWin.mode !== "colorpicker" && (capWin.mode === "record" || capWin.activeTool === "select") && !capWin.hasSelection && capWin.hoveredWindow !== null
+            x: (capWin.hoveredWindow ? capWin.hoveredWindow.x : 0) - capWin.snapGuidePad
+            y: (capWin.hoveredWindow ? capWin.hoveredWindow.y : 0) - capWin.snapGuidePad
+            width: (capWin.hoveredWindow ? capWin.hoveredWindow.w : 0) + capWin.snapGuidePad * 2
+            height: (capWin.hoveredWindow ? capWin.hoveredWindow.h : 0) + capWin.snapGuidePad * 2
+            color: Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.08)
+            border.width: 2
+            border.color: Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.75)
+            radius: 6
+            opacity: visible ? 1.0 : 0.0
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+        }
+
         // Main pointer handler (selection / annotations / eyedropper / colorpicker)
         MouseArea {
             id: mainMouse
@@ -578,11 +645,15 @@ LayerWindow {
             cursorShape: Qt.CrossCursor
 
             property bool movingSelection: false
+            property bool snappedOnPress: false
+            property var pendingSnapWindow: null
             property bool cancelledByRightClick: false
             property real moveOffX: 0
             property real moveOffY: 0
             property real lastMouseX: 0
             property real lastMouseY: 0
+
+            onExited: capWin.hoveredWindow = null
 
             onEntered: {
                 root.forceActiveFocus();
@@ -622,9 +693,11 @@ LayerWindow {
                         if (capWin.currentStroke) {
                             capWin.currentStroke = null;
                             annoCanvas.requestPaint();
-                        } else if (capWin.selecting || movingSelection) {
+                        } else if (capWin.selecting || movingSelection || snappedOnPress) {
                             capWin.selecting = false;
                             movingSelection = false;
+                            snappedOnPress = false;
+                            pendingSnapWindow = null;
                             capWin.hasSelection = false;
                             capWin.selW = 0;
                             capWin.selH = 0;
@@ -644,10 +717,18 @@ LayerWindow {
                         && mouse.x >= capWin.selX && mouse.x <= capWin.selX + capWin.selW
                         && mouse.y >= capWin.selY && mouse.y <= capWin.selY + capWin.selH) {
                         movingSelection = true;
+                        snappedOnPress = false;
                         moveOffX = mouse.x - capWin.selX;
                         moveOffY = mouse.y - capWin.selY;
+                    } else if (!capWin.hasSelection && capWin.windowSnap && capWin.hoveredWindow) {
+                        movingSelection = false;
+                        snappedOnPress = true;
+                        pendingSnapWindow = capWin.hoveredWindow;
+                        capWin.startX = mouse.x;
+                        capWin.startY = mouse.y;
                     } else {
                         movingSelection = false;
+                        snappedOnPress = false;
                         capWin.springEnabled = false;
                         capWin.selecting = true;
                         capWin.hasSelection = true;
@@ -693,10 +774,30 @@ LayerWindow {
                     capWin.updateLoupe(mouse.x, mouse.y);
                     return;
                 }
+                if (!pressed) {
+                    capWin.updateHoveredWindow(mouse.x, mouse.y);
+                    lastMouseX = mouse.x;
+                    lastMouseY = mouse.y;
+                    return;
+                }
                 if (cancelledByRightClick) {
                     lastMouseX = mouse.x;
                     lastMouseY = mouse.y;
                     return;
+                }
+                if (snappedOnPress) {
+                    if (Math.hypot(mouse.x - capWin.startX, mouse.y - capWin.startY) <= 6) return;
+                    snappedOnPress = false;
+                    pendingSnapWindow = null;
+                    capWin.hoveredWindow = null;
+                    capWin.springEnabled = false;
+                    capWin.selecting = true;
+                    capWin.hasSelection = true;
+                    capWin.selX = capWin.startX;
+                    capWin.selY = capWin.startY;
+                    capWin.selW = 0;
+                    capWin.selH = 0;
+                    capWin.springEnabled = true;
                 }
                 if (movingSelection) {
                     capWin.selX = Math.max(0, Math.min(root.width - capWin.selW, mouse.x - moveOffX));
@@ -757,8 +858,25 @@ LayerWindow {
             }
 
             onReleased: mouse => {
+                const snapWin = snappedOnPress ? pendingSnapWindow : null;
+                snappedOnPress = false;
+                pendingSnapWindow = null;
                 if (cancelledByRightClick) {
                     if (!(mouse.buttons & Qt.LeftButton)) cancelledByRightClick = false;
+                    return;
+                }
+                if (snapWin && (capWin.mode === "record" || capWin.activeTool === "select")) {
+                    capWin.springEnabled = false;
+                    capWin.selX = snapWin.x;
+                    capWin.selY = snapWin.y;
+                    capWin.selW = snapWin.w;
+                    capWin.selH = snapWin.h;
+                    capWin.hasSelection = true;
+                    capWin.hoveredWindow = null;
+                    capWin.springEnabled = true;
+                    if (capWin.mode === "screenshot" && capWin.instantShot) {
+                        capWin.commitScreenshot(true, capWin.autoCopy);
+                    }
                     return;
                 }
                 if (movingSelection) {

@@ -60,7 +60,7 @@ Window {
         wallpapers:  "wallpapers wallpaper background image picker folder awww transitions",
         templates:   "templates noctalia themes apps chromium kitty hyprland colors",
         nightLight:  "night light temperature kelvin warmth blue light schedule sunset gamma",
-        screenshots: "screenshots screenshot screen capture record video region format directory copy instant release",
+        screenshots: "screenshots screenshot screen capture record video region format directory copy instant release window snap hover",
         power:       "power profile battery threshold idle timeout dim lock suspend sleep",
         system:      "system dependencies install optional awww wf-recorder goa gnome online accounts memory pss rss ram sysmon monitor diagnostics"
     })

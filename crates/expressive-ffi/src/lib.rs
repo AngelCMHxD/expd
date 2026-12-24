@@ -192,6 +192,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "screenshotFormat": c.screenshots.format,
         "screenshotCopyClipboard": c.screenshots.copy_to_clipboard,
         "screenshotInstant": c.screenshots.instant_on_release,
+        "screenshotWindowSnap": c.screenshots.window_snap,
         "screenshotDelaySec": c.screenshots.delay_sec,
         "screenshotMoveKey": c.screenshots.move_key,
         "colorPickerFormat": c.screenshots.color_picker_format,
@@ -287,6 +288,13 @@ fn umbriel_json(st: &UmbrielState) -> Value {
                 "focused": w.focused,
                 "visible": w.visible,
                 "fullscreen": w.fullscreen,
+                "floating": w.floating,
+                "minimized": w.minimized,
+                "tab_hidden": w.tab_hidden,
+                "x": w.x,
+                "y": w.y,
+                "w": w.w,
+                "h": w.h,
                 "scratchpad": w.scratchpad,
             })
         })
@@ -1791,6 +1799,9 @@ pub extern "C" fn es_core_dispatch(
                 }
                 if let Some(v) = payload.get("screenshotInstant").and_then(Value::as_bool) {
                     c.screenshots.instant_on_release = v;
+                }
+                if let Some(v) = payload.get("screenshotWindowSnap").and_then(Value::as_bool) {
+                    c.screenshots.window_snap = v;
                 }
                 if let Some(v) = payload.get("screenshotDelaySec").and_then(Value::as_u64) {
                     c.screenshots.delay_sec = (v as u32).min(30);
