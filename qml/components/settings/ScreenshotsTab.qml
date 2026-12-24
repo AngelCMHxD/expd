@@ -13,6 +13,7 @@ ColumnLayout {
     readonly property string saveDir: String(cfg.screenshotDir || "~/Pictures/Screenshots")
     readonly property string format: String(cfg.screenshotFormat || "png")
     readonly property bool copyClip: Boolean(cfg.screenshotCopyClipboard)
+    readonly property bool instantShot: Boolean(cfg.screenshotInstant)
     readonly property int delaySec: Number(cfg.screenshotDelaySec || 0)
     readonly property string moveKey: String(cfg.screenshotMoveKey || "shift")
 
@@ -148,6 +149,19 @@ ColumnLayout {
             }
             Item { Layout.fillWidth: true }
             TogglePill { checked: root.copyClip; onToggled: Core.dispatch("config.set", { screenshotCopyClipboard: !root.copyClip }) }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            ColumnLayout {
+                spacing: 1
+                Text { text: "Instant screenshot on release"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                Text { text: "Capture immediately after releasing a selection without annotations"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            Item { Layout.fillWidth: true }
+            TogglePill { checked: root.instantShot; onToggled: Core.dispatch("config.set", { screenshotInstant: !root.instantShot }) }
         }
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }

@@ -23,6 +23,7 @@ LayerWindow {
     readonly property string saveDir: String(cfg.screenshotDir || "~/Pictures/Screenshots")
     readonly property string saveFmt: String(cfg.screenshotFormat || "png")
     readonly property bool autoCopy: Boolean(cfg.screenshotCopyClipboard !== undefined ? cfg.screenshotCopyClipboard : true)
+    readonly property bool instantShot: Boolean(cfg.screenshotInstant)
     readonly property int delaySec: Number(cfg.screenshotDelaySec || 0)
     readonly property string moveKey: String(cfg.screenshotMoveKey || "shift")
 
@@ -766,7 +767,12 @@ LayerWindow {
                 }
                 if (capWin.selecting) {
                     capWin.selecting = false;
-                    if (capWin.selW < 4 || capWin.selH < 4) capWin.hasSelection = false;
+                    if (capWin.selW < 4 || capWin.selH < 4) {
+                        capWin.hasSelection = false;
+                    } else if (capWin.mode === "screenshot" && capWin.instantShot) {
+                        capWin.commitScreenshot(true, capWin.autoCopy);
+                        return;
+                    }
                 }
                 if (capWin.currentStroke) {
                     const next = capWin.annotations.slice();
