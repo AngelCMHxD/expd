@@ -295,8 +295,8 @@ Rectangle {
                     text: Math.max(0, Math.min(100, Number(statusPill.bat.percent || 0))) + "%"
                     color: statusPill.iconFg
                     font.family: Theme.fontSans
-                    font.pixelSize: 11
-                    font.weight: Font.Medium
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
                 }
             }
         }
