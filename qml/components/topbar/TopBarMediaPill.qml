@@ -10,12 +10,14 @@ ClippingRect {
     readonly property var cfg: Core.config || ({})
     readonly property var m: Core.media || ({})
     readonly property bool isPlaying: Boolean(m.isPlaying)
+    readonly property bool alwaysShow: Boolean(cfg.mediaAlwaysShow)
     readonly property bool showArtist: Boolean(cfg.mediaShowArtist)
     readonly property string artistText: String(m.artist || "")
     readonly property string rawTitle: String(m.title || "")
-    readonly property string titleText: (showArtist && artistText.length > 0 && rawTitle.length > 0)
-        ? (artistText + " – " + rawTitle)
-        : rawTitle
+    readonly property bool hasMedia: Boolean(m.hasPlayer) && rawTitle.length > 0
+    readonly property string titleText: hasMedia
+        ? ((showArtist && artistText.length > 0) ? (artistText + " – " + rawTitle) : rawTitle)
+        : "No media"
     readonly property int mediaMaxWidth: cfg.mediaMaxWidth !== undefined ? Number(cfg.mediaMaxWidth) : 184
     readonly property bool showPlayControls: cfg.mediaShowPlayControls !== undefined ? Boolean(cfg.mediaShowPlayControls) : true
     readonly property bool dynamicColor: cfg.mediaDynamicColor !== undefined ? Boolean(cfg.mediaDynamicColor) : true
@@ -31,12 +33,12 @@ ClippingRect {
     readonly property bool mediaOpen: barWin.activeOverlay === "media"
     readonly property bool activePlayShift: dynamicColor && isPlaying
     readonly property bool isBright: mediaOpen || activePlayShift
-    readonly property bool showPlayBtn: showPlayControls && (mediaPillM.containsMouse || mediaPlayM.containsMouse)
+    readonly property bool showPlayBtn: hasMedia && showPlayControls && (mediaPillM.containsMouse || mediaPlayM.containsMouse)
     readonly property bool vizEnabled: cfg.visualizerEnabled !== undefined
         ? Boolean(cfg.visualizerEnabled)
         : true
 
-    readonly property bool shown: Boolean(m.hasPlayer) && rawTitle.length > 0
+    readonly property bool shown: hasMedia || alwaysShow
     readonly property bool barShown: opacity > 0.01 || Layout.preferredWidth > 1
     visible: barShown
     opacity: shown ? 1.0 : 0.0
@@ -164,7 +166,7 @@ ClippingRect {
                     anchors.centerIn: parent
                     width: 15
                     height: 15
-                    visible: !mediaPill.showPlayBtn && mediaPill.playerIconSource.length > 0 && status === Image.Ready
+                    visible: !mediaPill.showPlayBtn && mediaPill.hasMedia && mediaPill.playerIconSource.length > 0 && status === Image.Ready
                     source: mediaPill.playerIconSource
                     fillMode: Image.PreserveAspectFit
                     sourceSize.width: 32
@@ -185,7 +187,7 @@ ClippingRect {
                             : Theme.surfaceContainerLow)
                         : (mediaPill.mediaOpen
                             ? Theme.fgPrimary
-                            : (mediaPill.isPlaying ? Theme.fgPrimaryContainer : Theme.fgSurface))
+                            : (mediaPill.isPlaying ? Theme.fgPrimaryContainer : (mediaPill.hasMedia ? Theme.fgSurface : Theme.fgSurfaceVariant)))
                     font.family: Theme.fontMono
                     font.pixelSize: mediaPill.showPlayBtn ? 11 : 12
                 }
@@ -194,6 +196,7 @@ ClippingRect {
             MouseArea {
                 id: mediaPlayM
                 anchors.fill: parent
+                enabled: mediaPill.hasMedia
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: Core.dispatch("media.togglePlay")
@@ -274,7 +277,7 @@ ClippingRect {
                 text: mediaPill.titleText
                 color: mediaPill.mediaOpen
                     ? Theme.fgPrimary
-                    : (mediaPill.isPlaying ? Theme.fgPrimaryContainer : Theme.fgSurface)
+                    : (mediaPill.isPlaying ? Theme.fgPrimaryContainer : (mediaPill.hasMedia ? Theme.fgSurface : Theme.fgSurfaceVariant))
                 font.family: Theme.fontSans
                 font.pixelSize: 11
                 font.weight: Font.DemiBold

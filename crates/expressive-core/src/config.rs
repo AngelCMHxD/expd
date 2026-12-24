@@ -125,6 +125,7 @@ pub struct BarConfig {
     pub ws_show_scratchpads: bool,
     pub ws_scroll_switch: bool,
     // Media pill
+    pub media_always_show: bool,
     pub media_show_artist: bool,
     pub media_max_width: u32,
     pub media_show_play_controls: bool,
@@ -320,6 +321,7 @@ impl Default for BarConfig {
             ws_hide_empty: false,
             ws_show_scratchpads: true,
             ws_scroll_switch: true,
+            media_always_show: false,
             media_show_artist: false,
             media_max_width: 184,
             media_show_play_controls: true,

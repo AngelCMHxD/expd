@@ -161,6 +161,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "wsHideEmpty": c.bar.ws_hide_empty,
         "wsShowScratchpads": c.bar.ws_show_scratchpads,
         "wsScrollSwitch": c.bar.ws_scroll_switch,
+        "mediaAlwaysShow": c.bar.media_always_show,
         "mediaShowArtist": c.bar.media_show_artist,
         "mediaMaxWidth": c.bar.media_max_width,
         "mediaShowPlayControls": c.bar.media_show_play_controls,
@@ -1723,6 +1724,9 @@ pub extern "C" fn es_core_dispatch(
                 }
                 if let Some(v) = payload.get("wsScrollSwitch").and_then(Value::as_bool) {
                     c.bar.ws_scroll_switch = v;
+                }
+                if let Some(v) = payload.get("mediaAlwaysShow").and_then(Value::as_bool) {
+                    c.bar.media_always_show = v;
                 }
                 if let Some(v) = payload.get("mediaShowArtist").and_then(Value::as_bool) {
                     c.bar.media_show_artist = v;

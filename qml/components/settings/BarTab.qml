@@ -1231,6 +1231,14 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: 10
             BarToggleRow {
+                label: "Show when idle"
+                desc: "Keep the media pill visible when nothing is playing"
+                checked: Boolean(root.cfg.mediaAlwaysShow)
+                isModified: checked !== false
+                onToggled: Core.dispatch("config.set", { mediaAlwaysShow: !checked })
+                onResetRequested: Core.dispatch("config.set", { mediaAlwaysShow: false })
+            }
+            BarToggleRow {
                 label: "Show artist name"
                 desc: "Prefix the track title with the artist name"
                 checked: Boolean(root.cfg.mediaShowArtist)
