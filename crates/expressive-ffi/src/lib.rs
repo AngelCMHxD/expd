@@ -202,6 +202,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "batteryWarnThreshold": c.power.battery_warn_threshold,
         "idleLockSec": c.power.idle_lock_sec,
         "idleSuspendSec": c.power.idle_suspend_sec,
+        "experimentalLock": c.power.experimental_lock,
     })
 }
 
@@ -1877,6 +1878,9 @@ pub extern "C" fn es_core_dispatch(
                     c.power.idle_suspend_sec = v as u32;
                     idle_dirty = true;
                 }
+                if let Some(v) = payload.get("experimentalLock").and_then(Value::as_bool) {
+                    c.power.experimental_lock = v;
+                }
                 if idle_dirty {
                     core.idle.apply(c.power.idle_lock_sec, c.power.idle_suspend_sec);
                 }
@@ -2290,9 +2294,16 @@ pub extern "C" fn es_core_dispatch(
             }
         }
 
-        // Session (native logind D-Bus + compositor-enforced ext-session-lock-v1, fallback to LockScreen.qml)
+        // Session (Qt/QML LockScreen.qml by default; optional experimental native ext-session-lock-v1)
         "session.lock" => {
-            if core
+            let use_experimental = core
+                .cfg
+                .lock()
+                .map(|c| c.power.experimental_lock)
+                .unwrap_or(false);
+            if !use_experimental {
+                core.lock.lock();
+            } else if core
                 .session_locking
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()

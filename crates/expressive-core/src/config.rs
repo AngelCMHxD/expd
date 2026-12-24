@@ -188,6 +188,7 @@ pub struct PowerConfig {
     pub battery_warn_threshold: u32,
     pub idle_lock_sec: u32,
     pub idle_suspend_sec: u32,
+    pub experimental_lock: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -368,6 +369,7 @@ impl Default for PowerConfig {
             battery_warn_threshold: 20,
             idle_lock_sec: 300,
             idle_suspend_sec: 900,
+            experimental_lock: false,
         }
     }
 }

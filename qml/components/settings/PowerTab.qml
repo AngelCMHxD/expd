@@ -13,6 +13,36 @@ ColumnLayout {
     readonly property int warnPct: Number(cfg.batteryWarnThreshold || 20)
     readonly property int lockSec: Number(cfg.idleLockSec !== undefined ? cfg.idleLockSec : 300)
     readonly property int suspendSec: Number(cfg.idleSuspendSec !== undefined ? cfg.idleSuspendSec : 900)
+    readonly property bool experimentalLock: Boolean(cfg.experimentalLock)
+
+    component TogglePill: Rectangle {
+        id: tp
+        property bool checked: false
+        signal toggled()
+
+        Layout.preferredWidth: 46
+        Layout.preferredHeight: 26
+        radius: 13
+        color: checked ? Theme.primary : Theme.surfaceContainerHighest
+        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+        Rectangle {
+            width: 20
+            height: 20
+            radius: 10
+            y: 3
+            x: tp.checked ? 23 : 3
+            color: tp.checked ? Theme.fgPrimary : Theme.fgSurfaceVariant
+            Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 } }
+            Behavior on color { ColorAnimation { duration: Motion.fast } }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: tp.toggled()
+        }
+    }
 
     component SettingCard: Rectangle {
         default property alias body: col.data
@@ -99,6 +129,37 @@ ColumnLayout {
                     Text { id: st; anchors.centerIn: parent; text: modelData.l; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 10; font.weight: sel ? Font.DemiBold : Font.Medium }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { idleSuspendSec: modelData.v }) }
                 }
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text {
+                    Layout.fillWidth: true
+                    text: "Experimental lock screen"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "Use native ext-session-lock-v1 locker instead of Qt/QML (may lock to a blank screen if it disconnects)"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+            }
+            TogglePill {
+                checked: root.experimentalLock
+                onToggled: Core.dispatch("config.set", { experimentalLock: !root.experimentalLock })
             }
         }
     }
