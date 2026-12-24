@@ -114,6 +114,9 @@ LayerWindow {
     scope: "expressive-topbar"
 
     property string timeText: ""
+    property string timePrefix: ""
+    property string timeSec: ""
+    property string timeSuffix: ""
     property string dateText: ""
 
     function formatStrftime(d, fmt) {
@@ -173,12 +176,20 @@ LayerWindow {
         const s = String(d.getSeconds()).padStart(2, "0");
         const secPart = clockShowSeconds ? (":" + s) : "";
         if (use24) {
-            timeText = String(h).padStart(2, "0") + ":" + m + secPart;
+            const hm = String(h).padStart(2, "0") + ":" + m;
+            timePrefix = clockShowSeconds ? (hm + ":") : hm;
+            timeSec = clockShowSeconds ? s : "";
+            timeSuffix = "";
+            timeText = hm + secPart;
         } else {
             const ampm = h >= 12 ? "PM" : "AM";
             h = h % 12;
             if (h === 0) h = 12;
-            timeText = h + ":" + m + secPart + " " + ampm;
+            const hm = h + ":" + m;
+            timePrefix = clockShowSeconds ? (hm + ":") : hm;
+            timeSec = clockShowSeconds ? s : "";
+            timeSuffix = " " + ampm;
+            timeText = hm + secPart + " " + ampm;
         }
         const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
         const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -413,16 +424,62 @@ LayerWindow {
                 anchors.centerIn: parent
                 spacing: 8
 
-                Text {
+                TextMetrics {
+                    id: digitMetrics0
+                    font: clockTimePrefix.font
+                    text: "0"
+                }
+
+                TextMetrics {
+                    id: digitMetrics4
+                    font: clockTimePrefix.font
+                    text: "4"
+                }
+
+                readonly property real secDigitW: Math.ceil(Math.max(digitMetrics0.advanceWidth, digitMetrics4.advanceWidth))
+
+                Row {
                     visible: !topBar.clockCustomHasTime
-                    text: topBar.timeText
-                    color: clockPill.calOpen ? Theme.fgPrimary : topBar.pillFgColor("clock", Theme.fgSurface, "none")
-                    font.family: Theme.fontSans
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    spacing: 0
+
+                    Text {
+                        id: clockTimePrefix
+                        text: topBar.timePrefix
+                        color: clockPill.calOpen ? Theme.fgPrimary : topBar.pillFgColor("clock", Theme.fgSurface, "none")
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        font.features: ({ "tnum": 1 })
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    }
+
+                    Text {
+                        visible: topBar.clockShowSeconds && topBar.timeSec.length === 2
+                        width: clockRow.secDigitW
+                        horizontalAlignment: Text.AlignHCenter
+                        text: topBar.timeSec.charAt(0)
+                        color: clockTimePrefix.color
+                        font: clockTimePrefix.font
+                    }
+
+                    Text {
+                        visible: topBar.clockShowSeconds && topBar.timeSec.length === 2
+                        width: clockRow.secDigitW
+                        horizontalAlignment: Text.AlignHCenter
+                        text: topBar.timeSec.charAt(1)
+                        color: clockTimePrefix.color
+                        font: clockTimePrefix.font
+                    }
+
+                    Text {
+                        visible: topBar.timeSuffix.length > 0
+                        text: topBar.timeSuffix
+                        color: clockTimePrefix.color
+                        font: clockTimePrefix.font
+                    }
                 }
                 Text {
+                    id: clockDateText
                     visible: topBar.clockShowDate || topBar.clockCustomHasTime
                     text: topBar.dateText
                     color: clockPill.calOpen
@@ -431,6 +488,7 @@ LayerWindow {
                     font.family: Theme.fontSans
                     font.pixelSize: 12
                     font.weight: topBar.clockCustomHasTime ? Font.DemiBold : Font.Medium
+                    font.features: ({ "tnum": 1 })
                     Behavior on color { ColorAnimation { duration: Motion.fast } }
                 }
             }
