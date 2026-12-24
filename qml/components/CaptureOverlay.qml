@@ -550,12 +550,17 @@ LayerWindow {
 
         // Frozen screenshot frame
         Image {
+            id: frozenImg
             anchors.fill: parent
             visible: capWin.ready
             source: capWin.frozenUrl
             cache: false
             smooth: false
         }
+
+        readonly property real scrimAlphaTarget: (capWin.ready && frozenImg.status === Image.Ready && capWin.mode !== "colorpicker") ? 0.46 : 0.0
+        property real scrimAlpha: scrimAlphaTarget
+        Behavior on scrimAlpha { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
         // Live annotation canvas
         AnnotationCanvas {
@@ -564,21 +569,41 @@ LayerWindow {
             visible: capWin.ready && capWin.mode === "screenshot"
         }
 
-        // Dim overlay around selection
-        Rectangle {
-            visible: capWin.ready && capWin.mode !== "colorpicker" && !capWin.hasSelection
+        // Circular cutout scrim using a pure GPU Rectangle (no Canvas/FBO)
+        Item {
+            id: toolScrim
             anchors.fill: parent
-            color: Qt.rgba(0, 0, 0, 0.34)
+            clip: true
+            property bool animEnabled: true
+            property real clearProgress: (!capWin.hasSelection && capWin.mode === "screenshot" && capWin.activeTool !== "select") ? 1.0 : 0.0
+            Behavior on clearProgress {
+                enabled: toolScrim.animEnabled
+                NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
+            }
+            visible: capWin.ready && capWin.mode !== "colorpicker" && !capWin.hasSelection && clearProgress < 0.999
+
+            readonly property real maxR: Math.ceil(Math.hypot(width / 2, height / 2)) + 2
+            readonly property real holeR: maxR * clearProgress
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: (toolScrim.holeR + toolScrim.maxR) * 2
+                height: width
+                radius: width / 2
+                color: "transparent"
+                border.width: toolScrim.maxR
+                border.color: Qt.rgba(0, 0, 0, root.scrimAlpha)
+            }
         }
 
         Item {
             visible: capWin.ready && capWin.mode !== "colorpicker" && capWin.hasSelection
             anchors.fill: parent
 
-            Rectangle { x: 0; y: 0; width: parent.width; height: Math.max(0, capWin.visY); color: Qt.rgba(0, 0, 0, 0.46) }
-            Rectangle { x: 0; y: Math.max(0, capWin.visY) + Math.max(0, capWin.visH); width: parent.width; height: Math.max(0, parent.height - y); color: Qt.rgba(0, 0, 0, 0.46) }
-            Rectangle { x: 0; y: Math.max(0, capWin.visY); width: Math.max(0, capWin.visX); height: Math.max(0, capWin.visH); color: Qt.rgba(0, 0, 0, 0.46) }
-            Rectangle { x: Math.max(0, capWin.visX) + Math.max(0, capWin.visW); y: Math.max(0, capWin.visY); width: Math.max(0, parent.width - x); height: Math.max(0, capWin.visH); color: Qt.rgba(0, 0, 0, 0.46) }
+            Rectangle { x: 0; y: 0; width: parent.width; height: Math.max(0, capWin.visY); color: Qt.rgba(0, 0, 0, root.scrimAlpha) }
+            Rectangle { x: 0; y: Math.max(0, capWin.visY) + Math.max(0, capWin.visH); width: parent.width; height: Math.max(0, parent.height - y); color: Qt.rgba(0, 0, 0, root.scrimAlpha) }
+            Rectangle { x: 0; y: Math.max(0, capWin.visY); width: Math.max(0, capWin.visX); height: Math.max(0, capWin.visH); color: Qt.rgba(0, 0, 0, root.scrimAlpha) }
+            Rectangle { x: Math.max(0, capWin.visX) + Math.max(0, capWin.visW); y: Math.max(0, capWin.visY); width: Math.max(0, parent.width - x); height: Math.max(0, capWin.visH); color: Qt.rgba(0, 0, 0, root.scrimAlpha) }
 
             Rectangle {
                 x: Math.max(0, capWin.visX); y: Math.max(0, capWin.visY); width: Math.max(0, capWin.visW); height: Math.max(0, capWin.visH)
