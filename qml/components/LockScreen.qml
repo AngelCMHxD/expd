@@ -37,8 +37,19 @@ LayerWindow {
     property bool localErrorCleared: false
     readonly property bool isError: serverError && !localErrorCleared
     property bool activeView: false
+    property bool revealStarted: false
+    property bool unlocking: false
+    property bool blurredOnUnlock: false
     property string clockTime: ""
     property string clockDate: ""
+
+    function startReveal() {
+        if (revealStarted || unlocking || !isLocked) return;
+        revealStarted = true;
+        revealFallbackTimer.stop();
+        lockAnim.restart();
+        activeView = true;
+    }
 
     layerVisible: true
     anchorTop: true
@@ -73,9 +84,12 @@ LayerWindow {
     }
 
     onIsLockedChanged: {
-        if (!isLocked && !unlockAnim.running) {
+        if (!isLocked && !unlocking) {
+            unlocking = true;
             activeView = false;
+            revealFallbackTimer.stop();
             lockAnim.stop();
+            unlockAnim.from = root.opacity;
             unlockAnim.restart();
         }
     }
@@ -83,9 +97,19 @@ LayerWindow {
     Component.onCompleted: {
         updateClock();
         root.opacity = 0.0;
-        lockAnim.restart();
-        activeView = true;
+        activeView = false;
         focusTimer.restart();
+        if (wallPath.length === 0 || lockBgImg.status === Image.Ready || lockBgImg.status === Image.Error) {
+            startReveal();
+        } else {
+            revealFallbackTimer.restart();
+        }
+    }
+
+    Timer {
+        id: revealFallbackTimer
+        interval: 2000
+        onTriggered: lockWin.startReveal()
     }
 
     Timer {
@@ -111,17 +135,18 @@ LayerWindow {
         easing.type: Easing.OutCubic
     }
 
-    SequentialAnimation {
+    NumberAnimation {
         id: unlockAnim
-        NumberAnimation {
-            target: root
-            property: "opacity"
-            to: 0.0
-            duration: 200
-            easing.type: Easing.InCubic
-        }
-        ScriptAction {
-            script: lockWin.unlockedDone()
+        target: root
+        property: "opacity"
+        from: 1.0
+        to: 0.0
+        duration: 240
+        easing.type: Easing.OutCubic
+        onFinished: {
+            if (lockWin.unlocking) {
+                lockWin.unlockedDone();
+            }
         }
     }
 
@@ -133,6 +158,7 @@ LayerWindow {
         // Wallpaper backdrop
         Rectangle {
             anchors.fill: parent
+            visible: lockBgImg.status !== Image.Ready
             color: Theme.surface
         }
 
@@ -140,10 +166,19 @@ LayerWindow {
             id: lockBgImg
             anchors.fill: parent
             visible: lockWin.wallPath.length > 0
-            source: lockWin.wallPath.length > 0 ? ("file://" + lockWin.wallPath) : ""
+            source: (lockWin.wallPath.length > 0 && lockWin.width > 0 && lockWin.height > 0)
+                ? ("file://" + lockWin.wallPath)
+                : ""
+            sourceSize: Qt.size(Math.max(1, lockWin.width), Math.max(1, lockWin.height))
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
+            cache: true
             smooth: true
+            onStatusChanged: {
+                if (status === Image.Ready || status === Image.Error) {
+                    lockWin.startReveal();
+                }
+            }
         }
 
         // Smooth wallpaper blur when the unlock card appears (typing / authenticating / error)
@@ -152,7 +187,7 @@ LayerWindow {
             source: lockBgImg
             blurEnabled: true
             blurMax: 60
-            blur: authCard.authVisible ? 0.85 : 0.0
+            blur: (lockWin.unlocking ? lockWin.blurredOnUnlock : authCard.authVisible) ? 0.85 : 0.0
             visible: lockBgImg.visible && blur > 0.01
             Behavior on blur { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
         }
@@ -401,6 +436,11 @@ LayerWindow {
                 readonly property bool authVisible: pwInput.text.length > 0
                     || lockWin.authenticating
                     || lockWin.isError
+                onAuthVisibleChanged: {
+                    if (!lockWin.unlocking && lockWin.isLocked) {
+                        lockWin.blurredOnUnlock = authVisible;
+                    }
+                }
 
                 anchors.centerIn: parent
                 width: 340
