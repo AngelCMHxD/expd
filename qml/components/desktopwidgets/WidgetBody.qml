@@ -196,12 +196,12 @@ ClippingRect {
                     required property var modelData
                     Layout.fillWidth: true
                     spacing: 6
-                    Rectangle { width: 3; height: 22; radius: 1.5; color: modelData.color || Theme.primary }
+                    Rectangle { Layout.preferredWidth: 3; Layout.preferredHeight: 22; radius: 1.5; color: modelData.color || Theme.primary }
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 0
-                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: String(modelData.title || ""); color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.Medium }
-                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: String(modelData.time || ""); color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 9 }
+                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: String(modelData.summary || ""); color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.Medium }
+                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: String(modelData.all_day ? "All day" : (modelData.time || "")); color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 9 }
                     }
                 }
             }
