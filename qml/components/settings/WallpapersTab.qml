@@ -85,6 +85,7 @@ ColumnLayout {
     InstallDepBanner {
         visible: !root.hasAwww
         message: "Install `awww` for animated wallpapers and smooth transitions."
+        depIds: ["awww"]
         packages: ["awww"]
     }
 

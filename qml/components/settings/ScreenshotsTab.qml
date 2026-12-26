@@ -230,6 +230,7 @@ ColumnLayout {
     InstallDepBanner {
         visible: root.missingCapturePkgs.length > 0
         message: "Missing capture tools: " + root.missingCapturePkgs.map(p => "`" + p + "`").join(", ")
+        depIds: root.deps.wfRecorder ? [] : ["wfRecorder"]
         packages: root.missingCapturePkgs
     }
 

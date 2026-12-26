@@ -218,18 +218,7 @@ fn has_bin(bin: &str) -> bool {
 }
 
 fn deps_json(installing: &str) -> Value {
-    let has_goa = (std::path::Path::new("/usr/lib/goa-daemon").is_file()
-        || std::path::Path::new("/usr/libexec/goa-daemon").is_file()
-        || has_bin("goa-daemon"))
-        && has_bin("gnome-online-accounts-gtk");
-    json!({
-        "awww": has_bin("awww"),
-        "wfRecorder": has_bin("wf-recorder"),
-        "goa": has_goa,
-        "pkexec": has_bin("pkexec"),
-        "pacman": has_bin("pacman"),
-        "installing": installing,
-    })
+    expressive_core::deps::deps_json(installing, "", "")
 }
 
 fn umbriel_json(st: &UmbrielState) -> Value {
@@ -2144,39 +2133,70 @@ pub extern "C" fn es_core_dispatch(
             core.sink.emit("deps", &deps_json(""));
         }
         "deps.install" => {
-            if !has_bin("pkexec") || !has_bin("pacman") {
+            let env = expressive_core::deps::detect_env();
+            let Some(pm) = env.pm else {
+                core.sink.emit(
+                    "deps",
+                    &expressive_core::deps::deps_json("", "", &env.unsupported_reason),
+                );
+                return;
+            };
+            if !env.has_pkexec {
+                core.sink.emit(
+                    "deps",
+                    &expressive_core::deps::deps_json("", "", &env.unsupported_reason),
+                );
                 return;
             }
-            let pkgs: Vec<String> = payload
-                .get("packages")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .filter(|p| {
-                            !p.is_empty()
-                                && !p.starts_with('-')
-                                && p.chars()
-                                    .all(|ch| ch.is_ascii_alphanumeric() || "-_.+".contains(ch))
-                        })
-                        .map(|s| s.to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if pkgs.is_empty() {
-                return;
-            }
-            let primary = pkgs[0].clone();
+            let (primary, pkgs) = match expressive_core::deps::resolve_install_request(&payload, pm) {
+                Ok(pair) => pair,
+                Err(msg) => {
+                    let err_dep = payload
+                        .get("ids")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    core.sink.emit(
+                        "deps",
+                        &expressive_core::deps::deps_json("", err_dep, &msg),
+                    );
+                    return;
+                }
+            };
+            let argv = pm.install_argv(&pkgs);
             let sink = core.sink;
-            sink.emit("deps", &deps_json(&primary));
+            sink.emit("deps", &expressive_core::deps::deps_json(&primary, "", ""));
             h.spawn(async move {
                 let mut cmd = tokio::process::Command::new("pkexec");
-                cmd.args(["pacman", "-S", "--needed", "--noconfirm"]);
-                cmd.args(&pkgs);
-                cmd.stdout(std::process::Stdio::null());
-                cmd.stderr(std::process::Stdio::null());
-                let _ = cmd.status().await;
-                sink.emit("deps", &deps_json(""));
+                cmd.args(&argv);
+                cmd.stdout(std::process::Stdio::piped());
+                cmd.stderr(std::process::Stdio::piped());
+                match cmd.output().await {
+                    Ok(out) if out.status.success() => {
+                        sink.emit("deps", &expressive_core::deps::deps_json("", "", ""));
+                    }
+                    Ok(out) => {
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        let msg = expressive_core::deps::extract_install_error(
+                            out.status.code(),
+                            &stderr,
+                            &stdout,
+                        );
+                        sink.emit("deps", &expressive_core::deps::deps_json("", &primary, &msg));
+                    }
+                    Err(err) => {
+                        sink.emit(
+                            "deps",
+                            &expressive_core::deps::deps_json(
+                                "",
+                                &primary,
+                                &format!("Failed to launch pkexec: {err}"),
+                            ),
+                        );
+                    }
+                }
             });
         }
         "nightlight.apply" => {

@@ -2,25 +2,61 @@ import QtQuick
 import QtQuick.Layouts
 import "../../theme"
 
-// Direct port of v1's InstallDepBanner.qml — rounded error-tinted pill card with inline
-// monospace package names, one-click pkexec pacman Install button, and animated spinner.
+// Rounded error-tinted pill card with inline monospace package names,
+// multi-distro one-click pkexec Install button, repo hints, and animated spinner.
 Rectangle {
     id: banner
     property string message: ""
+    property var depIds: []
     property var packages: []
 
     readonly property var deps: Core.deps || ({})
-    readonly property bool hasPkexecPacman: Boolean(deps.pkexec) && Boolean(deps.pacman)
-    readonly property string installingPkg: String(deps.installing || "")
-    readonly property bool anyInstalling: installingPkg.length > 0
-    readonly property bool isThisInstalling: {
-        if (!anyInstalling || !packages || packages.length === 0) return false;
-        for (let i = 0; i < packages.length; i++) {
-            if (String(packages[i]) === installingPkg) return true;
+    readonly property var items: deps.items || ({})
+    readonly property bool canInstallEnv: Boolean(deps.canInstall)
+    readonly property string pmLabel: String(deps.packageManager || "")
+    readonly property string unsupportedReason: String(deps.unsupportedReason || "")
+    readonly property string installingKey: String(deps.installing || "")
+    readonly property string errorDep: String(deps.errorDep || "")
+    readonly property string errorMsg: String(deps.error || "")
+    readonly property bool anyInstalling: installingKey.length > 0
+
+    readonly property bool allSupported: {
+        if (depIds && depIds.length > 0) {
+            for (let i = 0; i < depIds.length; i++) {
+                const info = items[String(depIds[i])];
+                if (!info || !info.supported) return false;
+            }
+            return true;
         }
+        return packages && packages.length > 0;
+    }
+
+    readonly property string detailHint: {
+        if (errorMsg.length > 0) {
+            if (errorDep.length === 0) return errorMsg;
+            if (depIds && depIds.indexOf(errorDep) !== -1) return errorMsg;
+            if (packages && packages.indexOf(errorDep) !== -1) return errorMsg;
+        }
+        if (depIds && depIds.length > 0) {
+            for (let i = 0; i < depIds.length; i++) {
+                const info = items[String(depIds[i])];
+                if (info && !info.supported && info.hint) return String(info.hint);
+            }
+        }
+        if (!canInstallEnv && unsupportedReason.length > 0) return unsupportedReason;
+        return "";
+    }
+
+    readonly property bool isThisInstalling: {
+        if (!anyInstalling) return false;
+        if (depIds && depIds.indexOf(installingKey) !== -1) return true;
+        if (packages && packages.indexOf(installingKey) !== -1) return true;
         return false;
     }
-    readonly property bool canClick: hasPkexecPacman && packages && packages.length > 0 && !anyInstalling
+
+    readonly property bool hasPayload: (depIds && depIds.length > 0) || (packages && packages.length > 0)
+    readonly property bool showButton: canInstallEnv && allSupported && hasPayload
+    readonly property bool canClick: showButton && !anyInstalling
 
     function formatCode(raw) {
         const s = String(raw || "")
@@ -54,19 +90,35 @@ Rectangle {
             font.pixelSize: 14
         }
 
-        Text {
+        ColumnLayout {
             Layout.fillWidth: true
-            textFormat: Text.StyledText
-            text: banner.formatCode(banner.message)
-            color: Theme.fgSurface
-            font.family: Theme.fontSans
-            font.pixelSize: 11
-            font.weight: Font.Medium
-            wrapMode: Text.WordWrap
+            spacing: 2
+
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.StyledText
+                text: banner.formatCode(banner.message)
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+                font.weight: Font.Medium
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: banner.detailHint.length > 0
+                textFormat: Text.StyledText
+                text: banner.formatCode(banner.detailHint)
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontSans
+                font.pixelSize: 10
+                wrapMode: Text.WordWrap
+            }
         }
 
         Rectangle {
-            visible: banner.hasPkexecPacman && banner.packages && banner.packages.length > 0
+            visible: banner.showButton
             Layout.preferredHeight: 28
             Layout.preferredWidth: btnRow.implicitWidth + 18
             radius: 14
@@ -132,7 +184,13 @@ Rectangle {
                 hoverEnabled: true
                 enabled: banner.canClick
                 cursorShape: banner.canClick ? Qt.PointingHandCursor : Qt.ArrowCursor
-                onClicked: Core.dispatch("deps.install", { packages: banner.packages })
+                onClicked: {
+                    if (banner.depIds && banner.depIds.length > 0) {
+                        Core.dispatch("deps.install", { ids: banner.depIds });
+                    } else {
+                        Core.dispatch("deps.install", { packages: banner.packages });
+                    }
+                }
             }
         }
     }

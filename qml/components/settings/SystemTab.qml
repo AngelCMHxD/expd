@@ -11,8 +11,13 @@ ColumnLayout {
     readonly property var stats: Core.stats || ({})
     readonly property var sm: Core.sysmon || ({})
     readonly property var deps: Core.deps || ({})
-    readonly property bool hasPkexecPacman: Boolean(deps.pkexec) && Boolean(deps.pacman)
-    readonly property string installingPkg: String(deps.installing || "")
+    readonly property var depItems: deps.items || ({})
+    readonly property bool canInstallDeps: Boolean(deps.canInstall)
+    readonly property string pmLabel: String(deps.packageManager || "")
+    readonly property string unsupportedReason: String(deps.unsupportedReason || "")
+    readonly property string installingKey: String(deps.installing || "")
+    readonly property string installError: String(deps.error || "")
+    readonly property string installErrorDep: String(deps.errorDep || "")
 
     component SettingCard: Rectangle {
         default property alias body: col.data
@@ -134,12 +139,29 @@ ColumnLayout {
     SettingCard {
         RowLayout {
             Layout.fillWidth: true
+            spacing: 8
             Text {
                 text: "Dependencies"
                 color: Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 13
                 font.weight: Font.DemiBold
+            }
+            Rectangle {
+                visible: root.pmLabel.length > 0
+                Layout.preferredHeight: 18
+                Layout.preferredWidth: pmTxt.implicitWidth + 12
+                radius: 9
+                color: Theme.surfaceContainerHigh
+                Text {
+                    id: pmTxt
+                    anchors.centerIn: parent
+                    text: root.pmLabel
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontMono
+                    font.pixelSize: 9
+                    font.weight: Font.Medium
+                }
             }
             Item { Layout.fillWidth: true }
             Rectangle {
@@ -166,45 +188,92 @@ ColumnLayout {
             }
         }
 
+        Text {
+            visible: !root.canInstallDeps && root.unsupportedReason.length > 0
+            Layout.fillWidth: true
+            text: root.unsupportedReason
+            color: Theme.fgSurfaceVariant
+            font.family: Theme.fontSans
+            font.pixelSize: 10
+            wrapMode: Text.WordWrap
+        }
+
         Repeater {
             model: [
                 { key: "awww", pkgs: ["awww"], name: "awww", role: "Animated wallpaper transitions" },
                 { key: "wfRecorder", pkgs: ["wf-recorder"], name: "wf-recorder", role: "Screen recording" },
                 { key: "goa", pkgs: ["gnome-online-accounts", "gnome-online-accounts-gtk"], name: "gnome-online-accounts(-gtk)", role: "Google Calendar sync (optional)" }
             ]
-            delegate: RowLayout {
+            delegate: ColumnLayout {
                 required property var modelData
+                readonly property var info: root.depItems[modelData.key] || ({})
                 readonly property bool ok: Boolean(root.deps[modelData.key])
-                readonly property bool isInst: modelData.pkgs.indexOf(root.installingPkg) !== -1
+                readonly property bool supported: info.supported === undefined ? true : Boolean(info.supported)
+                readonly property string hint: String(info.hint || "")
+                readonly property bool isInst: root.installingKey === modelData.key || modelData.pkgs.indexOf(root.installingKey) !== -1
+                readonly property bool hasRowErr: root.installError.length > 0 && (root.installErrorDep === modelData.key || modelData.pkgs.indexOf(root.installErrorDep) !== -1)
                 Layout.fillWidth: true
-                spacing: 8
-                Rectangle { width: 8; height: 8; radius: 4; color: ok ? "#52D874" : Theme.error }
-                Text { text: modelData.name; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 11; font.weight: Font.Medium }
-                Text { text: modelData.role; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
-                Item { Layout.fillWidth: true }
-                Text { visible: ok; text: "Installed"; color: "#52D874"; font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.DemiBold }
-                Rectangle {
-                    visible: !ok && root.hasPkexecPacman
-                    Layout.preferredHeight: 22; Layout.preferredWidth: depInstTxt.implicitWidth + 16; radius: 11
-                    color: isInst ? Theme.surfaceContainerHighest : (depInstM.containsMouse ? Qt.lighter(Theme.error, 1.06) : Theme.error)
-                    opacity: (root.installingPkg.length > 0 && !isInst) ? 0.5 : 1.0
-                    Text {
-                        id: depInstTxt
-                        anchors.centerIn: parent
-                        text: isInst ? "Installing…" : "Install"
-                        color: isInst ? Theme.fgSurface : Theme.fgError
-                        font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.DemiBold
+                spacing: 2
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Rectangle { width: 8; height: 8; radius: 4; color: ok ? "#52D874" : Theme.error }
+                    Text { text: modelData.name; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 11; font.weight: Font.Medium }
+                    Text { text: modelData.role; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+                    Item { Layout.fillWidth: true }
+                    Text { visible: ok; text: "Installed"; color: "#52D874"; font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.DemiBold }
+                    Rectangle {
+                        visible: !ok && root.canInstallDeps && supported
+                        Layout.preferredHeight: 22; Layout.preferredWidth: depInstTxt.implicitWidth + 16; radius: 11
+                        color: isInst ? Theme.surfaceContainerHighest : (depInstM.containsMouse ? Qt.lighter(Theme.error, 1.06) : Theme.error)
+                        opacity: (root.installingKey.length > 0 && !isInst) ? 0.5 : 1.0
+                        Text {
+                            id: depInstTxt
+                            anchors.centerIn: parent
+                            text: isInst ? "Installing…" : "Install"
+                            color: isInst ? Theme.fgSurface : Theme.fgError
+                            font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.DemiBold
+                        }
+                        MouseArea {
+                            id: depInstM
+                            anchors.fill: parent; hoverEnabled: true
+                            enabled: root.installingKey.length === 0
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: Core.dispatch("deps.install", { ids: [modelData.key] })
+                        }
                     }
-                    MouseArea {
-                        id: depInstM
-                        anchors.fill: parent; hoverEnabled: true
-                        enabled: root.installingPkg.length === 0
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: Core.dispatch("deps.install", { packages: modelData.pkgs })
+                    Text {
+                        visible: !ok && (!root.canInstallDeps || !supported)
+                        text: !supported ? "Manual" : "Missing"
+                        color: Theme.error
+                        font.family: Theme.fontSans
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
                     }
                 }
-                Text { visible: !ok && !root.hasPkexecPacman; text: "Missing"; color: Theme.error; font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.DemiBold }
+
+                Text {
+                    visible: !ok && (hasRowErr || (!supported && hint.length > 0))
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    text: hasRowErr ? root.installError : hint
+                    color: hasRowErr ? Theme.error : Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                    wrapMode: Text.WordWrap
+                }
             }
+        }
+
+        Text {
+            visible: root.installError.length > 0 && root.installErrorDep.length === 0
+            Layout.fillWidth: true
+            text: root.installError
+            color: Theme.error
+            font.family: Theme.fontSans
+            font.pixelSize: 10
+            wrapMode: Text.WordWrap
         }
     }
 }
