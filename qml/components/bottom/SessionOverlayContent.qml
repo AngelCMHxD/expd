@@ -78,12 +78,12 @@ Item {
                     readonly property color hoverFg: btn.modelData.danger ? Theme.fgError : Theme.fgPrimaryContainer
                     Layout.fillWidth: true
                     Layout.preferredHeight: 92
-                    radius: m.containsMouse ? 24 : 18
+                    radius: m.containsMouse ? 18 : 29
                     color: Theme.surfaceContainerHigh
 
                     scale: m.pressed ? 0.93 : (m.containsMouse ? 1.04 : 1.0)
                     Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
-                    Behavior on radius { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                    Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 } }
 
                     Rectangle {
                         anchors.fill: parent
@@ -94,16 +94,28 @@ Item {
                     }
 
                     // Shortcut keycap badge (1-4)
-                    Rectangle {
+                    Item {
                         anchors.top: parent.top
-                        anchors.right: parent.right
-                        anchors.margins: 8
-                        width: 18
-                        height: 18
-                        radius: 6
-                        color: m.containsMouse
-                            ? Theme.alpha(btn.hoverFg, 0.2)
-                            : Theme.surfaceContainerHighest
+                        anchors.topMargin: 8
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 16
+                        height: 16
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 6
+                            color: Theme.surfaceContainerHighest
+                            opacity: m.containsMouse ? 0.0 : 1.0
+                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 6
+                            color: Theme.alpha(btn.hoverFg, 0.2)
+                            opacity: m.containsMouse ? 1.0 : 0.0
+                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                        }
 
                         Text {
                             anchors.centerIn: parent
@@ -112,18 +124,21 @@ Item {
                             font.family: Theme.fontSans
                             font.pixelSize: 10
                             font.weight: Font.Bold
+                            Behavior on color { ColorAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
                         }
                     }
 
                     Column {
                         anchors.centerIn: parent
-                        spacing: 7
+                        anchors.verticalCenterOffset: 7
+                        spacing: 6
 
                         VectorIcon {
                             anchors.horizontalCenter: parent.horizontalCenter
                             name: btn.modelData.iconName
                             iconSize: 22
                             color: m.containsMouse ? btn.hoverFg : Theme.fgSurface
+                            Behavior on color { ColorAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
                         }
 
                         Text {
@@ -133,6 +148,7 @@ Item {
                             font.family: Theme.fontSans
                             font.pixelSize: 12
                             font.weight: Font.Medium
+                            Behavior on color { ColorAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
                         }
                     }
 
