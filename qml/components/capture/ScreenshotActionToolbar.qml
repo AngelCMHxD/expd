@@ -87,10 +87,16 @@ Rectangle {
             Layout.preferredHeight: 36
             Layout.preferredWidth: copyRow.implicitWidth + 22
             radius: 18
-            color: copyM.containsMouse ? Theme.primaryContainer : Theme.surfaceContainerHigh
+            color: Theme.surfaceContainerHigh
             scale: copyM.pressed ? 0.94 : 1.0
-            Behavior on color { ColorAnimation { duration: Motion.fast } }
             Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                color: Theme.primaryContainer
+                opacity: copyM.containsMouse ? 1.0 : 0.0
+                Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+            }
             Row {
                 id: copyRow
                 anchors.centerIn: parent

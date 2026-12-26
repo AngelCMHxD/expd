@@ -347,12 +347,16 @@ Item {
                         radius: 12
                         readonly property bool shown: cardHover.containsMouse || sDismissM.containsMouse || sExpM.containsMouse
                         opacity: shown ? 1.0 : 0.0
-                        color: sDismissM.containsMouse
-                            ? Theme.primaryContainer
-                            : Theme.alpha(Theme.fgSurface, 0.10)
-
+                        color: Theme.alpha(Theme.fgSurface, 0.10)
                         Behavior on opacity { NumberAnimation { duration: 120 } }
-                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            color: Theme.primaryContainer
+                            opacity: sDismissM.containsMouse ? 1.0 : 0.0
+                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                        }
 
                         Text {
                             anchors.centerIn: parent
@@ -377,10 +381,15 @@ Item {
                         Layout.preferredHeight: 24
                         Layout.alignment: Qt.AlignTop
                         radius: 12
-                        color: sExpM.containsMouse
-                            ? Theme.surfaceContainerHighest
-                            : Theme.alpha(Theme.fgSurface, 0.10)
-                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        color: Theme.alpha(Theme.fgSurface, 0.10)
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            color: Theme.surfaceContainerHighest
+                            opacity: sExpM.containsMouse ? 1.0 : 0.0
+                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                        }
 
                         Text {
                             anchors.centerIn: parent
@@ -522,9 +531,16 @@ Item {
                         radius: 11
                         readonly property bool shown: cardHover.containsMouse || gCloseM.containsMouse || gPillM.containsMouse
                         opacity: shown ? 1.0 : 0.0
-                        color: gCloseM.containsMouse ? Theme.primaryContainer : Theme.alpha(Theme.fgSurface, 0.10)
+                        color: Theme.alpha(Theme.fgSurface, 0.10)
                         Behavior on opacity { NumberAnimation { duration: 120 } }
-                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            color: Theme.primaryContainer
+                            opacity: gCloseM.containsMouse ? 1.0 : 0.0
+                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                        }
 
                         Text {
                             anchors.centerIn: parent
@@ -548,10 +564,15 @@ Item {
                         Layout.preferredHeight: 22
                         Layout.preferredWidth: gPillRow.implicitWidth + 12
                         radius: 11
-                        color: gPillM.containsMouse
-                            ? Theme.primaryContainer
-                            : Theme.alpha(Theme.fgSurface, 0.12)
-                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        color: Theme.alpha(Theme.fgSurface, 0.12)
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            color: Theme.primaryContainer
+                            opacity: gPillM.containsMouse ? 1.0 : 0.0
+                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                        }
 
                         Row {
                             id: gPillRow
@@ -718,9 +739,16 @@ Item {
                         radius: 11
                         readonly property bool shown: expHdrHover.containsMouse || expCloseM.containsMouse || expPillM.containsMouse
                         opacity: shown ? 1.0 : 0.0
-                        color: expCloseM.containsMouse ? Theme.primaryContainer : Theme.alpha(Theme.fgSurface, 0.10)
+                        color: Theme.alpha(Theme.fgSurface, 0.10)
                         Behavior on opacity { NumberAnimation { duration: 120 } }
-                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            color: Theme.primaryContainer
+                            opacity: expCloseM.containsMouse ? 1.0 : 0.0
+                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                        }
 
                         Text {
                             anchors.centerIn: parent
@@ -744,10 +772,15 @@ Item {
                         Layout.preferredHeight: 22
                         Layout.preferredWidth: expPillRow.implicitWidth + 12
                         radius: 11
-                        color: expPillM.containsMouse
-                            ? Theme.primaryContainer
-                            : Theme.alpha(Theme.fgSurface, 0.12)
-                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        color: Theme.alpha(Theme.fgSurface, 0.12)
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            color: Theme.primaryContainer
+                            opacity: expPillM.containsMouse ? 1.0 : 0.0
+                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                        }
 
                         Row {
                             id: expPillRow
@@ -966,11 +999,16 @@ Item {
                                 radius: 12
                                 readonly property bool shown: childHov.containsMouse || cDisM.containsMouse || cExpM.containsMouse
                                 opacity: shown ? 1.0 : 0.0
-                                color: cDisM.containsMouse
-                                    ? Theme.primaryContainer
-                                    : Theme.alpha(Theme.fgSurface, 0.10)
+                                color: Theme.alpha(Theme.fgSurface, 0.10)
                                 Behavior on opacity { NumberAnimation { duration: 120 } }
-                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: parent.radius
+                                    color: Theme.primaryContainer
+                                    opacity: cDisM.containsMouse ? 1.0 : 0.0
+                                    Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                                }
 
                                 Text {
                                     anchors.centerIn: parent
@@ -995,10 +1033,15 @@ Item {
                                 Layout.preferredHeight: 24
                                 Layout.alignment: Qt.AlignTop
                                 radius: 12
-                                color: cExpM.containsMouse
-                                    ? Theme.surfaceContainerHighest
-                                    : Theme.alpha(Theme.fgSurface, 0.10)
-                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                color: Theme.alpha(Theme.fgSurface, 0.10)
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: parent.radius
+                                    color: Theme.surfaceContainerHighest
+                                    opacity: cExpM.containsMouse ? 1.0 : 0.0
+                                    Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                                }
 
                                 Text {
                                     anchors.centerIn: parent

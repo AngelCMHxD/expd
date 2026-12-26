@@ -638,8 +638,15 @@ ColumnLayout {
                                         Layout.preferredHeight: 24
                                         Layout.preferredWidth: addTxt.implicitWidth + 14
                                         radius: 12
-                                        color: addM.containsMouse ? Theme.primaryContainer : Theme.surfaceContainerLow
-                                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                        color: Theme.surfaceContainerLow
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: parent.radius
+                                            color: Theme.primaryContainer
+                                            opacity: addM.containsMouse ? 1.0 : 0.0
+                                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                                        }
 
                                         Text {
                                             id: addTxt

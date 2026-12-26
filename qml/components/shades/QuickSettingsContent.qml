@@ -955,8 +955,14 @@ Item {
                         Layout.preferredWidth: stopHsText.implicitWidth + 20
                         Layout.preferredHeight: 28
                         radius: 14
-                        color: stopHsM.containsMouse ? Theme.primary : Theme.alpha(Theme.fgPrimaryContainer, 0.14)
-                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        color: Theme.alpha(Theme.fgPrimaryContainer, 0.14)
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            color: Theme.primary
+                            opacity: stopHsM.containsMouse ? 1.0 : 0.0
+                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                        }
                         Text {
                             id: stopHsText
                             anchors.centerIn: parent

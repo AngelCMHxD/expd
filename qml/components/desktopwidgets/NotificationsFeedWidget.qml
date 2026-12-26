@@ -42,10 +42,14 @@ ColumnLayout {
         Rectangle {
             visible: nwCol.nCount > 0
             Layout.preferredHeight: 22; Layout.preferredWidth: nwClrTxt.implicitWidth + 12; radius: 11
-            color: nwClrM.containsMouse ? Theme.error : Theme.surfaceContainerHigh
+            color: Theme.surfaceContainerHigh
             scale: nwClrM.pressed ? 0.92 : 1.0
             Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping } }
-            Behavior on color { ColorAnimation { duration: Motion.fast } }
+            Rectangle {
+                anchors.fill: parent; radius: parent.radius; color: Theme.error
+                opacity: nwClrM.containsMouse ? 1.0 : 0.0
+                Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+            }
             Text { id: nwClrTxt; anchors.centerIn: parent; text: "Clear"; color: nwClrM.containsMouse ? Theme.fgError : Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 9; font.weight: Font.Medium }
             MouseArea { id: nwClrM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: nwClearAnim.restart() }
         }
@@ -189,9 +193,13 @@ ColumnLayout {
                     Layout.preferredWidth: 20
                     Layout.preferredHeight: 20
                     radius: 10
-                    color: nwDelM.containsMouse ? Theme.error : Theme.alpha(Theme.fgSurface, nwRowHover.hovered ? 0.12 : 0.06)
+                    color: Theme.alpha(Theme.fgSurface, nwRowHover.hovered ? 0.12 : 0.06)
                     Behavior on opacity { NumberAnimation { duration: Motion.fast } }
-                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    Rectangle {
+                        anchors.fill: parent; radius: parent.radius; color: Theme.error
+                        opacity: nwDelM.containsMouse ? 1.0 : 0.0
+                        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                    }
                     Text { anchors.centerIn: parent; text: "󰅖"; color: nwDelM.containsMouse ? Theme.fgError : Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 10 }
                     MouseArea {
                         id: nwDelM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor

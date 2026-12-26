@@ -79,14 +79,19 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 92
                     radius: m.containsMouse ? 24 : 18
-                    color: m.containsMouse
-                        ? (btn.modelData.danger ? Theme.error : Theme.primaryContainer)
-                        : Theme.surfaceContainerHigh
+                    color: Theme.surfaceContainerHigh
 
                     scale: m.pressed ? 0.93 : (m.containsMouse ? 1.04 : 1.0)
                     Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                     Behavior on radius { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        color: btn.modelData.danger ? Theme.error : Theme.primaryContainer
+                        opacity: m.containsMouse ? 1.0 : 0.0
+                        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                    }
 
                     // Shortcut keycap badge (1-4)
                     Rectangle {

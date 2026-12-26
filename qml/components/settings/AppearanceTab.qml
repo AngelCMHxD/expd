@@ -150,11 +150,17 @@ ColumnLayout {
                 Layout.preferredHeight: 28
                 Layout.preferredWidth: editWidgetsTxt.implicitWidth + 22
                 radius: editWidgetsM.pressed ? 10 : 14
-                color: editWidgetsM.containsMouse ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                color: Theme.surfaceContainerHigh
                 scale: editWidgetsM.pressed ? 0.94 : 1.0
                 Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 } }
                 Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.005 } }
-                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: parent.radius
+                    color: Theme.primaryContainer
+                    opacity: editWidgetsM.containsMouse ? 1.0 : 0.0
+                    Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                }
                 Text {
                     id: editWidgetsTxt
                     anchors.centerIn: parent

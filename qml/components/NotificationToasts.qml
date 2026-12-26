@@ -459,12 +459,17 @@ LayerWindow {
                                         height: 24
                                         width: actTxt.implicitWidth + 18
                                         radius: 12
-                                        color: actBtnM.containsMouse
-                                            ? Theme.alpha(Theme.primaryContainer, 0.9)
-                                            : Theme.alpha(Theme.surfaceContainerHighest, 0.9)
+                                        color: Theme.alpha(Theme.surfaceContainerHighest, 0.9)
                                         scale: actBtnM.pressed ? 0.94 : 1.0
-                                        Behavior on color { ColorAnimation { duration: Motion.fast } }
                                         Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: parent.radius
+                                            color: Theme.alpha(Theme.primaryContainer, 0.9)
+                                            opacity: actBtnM.containsMouse ? 1.0 : 0.0
+                                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+                                        }
 
                                         Text {
                                             id: actTxt
