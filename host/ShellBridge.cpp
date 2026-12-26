@@ -173,6 +173,17 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
         } else {
             emit ipcCommand(cmd);
         }
+    } else if (topic == "pluginIpc") {
+        const QJsonObject obj = doc.object();
+        const QString pid = obj.value(QStringLiteral("pluginId")).toString();
+        const QString cmd = obj.value(QStringLiteral("command")).toString();
+        QStringList args;
+        for (const QJsonValue &v : obj.value(QStringLiteral("args")).toArray()) {
+            args.append(v.toString());
+        }
+        emit pluginIpcEvent(pid, cmd, args);
+    } else if (topic == "clearQmlCache") {
+        emit clearQmlCacheRequested();
     }
 }
 
@@ -442,6 +453,11 @@ QString ShellBridge::samplePixelHex(int x, int y, int viewW, int viewH) const
 void ShellBridge::clearFrozenFrame()
 {
     m_frozenFrame = QImage();
+}
+
+void ShellBridge::clearQmlCache()
+{
+    emit clearQmlCacheRequested();
 }
 
 void ShellBridge::runCommand(const QString &command)

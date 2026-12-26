@@ -50,6 +50,10 @@ void es_free_bytes(uint8_t *ptr, size_t len);
 /// Returns 0 on success, non-zero on error.
 int es_capture_screen_png(const char *path);
 
+/// Validate a plugin directory (`manifest.json`, IDs, paths, API version).
+/// Returns 0 if valid, non-zero on error.
+int es_plugin_validate(const char *path, char *out_buf, size_t out_len);
+
 /// Cleanly shut down all background tasks and free the Rust runtime.
 void es_core_stop(EsCore *core);
 

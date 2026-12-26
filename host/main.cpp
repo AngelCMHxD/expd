@@ -50,6 +50,18 @@ int main(int argc, char *argv[])
     mallopt(M_TRIM_THRESHOLD, 128 * 1024);
 #endif
 
+    // Offline plugin validation (`expd plugin validate <path>`) works even when daemon is stopped.
+    if (argc >= 4 && std::strcmp(argv[1], "plugin") == 0 && std::strcmp(argv[2], "validate") == 0) {
+        char out[16384] = {};
+        const int rc = es_plugin_validate(argv[3], out, sizeof(out));
+        if (rc == 0) {
+            std::printf("%s\n", out);
+        } else {
+            std::fprintf(stderr, "%s\n", out);
+        }
+        return rc;
+    }
+
     // Fast-path CLI IPC client (`expd toggle launcher`, `stats`, `quit`, ...)
     if (argc >= 2 && argv[1][0] != '-') {
         std::string cmd;
@@ -86,6 +98,9 @@ int main(int argc, char *argv[])
     bridge.start();
 
     QQmlApplicationEngine engine;
+    QObject::connect(&bridge, &ShellBridge::clearQmlCacheRequested, &engine, [&engine]() {
+        engine.clearComponentCache();
+    });
     engine.addImageProvider(QStringLiteral("expressive"), new ExpressiveImageProvider(&bridge));
     engine.rootContext()->setContextProperty(QStringLiteral("Core"), &bridge);
 

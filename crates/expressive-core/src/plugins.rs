@@ -6,11 +6,15 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
 pub const PLUGIN_API_VERSION: u32 = 1;
+pub const MIN_INTERVAL_SEC: u64 = 5;
+pub const MAX_BACKOFF_SEC: u64 = 300;
+pub const MAX_IPC_REPLY_BYTES: usize = 16000;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,11 +26,15 @@ pub struct PluginManifest {
     pub description: String,
     #[serde(default)]
     pub author: String,
+    #[serde(default)]
+    pub icon: Option<String>,
     pub api_version: u32,
     #[serde(default)]
     pub slots: PluginSlots,
     #[serde(default)]
     pub data_source: Option<DataSourceSpec>,
+    #[serde(default)]
+    pub ipc: Vec<IpcCommandSpec>,
     #[serde(default)]
     pub permissions: Vec<String>,
     #[serde(default)]
@@ -50,10 +58,14 @@ pub struct BarSlotSpec {
     pub name: String,
     #[serde(default)]
     pub entry: Option<String>,
+    #[serde(default)]
+    pub popup_entry: Option<String>,
     #[serde(default = "default_bar_template")]
     pub template: String,
     #[serde(default = "default_bar_section")]
     pub default_section: String,
+    #[serde(default)]
+    pub on_click: Vec<String>,
     #[serde(default)]
     pub data_source: Option<DataSourceSpec>,
 }
@@ -81,6 +93,8 @@ pub struct WidgetSlotSpec {
     #[serde(default = "default_widget_height")]
     pub height: i32,
     #[serde(default)]
+    pub on_click: Vec<String>,
+    #[serde(default)]
     pub data_source: Option<DataSourceSpec>,
 }
 
@@ -100,10 +114,16 @@ fn default_widget_height() -> i32 {
 #[serde(rename_all = "camelCase")]
 pub struct DataSourceSpec {
     pub command: Vec<String>,
+    #[serde(default = "default_data_mode")]
+    pub mode: String, // "oneshot" | "stream"
     #[serde(default = "default_interval_sec")]
     pub interval_sec: u64,
     #[serde(default = "default_timeout_sec")]
     pub timeout_sec: u64,
+}
+
+fn default_data_mode() -> String {
+    "oneshot".to_string()
 }
 
 fn default_interval_sec() -> u64 {
@@ -112,6 +132,18 @@ fn default_interval_sec() -> u64 {
 
 fn default_timeout_sec() -> u64 {
     10
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcCommandSpec {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub command: Vec<String>,
+    #[serde(default = "default_timeout_sec")]
+    pub timeout_sec: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -135,7 +167,9 @@ pub struct PluginRecord {
     pub error: String,
     pub enabled: bool,
     pub manifest: Option<PluginManifest>,
-    /// Resolved absolute paths for slot entry QML files, keyed by `"bar:<slotId>"` / `"widget:<slotId>"`.
+    /// Resolved icon path (when `manifest.icon` is a relative path inside the plugin dir).
+    pub icon_path: Option<PathBuf>,
+    /// Resolved absolute paths for slot entry / popup QML files.
     pub entry_paths: HashMap<String, PathBuf>,
 }
 
@@ -159,11 +193,17 @@ struct ActiveRunner {
     task: JoinHandle<()>,
 }
 
+pub enum IpcOutcome {
+    Reply(String),
+    EmitQml,
+}
+
 struct PluginInner {
     records: Vec<PluginRecord>,
     runner_states: HashMap<RunnerKey, RunnerState>,
     runners: HashMap<RunnerKey, ActiveRunner>,
-    /// Cache-busting counter incremented on reload so QML can refresh loaders.
+    /// Per-plugin cache-busting counter incremented on selective reload.
+    plugin_reload_seqs: HashMap<String, u64>,
     reload_seq: u64,
 }
 
@@ -212,6 +252,32 @@ pub fn parse_slot_ref(s: &str) -> Option<(&str, &str)> {
     Some((pid, sid))
 }
 
+fn looks_like_rel_or_abs_path(s: &str) -> bool {
+    s.starts_with('.') || s.contains('/') || Path::new(s).is_absolute()
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Computes exponential backoff capped at `MAX_BACKOFF_SEC`.
+pub fn next_backoff_sec(base_interval_sec: u64, consecutive_failures: u32) -> u64 {
+    let base = base_interval_sec.max(MIN_INTERVAL_SEC);
+    if consecutive_failures == 0 {
+        return base;
+    }
+    let shift = consecutive_failures.min(6);
+    let mult = 1u64 << shift;
+    base.saturating_mul(mult).min(MAX_BACKOFF_SEC)
+}
+
 fn resolve_contained_path(plugin_dir: &Path, rel: &str, must_exist: bool) -> Result<PathBuf, String> {
     if rel.trim().is_empty() {
         return Err("path cannot be empty".to_string());
@@ -242,18 +308,27 @@ fn resolve_contained_path(plugin_dir: &Path, rel: &str, must_exist: bool) -> Res
     }
 }
 
-fn validate_command(plugin_dir: &Path, cmd: &[String]) -> Result<(), String> {
+fn validate_command(plugin_dir: &Path, cmd: &[String], label: &str) -> Result<(), String> {
     let Some(first) = cmd.first() else {
-        return Err("dataSource.command cannot be empty".to_string());
+        return Err(format!("{label}.command cannot be empty"));
     };
     if first.trim().is_empty() {
-        return Err("dataSource.command[0] cannot be empty".to_string());
+        return Err(format!("{label}.command[0] cannot be empty"));
     }
-    let looks_like_path = first.starts_with('.') || first.contains('/') || Path::new(first).is_absolute();
-    if looks_like_path {
+    if looks_like_rel_or_abs_path(first) {
         let _ = resolve_contained_path(plugin_dir, first, true)?;
     }
     Ok(())
+}
+
+fn validate_data_source(plugin_dir: &Path, ds: &DataSourceSpec, label: &str) -> Result<(), String> {
+    if !matches!(ds.mode.as_str(), "oneshot" | "stream") {
+        return Err(format!(
+            "{label}.mode must be 'oneshot' or 'stream' (got '{}')",
+            ds.mode
+        ));
+    }
+    validate_command(plugin_dir, &ds.command, label)
 }
 
 fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<PluginRecord> {
@@ -274,6 +349,7 @@ fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<Plugi
                 error: format!("cannot read manifest.json: {err}"),
                 enabled,
                 manifest: None,
+                icon_path: None,
                 entry_paths: HashMap::new(),
             });
         }
@@ -289,77 +365,103 @@ fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<Plugi
                 error: format!("invalid manifest.json: {err}"),
                 enabled,
                 manifest: None,
+                icon_path: None,
                 entry_paths: HashMap::new(),
             });
         }
     };
 
     if manifest.api_version != PLUGIN_API_VERSION {
+        let err = format!(
+            "unsupported apiVersion {} (expected {PLUGIN_API_VERSION})",
+            manifest.api_version
+        );
         return Some(PluginRecord {
             id: manifest.id.clone(),
             dir: dir.to_path_buf(),
             status: "incompatible".into(),
-            error: format!(
-                "unsupported apiVersion {} (expected {PLUGIN_API_VERSION})",
-                manifest.api_version
-            ),
+            error: err,
             enabled,
             manifest: Some(manifest),
+            icon_path: None,
             entry_paths: HashMap::new(),
         });
     }
 
     if !is_valid_id(&manifest.id) {
+        let err = format!("invalid plugin id '{}'", manifest.id);
         return Some(PluginRecord {
             id: folder_name,
             dir: dir.to_path_buf(),
             status: "invalid".into(),
-            error: format!("invalid plugin id '{}'", manifest.id),
+            error: err,
             enabled,
             manifest: None,
+            icon_path: None,
             entry_paths: HashMap::new(),
         });
     }
 
     if manifest.id != folder_name {
+        let err = format!(
+            "manifest id '{}' does not match folder name '{folder_name}'",
+            manifest.id
+        );
         return Some(PluginRecord {
-            id: folder_name.clone(),
+            id: folder_name,
             dir: dir.to_path_buf(),
             status: "invalid".into(),
-            error: format!(
-                "manifest id '{}' does not match folder name '{folder_name}'",
-                manifest.id
-            ),
+            error: err,
             enabled,
             manifest: None,
+            icon_path: None,
             entry_paths: HashMap::new(),
         });
     }
 
     if manifest.slots.bar.is_empty() && manifest.slots.widgets.is_empty() {
-        return Some(PluginRecord {
-            id: manifest.id.clone(),
-            dir: dir.to_path_buf(),
-            status: "invalid".into(),
-            error: "manifest must declare at least one bar or widget slot".into(),
+        return Some(invalid_record(
+            dir,
+            manifest,
             enabled,
-            manifest: Some(manifest),
-            entry_paths: HashMap::new(),
-        });
+            "manifest must declare at least one bar or widget slot".into(),
+        ));
+    }
+
+    let mut icon_path = None;
+    if let Some(icon) = &manifest.icon
+        && looks_like_rel_or_abs_path(icon)
+    {
+        match resolve_contained_path(dir, icon, true) {
+            Ok(p) => icon_path = Some(p),
+            Err(err) => {
+                let msg = format!("icon: {err}");
+                return Some(invalid_record(dir, manifest, enabled, msg));
+            }
+        }
     }
 
     if let Some(ds) = &manifest.data_source
-        && let Err(err) = validate_command(dir, &ds.command)
+        && let Err(err) = validate_data_source(dir, ds, "dataSource")
     {
-        return Some(PluginRecord {
-            id: manifest.id.clone(),
-            dir: dir.to_path_buf(),
-            status: "invalid".into(),
-            error: err,
-            enabled,
-            manifest: Some(manifest),
-            entry_paths: HashMap::new(),
-        });
+        return Some(invalid_record(dir, manifest, enabled, err));
+    }
+
+    let mut ipc_names = HashSet::new();
+    for cmd in &manifest.ipc {
+        if !is_valid_id(&cmd.name) {
+            let msg = format!("invalid ipc command name '{}'", cmd.name);
+            return Some(invalid_record(dir, manifest, enabled, msg));
+        }
+        if !ipc_names.insert(cmd.name.clone()) {
+            let msg = format!("duplicate ipc command name '{}'", cmd.name);
+            return Some(invalid_record(dir, manifest, enabled, msg));
+        }
+        if !cmd.command.is_empty()
+            && let Err(err) = validate_command(dir, &cmd.command, &format!("ipc.{}", cmd.name))
+        {
+            return Some(invalid_record(dir, manifest, enabled, err));
+        }
     }
 
     let mut entry_paths = HashMap::new();
@@ -384,11 +486,26 @@ fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<Plugi
                 }
             }
         }
-        if let Some(ds) = &slot.data_source
-            && let Err(err) = validate_command(dir, &ds.command)
+        if let Some(popup) = &slot.popup_entry {
+            match resolve_contained_path(dir, popup, true) {
+                Ok(p) => {
+                    entry_paths.insert(format!("popup:{}", slot.id), p);
+                }
+                Err(err) => {
+                    let msg = format!("bar.{}.popupEntry: {err}", slot.id);
+                    return Some(invalid_record(dir, manifest, enabled, msg));
+                }
+            }
+        }
+        if !slot.on_click.is_empty()
+            && let Err(err) = validate_command(dir, &slot.on_click, &format!("bar.{}.onClick", slot.id))
         {
-            let msg = format!("bar.{}: {err}", slot.id);
-            return Some(invalid_record(dir, manifest, enabled, msg));
+            return Some(invalid_record(dir, manifest, enabled, err));
+        }
+        if let Some(ds) = &slot.data_source
+            && let Err(err) = validate_data_source(dir, ds, &format!("bar.{}.dataSource", slot.id))
+        {
+            return Some(invalid_record(dir, manifest, enabled, err));
         }
     }
 
@@ -413,11 +530,15 @@ fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<Plugi
                 }
             }
         }
-        if let Some(ds) = &slot.data_source
-            && let Err(err) = validate_command(dir, &ds.command)
+        if !slot.on_click.is_empty()
+            && let Err(err) = validate_command(dir, &slot.on_click, &format!("widgets.{}.onClick", slot.id))
         {
-            let msg = format!("widgets.{}: {err}", slot.id);
-            return Some(invalid_record(dir, manifest, enabled, msg));
+            return Some(invalid_record(dir, manifest, enabled, err));
+        }
+        if let Some(ds) = &slot.data_source
+            && let Err(err) = validate_data_source(dir, ds, &format!("widgets.{}.dataSource", slot.id))
+        {
+            return Some(invalid_record(dir, manifest, enabled, err));
         }
     }
 
@@ -429,6 +550,7 @@ fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<Plugi
         error: String::new(),
         enabled,
         manifest: Some(manifest),
+        icon_path,
         entry_paths,
     })
 }
@@ -441,8 +563,41 @@ fn invalid_record(dir: &Path, manifest: PluginManifest, enabled: bool, error: St
         error,
         enabled,
         manifest: Some(manifest),
+        icon_path: None,
         entry_paths: HashMap::new(),
     }
+}
+
+/// Validates a plugin directory standalone (used by `expd plugin validate <path>`).
+pub fn validate_plugin_dir(path: &Path) -> Result<String, String> {
+    if !path.is_dir() {
+        return Err(format!("not a directory: {}", path.display()));
+    }
+    let Some(rec) = load_single_plugin(path, &HashSet::new()) else {
+        return Err(format!("missing manifest.json in {}", path.display()));
+    };
+    if rec.status == "invalid" || rec.status == "incompatible" {
+        return Err(format!("invalid ({}): {}", rec.status, rec.error));
+    }
+    let m = rec.manifest.as_ref().ok_or("missing parsed manifest")?;
+    let bars: Vec<&str> = m.slots.bar.iter().map(|s| s.id.as_str()).collect();
+    let widgets: Vec<&str> = m.slots.widgets.iter().map(|s| s.id.as_str()).collect();
+    let ipcs: Vec<&str> = m.ipc.iter().map(|c| c.name.as_str()).collect();
+    let mode = m
+        .data_source
+        .as_ref()
+        .map(|d| d.mode.as_str())
+        .unwrap_or("none");
+    Ok(format!(
+        "ok: {} v{} (api={}) bar=[{}] widgets=[{}] ipc=[{}] dataMode={}",
+        m.id,
+        m.version,
+        m.api_version,
+        bars.join(","),
+        widgets.join(","),
+        ipcs.join(","),
+        mode
+    ))
 }
 
 pub fn discover_plugins(cfg: &PluginsConfig) -> Vec<PluginRecord> {
@@ -568,64 +723,58 @@ pub fn plugins_config_json(cfg: &PluginsConfig) -> Value {
     })
 }
 
-async fn run_one_shot(
-    plugin_id: String,
-    plugin_dir: PathBuf,
-    spec: DataSourceSpec,
-    instance_id: Option<String>,
-) -> RunnerState {
-    let Some(program) = spec.command.first() else {
-        return RunnerState {
-            data: Value::Null,
-            error: "empty command".into(),
-        };
-    };
-    let resolved_prog = if program.starts_with('.') || program.contains('/') {
-        match resolve_contained_path(&plugin_dir, program, true) {
-            Ok(p) => p.to_string_lossy().to_string(),
-            Err(e) => {
-                return RunnerState {
-                    data: Value::Null,
-                    error: e,
-                };
-            }
-        }
-    } else {
-        program.clone()
-    };
-
-    let mut cmd = Command::new(&resolved_prog);
-    if spec.command.len() > 1 {
-        cmd.args(&spec.command[1..]);
-    }
-    cmd.current_dir(&plugin_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env("EXPD_PLUGIN_ID", &plugin_id)
-        .env("EXPD_PLUGIN_DIR", &plugin_dir)
-        .env("EXPD_PLUGIN_CACHE_DIR", plugin_cache_dir(&plugin_id))
-        .env("EXPD_PLUGIN_DATA_DIR", plugin_data_dir(&plugin_id));
-    if let Some(inst) = &instance_id {
+fn configure_plugin_env(cmd: &mut Command, plugin_id: &str, plugin_dir: &Path, instance_id: Option<&str>) {
+    cmd.current_dir(plugin_dir)
+        .env("EXPD_PLUGIN_ID", plugin_id)
+        .env("EXPD_PLUGIN_DIR", plugin_dir)
+        .env("EXPD_PLUGIN_CACHE_DIR", plugin_cache_dir(plugin_id))
+        .env("EXPD_PLUGIN_DATA_DIR", plugin_data_dir(plugin_id));
+    if let Some(inst) = instance_id {
         cmd.env("EXPD_PLUGIN_INSTANCE_ID", inst);
     }
+}
 
-    let timeout = Duration::from_secs(spec.timeout_sec.max(1));
+fn resolve_command_program(plugin_dir: &Path, program: &str) -> Result<String, String> {
+    if looks_like_rel_or_abs_path(program) {
+        Ok(resolve_contained_path(plugin_dir, program, true)?
+            .to_string_lossy()
+            .to_string())
+    } else {
+        Ok(program.to_string())
+    }
+}
+
+async fn run_one_shot_raw(
+    plugin_id: String,
+    plugin_dir: PathBuf,
+    command: Vec<String>,
+    extra_args: Vec<String>,
+    timeout_sec: u64,
+    instance_id: Option<String>,
+) -> Result<String, String> {
+    let Some(program) = command.first() else {
+        return Err("empty command".into());
+    };
+    let resolved_prog = resolve_command_program(&plugin_dir, program)?;
+
+    let mut cmd = Command::new(&resolved_prog);
+    if command.len() > 1 {
+        cmd.args(&command[1..]);
+    }
+    if !extra_args.is_empty() {
+        cmd.args(&extra_args);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    configure_plugin_env(&mut cmd, &plugin_id, &plugin_dir, instance_id.as_deref());
+
+    let timeout = Duration::from_secs(timeout_sec.max(1));
     let output = match tokio::time::timeout(timeout, cmd.output()).await {
         Ok(Ok(out)) => out,
-        Ok(Err(err)) => {
-            return RunnerState {
-                data: Value::Null,
-                error: format!("spawn failed: {err}"),
-            };
-        }
-        Err(_) => {
-            return RunnerState {
-                data: Value::Null,
-                error: format!("timed out after {}s", timeout.as_secs()),
-            };
-        }
+        Ok(Err(err)) => return Err(format!("spawn failed: {err}")),
+        Err(_) => return Err(format!("timed out after {}s", timeout.as_secs())),
     };
 
     if !output.status.success() {
@@ -633,29 +782,171 @@ async fn run_one_shot(
         let err = if stderr.is_empty() {
             format!("exit status {}", output.status)
         } else {
-            stderr.chars().take(240).collect()
+            truncate_utf8(&stderr, 240).to_string()
         };
-        return RunnerState {
-            data: Value::Null,
-            error: err,
-        };
+        return Err(err);
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    match serde_json::from_str::<Value>(stdout.trim()) {
-        Ok(val) if val.is_object() => RunnerState {
-            data: val,
-            error: String::new(),
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+async fn run_one_shot(
+    plugin_id: String,
+    plugin_dir: PathBuf,
+    spec: DataSourceSpec,
+    instance_id: Option<String>,
+) -> RunnerState {
+    match run_one_shot_raw(
+        plugin_id,
+        plugin_dir,
+        spec.command,
+        Vec::new(),
+        spec.timeout_sec,
+        instance_id,
+    )
+    .await
+    {
+        Ok(stdout) => match serde_json::from_str::<Value>(&stdout) {
+            Ok(val) if val.is_object() => RunnerState {
+                data: val,
+                error: String::new(),
+            },
+            Ok(_) => RunnerState {
+                data: Value::Null,
+                error: "stdout JSON must be an object".into(),
+            },
+            Err(err) => RunnerState {
+                data: Value::Null,
+                error: format!("invalid JSON stdout: {err}"),
+            },
         },
-        Ok(_) => RunnerState {
+        Err(error) => RunnerState {
             data: Value::Null,
-            error: "stdout JSON must be an object".into(),
-        },
-        Err(err) => RunnerState {
-            data: Value::Null,
-            error: format!("invalid JSON stdout: {err}"),
+            error,
         },
     }
+}
+
+fn spawn_runner_task(
+    rt: &Handle,
+    inner: Arc<Mutex<PluginInner>>,
+    emit: Arc<dyn Fn(&Value) + Send + Sync>,
+    key: RunnerKey,
+    dir: PathBuf,
+    spec: DataSourceSpec,
+    inst: Option<String>,
+) -> JoinHandle<()> {
+    if spec.mode == "stream" {
+        return rt.spawn(async move {
+            let mut failures: u32 = 0;
+            loop {
+                let Some(program) = spec.command.first() else {
+                    break;
+                };
+                let resolved = match resolve_command_program(&dir, program) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let snap = {
+                            let mut g = inner.lock().unwrap_or_else(|x| x.into_inner());
+                            g.runner_states.entry(key.clone()).or_default().error = e;
+                            build_snapshot(&g)
+                        };
+                        (emit)(&snap);
+                        failures = failures.saturating_add(1);
+                        let wait = next_backoff_sec(spec.interval_sec, failures);
+                        tokio::time::sleep(Duration::from_secs(wait)).await;
+                        continue;
+                    }
+                };
+                let mut cmd = Command::new(&resolved);
+                if spec.command.len() > 1 {
+                    cmd.args(&spec.command[1..]);
+                }
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+                configure_plugin_env(&mut cmd, &key.plugin_id, &dir, inst.as_deref());
+
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        if let Some(stdout) = child.stdout.take() {
+                            let mut lines = BufReader::new(stdout).lines();
+                            while let Ok(Some(line)) = lines.next_line().await {
+                                let trimmed = line.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let snap = {
+                                    let mut g = inner.lock().unwrap_or_else(|x| x.into_inner());
+                                    let entry = g.runner_states.entry(key.clone()).or_default();
+                                    match serde_json::from_str::<Value>(trimmed) {
+                                        Ok(v) if v.is_object() => {
+                                            entry.data = v;
+                                            entry.error.clear();
+                                            failures = 0;
+                                        }
+                                        Ok(_) => {
+                                            entry.error = "stream JSON line must be an object".into();
+                                        }
+                                        Err(e) => {
+                                            entry.error = format!("invalid stream JSON: {e}");
+                                        }
+                                    }
+                                    build_snapshot(&g)
+                                };
+                                (emit)(&snap);
+                            }
+                        }
+                        let _ = child.wait().await;
+                        failures = failures.saturating_add(1);
+                    }
+                    Err(e) => {
+                        let snap = {
+                            let mut g = inner.lock().unwrap_or_else(|x| x.into_inner());
+                            g.runner_states.entry(key.clone()).or_default().error =
+                                format!("stream spawn failed: {e}");
+                            build_snapshot(&g)
+                        };
+                        (emit)(&snap);
+                        failures = failures.saturating_add(1);
+                    }
+                }
+                let wait = next_backoff_sec(spec.interval_sec, failures);
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+            }
+        });
+    }
+
+    // Interval one-shot runner with 5s floor and exponential failure backoff (max 300s)
+    rt.spawn(async move {
+        let mut failures: u32 = 0;
+        loop {
+            let result =
+                run_one_shot(key.plugin_id.clone(), dir.clone(), spec.clone(), inst.clone()).await;
+            let ok = result.error.is_empty();
+            let snap = {
+                let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+                let entry = g.runner_states.entry(key.clone()).or_default();
+                if ok {
+                    entry.data = result.data;
+                    entry.error.clear();
+                } else {
+                    entry.error = result.error;
+                }
+                build_snapshot(&g)
+            };
+            (emit)(&snap);
+
+            if ok {
+                failures = 0;
+            } else {
+                failures = failures.saturating_add(1);
+            }
+            let delay_sec = next_backoff_sec(spec.interval_sec, failures);
+            tokio::time::sleep(Duration::from_secs(delay_sec)).await;
+        }
+    })
 }
 
 fn desired_runners(
@@ -725,6 +1016,7 @@ fn build_snapshot(inner: &PluginInner) -> Value {
     for rec in &inner.records {
         let mut bar_slots = Vec::new();
         let mut widget_slots = Vec::new();
+        let mut ipc_list = Vec::new();
         let mut shared_data = Value::Object(Map::new());
         let mut shared_error = String::new();
 
@@ -742,9 +1034,15 @@ fn build_snapshot(inner: &PluginInner) -> Value {
         if let Some(m) = &rec.manifest {
             for s in &m.slots.bar {
                 let skey = format!("bar:{}", s.id);
+                let pkey = format!("popup:{}", s.id);
                 let entry_url = rec
                     .entry_paths
                     .get(&skey)
+                    .map(|p| format!("file://{}", p.to_string_lossy()))
+                    .unwrap_or_default();
+                let popup_url = rec
+                    .entry_paths
+                    .get(&pkey)
                     .map(|p| format!("file://{}", p.to_string_lossy()))
                     .unwrap_or_default();
                 let rkey = RunnerKey {
@@ -774,8 +1072,10 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                     "id": s.id,
                     "name": if s.name.is_empty() { &s.id } else { &s.name },
                     "entryUrl": entry_url,
+                    "popupUrl": popup_url,
                     "template": s.template,
                     "defaultSection": s.default_section,
+                    "onClick": s.on_click,
                     "data": data,
                     "error": error,
                 }));
@@ -818,11 +1118,32 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                     "template": s.template,
                     "width": s.width.clamp(80, 1200),
                     "height": s.height.clamp(60, 900),
+                    "onClick": s.on_click,
                     "data": data,
                     "error": error,
                 }));
             }
+
+            for c in &m.ipc {
+                ipc_list.push(json!({
+                    "name": c.name,
+                    "description": c.description,
+                    "hasCommand": !c.command.is_empty(),
+                }));
+            }
         }
+
+        let icon_spec = rec
+            .icon_path
+            .as_ref()
+            .map(|p| format!("file://{}", p.to_string_lossy()))
+            .or_else(|| {
+                rec.manifest
+                    .as_ref()
+                    .and_then(|m| m.icon.clone())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_default();
 
         let (name, version, description, author, api_version, permissions, config_schema) =
             if let Some(m) = &rec.manifest {
@@ -847,6 +1168,8 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                 )
             };
 
+        let p_seq = inner.plugin_reload_seqs.get(&rec.id).copied().unwrap_or(0);
+
         plugins_map.insert(
             rec.id.clone(),
             json!({
@@ -855,15 +1178,18 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                 "version": version,
                 "description": description,
                 "author": author,
+                "icon": icon_spec,
                 "apiVersion": api_version,
                 "status": rec.status,
                 "error": rec.error,
                 "enabled": rec.enabled,
+                "reloadSeq": p_seq,
                 "dir": rec.dir.to_string_lossy(),
                 "cacheDir": plugin_cache_dir(&rec.id).to_string_lossy(),
                 "dataDir": plugin_data_dir(&rec.id).to_string_lossy(),
                 "permissions": permissions,
                 "configSchema": config_schema,
+                "ipc": ipc_list,
                 "data": shared_data,
                 "dataError": shared_error,
                 "barSlots": bar_slots,
@@ -892,6 +1218,7 @@ impl PluginManager {
                 records,
                 runner_states: HashMap::new(),
                 runners: HashMap::new(),
+                plugin_reload_seqs: HashMap::new(),
                 reload_seq: 0,
             })),
         });
@@ -908,9 +1235,12 @@ impl PluginManager {
         let records = discover_plugins(&shell_cfg.plugins);
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.records = records;
             guard.reload_seq = guard.reload_seq.wrapping_add(1);
-            // Stop existing runners so updated commands/intervals take effect immediately
+            for rec in &records {
+                let entry = guard.plugin_reload_seqs.entry(rec.id.clone()).or_insert(0);
+                *entry = entry.wrapping_add(1);
+            }
+            guard.records = records;
             for (_, runner) in guard.runners.drain() {
                 runner.task.abort();
             }
@@ -919,17 +1249,53 @@ impl PluginManager {
         self.snapshot()
     }
 
+    /// Selective single-plugin reload: re-reads only `plugin_id`'s manifest and restarts its runners.
+    pub fn reload_one(&self, plugin_id: &str, shell_cfg: &ShellConfig) -> Result<Value, String> {
+        if !is_valid_id(plugin_id) {
+            return Err(format!("invalid plugin id '{plugin_id}'"));
+        }
+        let dir = plugins_dir().join(plugin_id);
+        let enabled_set: HashSet<String> = shell_cfg.plugins.enabled.iter().cloned().collect();
+        let next_rec = load_single_plugin(&dir, &enabled_set);
+
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.records.retain(|r| r.id != plugin_id);
+            if let Some(rec) = next_rec {
+                guard.records.push(rec);
+                guard.records.sort_by(|a, b| a.id.cmp(&b.id));
+            }
+            let seq = guard
+                .plugin_reload_seqs
+                .entry(plugin_id.to_string())
+                .or_insert(0);
+            *seq = seq.wrapping_add(1);
+
+            let stale: Vec<RunnerKey> = guard
+                .runners
+                .keys()
+                .filter(|k| k.plugin_id == plugin_id)
+                .cloned()
+                .collect();
+            for k in stale {
+                if let Some(r) = guard.runners.remove(&k) {
+                    r.task.abort();
+                }
+            }
+        }
+        self.sync_runners(shell_cfg);
+        Ok(self.snapshot())
+    }
+
     pub fn sync_runners(&self, shell_cfg: &ShellConfig) {
         let desired = {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             desired_runners(&guard.records, shell_cfg)
         };
 
-        let mut to_spawn = Vec::new();
         let snap = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
-            // Remove stale or changed runners
             let stale: Vec<RunnerKey> = guard
                 .runners
                 .iter()
@@ -945,7 +1311,7 @@ impl PluginManager {
                 }
             }
 
-            // Spawn missing runners
+            let mut to_spawn = Vec::new();
             for (key, (dir, spec, inst)) in desired {
                 if !guard.runners.contains_key(&key) {
                     to_spawn.push((key, dir, spec, inst));
@@ -953,39 +1319,15 @@ impl PluginManager {
             }
 
             for (key, dir, spec, inst) in to_spawn {
-                let inner_c = Arc::clone(&self.inner);
-                let emit_c = Arc::clone(&self.emit);
-                let k_c = key.clone();
-                let dir_c = dir.clone();
-                let spec_c = spec.clone();
-                let inst_c = inst.clone();
-                let interval = Duration::from_secs(spec.interval_sec.max(1));
-                let task = self.rt.spawn(async move {
-                    let mut tick = tokio::time::interval(interval);
-                    loop {
-                        tick.tick().await;
-                        let result = run_one_shot(
-                            k_c.plugin_id.clone(),
-                            dir_c.clone(),
-                            spec_c.clone(),
-                            inst_c.clone(),
-                        )
-                        .await;
-                        let snap = {
-                            let mut g = inner_c.lock().unwrap_or_else(|e| e.into_inner());
-                            let entry = g.runner_states.entry(k_c.clone()).or_default();
-                            if result.error.is_empty() {
-                                entry.data = result.data;
-                                entry.error.clear();
-                            } else {
-                                // Keep last valid data on failure; surface latest error
-                                entry.error = result.error;
-                            }
-                            build_snapshot(&g)
-                        };
-                        (emit_c)(&snap);
-                    }
-                });
+                let task = spawn_runner_task(
+                    &self.rt,
+                    Arc::clone(&self.inner),
+                    Arc::clone(&self.emit),
+                    key.clone(),
+                    dir.clone(),
+                    spec.clone(),
+                    inst.clone(),
+                );
                 guard.runners.insert(
                     key,
                     ActiveRunner {
@@ -1057,6 +1399,81 @@ impl PluginManager {
         Ok(())
     }
 
+    pub async fn call_ipc(
+        &self,
+        plugin_id: &str,
+        cmd_name: &str,
+        args: Vec<String>,
+    ) -> Result<IpcOutcome, String> {
+        let (dir, cmd_spec) = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(rec) = guard.records.iter().find(|r| r.id == plugin_id) else {
+                return Err(format!("plugin not found: {plugin_id}"));
+            };
+            if rec.status != "ok" {
+                return Err(format!("plugin '{plugin_id}' is {}", rec.status));
+            }
+            let Some(m) = &rec.manifest else {
+                return Err(format!("plugin '{plugin_id}' has no manifest"));
+            };
+            let Some(spec) = m.ipc.iter().find(|c| c.name == cmd_name).cloned() else {
+                return Err(format!("undeclared ipc command '{cmd_name}' on plugin '{plugin_id}'"));
+            };
+            (rec.dir.clone(), spec)
+        };
+
+        if cmd_spec.command.is_empty() {
+            return Ok(IpcOutcome::EmitQml);
+        }
+
+        let out = run_one_shot_raw(
+            plugin_id.to_string(),
+            dir,
+            cmd_spec.command,
+            args,
+            cmd_spec.timeout_sec,
+            None,
+        )
+        .await?;
+        Ok(IpcOutcome::Reply(truncate_utf8(&out, MAX_IPC_REPLY_BYTES).to_string()))
+    }
+
+    /// Runs an argv array scoped to an optional plugin (expands relative program path + sets EXPD_PLUGIN_* env).
+    pub fn run_for_plugin(&self, plugin_id: Option<&str>, instance_id: Option<&str>, args: &[String]) {
+        let Some(prog) = args.first() else { return };
+        if prog.trim().is_empty() {
+            return;
+        }
+        let dir = plugin_id.and_then(|pid| {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.records.iter().find(|r| r.id == pid && r.status == "ok").map(|r| r.dir.clone())
+        });
+        let resolved_prog = if let Some(d) = &dir {
+            match resolve_command_program(d, prog) {
+                Ok(p) => p,
+                Err(_) => return,
+            }
+        } else {
+            prog.clone()
+        };
+        let mut cmd = std::process::Command::new(&resolved_prog);
+        cmd.args(&args[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let (Some(pid), Some(d)) = (plugin_id, dir) {
+            cmd.current_dir(&d)
+                .env("EXPD_PLUGIN_ID", pid)
+                .env("EXPD_PLUGIN_DIR", &d)
+                .env("EXPD_PLUGIN_CACHE_DIR", plugin_cache_dir(pid))
+                .env("EXPD_PLUGIN_DATA_DIR", plugin_data_dir(pid));
+            if let Some(inst) = instance_id {
+                cmd.env("EXPD_PLUGIN_INSTANCE_ID", inst);
+            }
+        }
+        let _ = cmd.spawn();
+    }
+
     pub fn format_list(&self) -> String {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.records.is_empty() {
@@ -1069,25 +1486,19 @@ impl PluginManager {
                 .as_ref()
                 .map(|m| m.version.as_str())
                 .unwrap_or("-");
-            let (bars, widgets) = if let Some(m) = &rec.manifest {
+            let (bars, widgets, ipcs) = if let Some(m) = &rec.manifest {
                 (
-                    m.slots
-                        .bar
-                        .iter()
-                        .map(|s| s.id.as_str())
-                        .collect::<Vec<_>>()
-                        .join(","),
-                    m.slots
-                        .widgets
-                        .iter()
-                        .map(|s| s.id.as_str())
-                        .collect::<Vec<_>>()
-                        .join(","),
+                    m.slots.bar.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(","),
+                    m.slots.widgets.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(","),
+                    m.ipc.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(","),
                 )
             } else {
-                (String::new(), String::new())
+                (String::new(), String::new(), String::new())
             };
-            let mut line = format!("{} v{} [{}] bar=[{}] widgets=[{}]", rec.id, ver, rec.status, bars, widgets);
+            let mut line = format!(
+                "{} v{} [{}] bar=[{}] widgets=[{}] ipc=[{}]",
+                rec.id, ver, rec.status, bars, widgets, ipcs
+            );
             if !rec.error.is_empty() {
                 line.push_str(&format!(" err=\"{}\"", rec.error));
             }
@@ -1128,6 +1539,15 @@ mod tests {
     }
 
     #[test]
+    fn backoff_floors_and_caps() {
+        assert_eq!(next_backoff_sec(1, 0), MIN_INTERVAL_SEC);
+        assert_eq!(next_backoff_sec(10, 0), 10);
+        assert_eq!(next_backoff_sec(10, 1), 20);
+        assert_eq!(next_backoff_sec(10, 2), 40);
+        assert_eq!(next_backoff_sec(60, 10), MAX_BACKOFF_SEC);
+    }
+
+    #[test]
     fn rejects_parent_dir_escape() {
         let dir = std::env::temp_dir().join(format!("expd-plugin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1139,6 +1559,45 @@ mod tests {
         assert!(resolve_contained_path(&dir, "../etc/passwd", false).is_err());
         assert!(resolve_contained_path(&dir, "/etc/passwd", false).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validates_v11_manifest_fields() {
+        let root = std::env::temp_dir().join(format!("expd-plugin-v11-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let p = root.join("weather");
+        std::fs::create_dir_all(p.join("bar")).unwrap();
+        std::fs::write(p.join("bar/Pill.qml"), "import QtQuick\nItem {}").unwrap();
+        std::fs::write(p.join("bar/Popup.qml"), "import QtQuick\nItem {}").unwrap();
+        std::fs::write(p.join("icon.svg"), "<svg/>").unwrap();
+        std::fs::write(
+            p.join("manifest.json"),
+            r#"{
+                "id": "weather",
+                "name": "Weather",
+                "version": "1.1.0",
+                "icon": "icon.svg",
+                "apiVersion": 1,
+                "slots": {
+                    "bar": [{
+                        "id": "current",
+                        "entry": "bar/Pill.qml",
+                        "popupEntry": "bar/Popup.qml",
+                        "onClick": ["echo", "hi"]
+                    }]
+                },
+                "ipc": [
+                    { "name": "refresh", "description": "Refresh" },
+                    { "name": "ping", "command": ["echo", "pong"] }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let out = validate_plugin_dir(&p).expect("should validate cleanly");
+        assert!(out.contains("bar=[current]"));
+        assert!(out.contains("ipc=[refresh,ping]"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

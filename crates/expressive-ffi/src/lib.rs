@@ -1029,9 +1029,49 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                                     if let Some(c) = snap_cfg {
                                         let snap = pm_c.reload(&c);
                                         s.emit("plugins", &snap);
+                                        s.emit("clearQmlCache", &json!({}));
                                         "ok:reloaded\n".to_string()
                                     } else {
                                         "err:config lock failed\n".to_string()
+                                    }
+                                }
+                                ["plugin", "reload", id] => {
+                                    let snap_cfg = cfg_c.lock().ok().map(|c| c.clone());
+                                    if let Some(c) = snap_cfg {
+                                        match pm_c.reload_one(id, &c) {
+                                            Ok(snap) => {
+                                                s.emit("plugins", &snap);
+                                                s.emit("clearQmlCache", &json!({}));
+                                                format!("ok:reloaded:{id}\n")
+                                            }
+                                            Err(e) => format!("err:{e}\n"),
+                                        }
+                                    } else {
+                                        "err:config lock failed\n".to_string()
+                                    }
+                                }
+                                ["plugin", "validate", path] => {
+                                    match plugins::validate_plugin_dir(std::path::Path::new(path)) {
+                                        Ok(msg) => format!("{msg}\n"),
+                                        Err(e) => format!("err:{e}\n"),
+                                    }
+                                }
+                                ["plugin", "call", id, cmd_name, rest @ ..] => {
+                                    let extra: Vec<String> = rest.iter().map(|x| (*x).to_string()).collect();
+                                    match pm_c.call_ipc(id, cmd_name, extra.clone()).await {
+                                        Ok(plugins::IpcOutcome::Reply(out)) => format!("{out}\n"),
+                                        Ok(plugins::IpcOutcome::EmitQml) => {
+                                            s.emit(
+                                                "pluginIpc",
+                                                &json!({
+                                                    "pluginId": id,
+                                                    "command": cmd_name,
+                                                    "args": extra,
+                                                }),
+                                            );
+                                            format!("ok:{id}:{cmd_name}\n")
+                                        }
+                                        Err(e) => format!("err:{e}\n"),
                                     }
                                 }
                                 ["plugin", "enable", id] => {
@@ -1078,7 +1118,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                                         Err(e) => format!("err:{e}\n"),
                                     }
                                 }
-                                _ => "err:usage: expd plugin <list|enable <id>|disable <id>|reload|refresh <id> [slotId]>\n".to_string(),
+                                _ => "err:usage: expd plugin <list|validate <path>|enable <id>|disable <id>|reload [id]|refresh <id> [slotId]|call <id> <cmd> [args...]>\n".to_string(),
                             }
                         } else {
                             match cmd.as_str() {
@@ -2035,8 +2075,16 @@ pub extern "C" fn es_core_dispatch(
         "plugin.reload" => {
             let snap_cfg = core.cfg.lock().ok().map(|c| c.clone());
             if let Some(c) = snap_cfg {
-                let snap = core.plugins.reload(&c);
-                core.sink.emit("plugins", &snap);
+                if let Some(pid) = payload.get("pluginId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    if let Ok(snap) = core.plugins.reload_one(pid, &c) {
+                        core.sink.emit("plugins", &snap);
+                        core.sink.emit("clearQmlCache", &json!({}));
+                    }
+                } else {
+                    let snap = core.plugins.reload(&c);
+                    core.sink.emit("plugins", &snap);
+                    core.sink.emit("clearQmlCache", &json!({}));
+                }
             }
         }
         "plugin.enable" => {
@@ -2076,7 +2124,9 @@ pub extern "C" fn es_core_dispatch(
                     .filter_map(Value::as_str)
                     .map(|s| s.to_string())
                     .collect();
-                plugins::run_detached_argv(&args);
+                let pid = payload.get("pluginId").and_then(Value::as_str);
+                let inst = payload.get("instanceId").and_then(Value::as_str);
+                core.plugins.run_for_plugin(pid, inst, &args);
             }
         }
         "plugin.notify" => {
@@ -2658,6 +2708,30 @@ pub extern "C" fn es_capture_screen_png(path: *const c_char) -> i32 {
             -1
         }
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_plugin_validate(
+    path: *const c_char,
+    out_buf: *mut c_char,
+    out_len: usize,
+) -> c_int {
+    let p_str = parse_cstr(path);
+    let (code, msg) = match plugins::validate_plugin_dir(std::path::Path::new(&p_str)) {
+        Ok(m) => (0, m),
+        Err(e) => (1, format!("err:{e}")),
+    };
+    if !out_buf.is_null() && out_len > 0 {
+        let mut end = msg.len().min(out_len - 1);
+        while end > 0 && !msg.is_char_boundary(end) {
+            end -= 1;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(msg.as_ptr(), out_buf as *mut u8, end);
+            *out_buf.add(end) = 0;
+        }
+    }
+    code
 }
 
 #[unsafe(no_mangle)]

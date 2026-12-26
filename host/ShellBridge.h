@@ -86,6 +86,7 @@ public:
     Q_INVOKABLE QVariantMap samplePixelInfo(int x, int y, int viewW, int viewH, int radius = 5) const;
     Q_INVOKABLE void clearFrozenFrame();
     Q_INVOKABLE void trimHeap() const;
+    Q_INVOKABLE void clearQmlCache();
     Q_INVOKABLE void runCommand(const QString &command);
     Q_INVOKABLE void quit() const;
 
@@ -119,6 +120,8 @@ signals:
     void pluginsChanged();
 
     void ipcCommand(const QString &command);
+    void pluginIpcEvent(const QString &pluginId, const QString &command, const QStringList &args);
+    void clearQmlCacheRequested();
     void toastEvent(const QVariantMap &event);
     void trayMenuReady(const QVariantMap &menu);
     void launcherEvalReady(const QVariantMap &payload);
