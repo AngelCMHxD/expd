@@ -63,7 +63,7 @@ LayerWindow {
 
     function pillBgColor(id, defaultColor, defaultMode) {
         const s = pillSurface(id, defaultMode);
-        if (s === "none" || s === "border") return "transparent";
+        if (s === "none" || s === "border") return Theme.alpha(Theme.surfaceContainerHigh, 0.0);
         const o = pillOverride(id);
         const tone = o.bg_tone ? String(o.bg_tone) : "";
         if (tone.length > 0) {

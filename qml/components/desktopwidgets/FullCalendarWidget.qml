@@ -114,7 +114,7 @@ ColumnLayout {
         }
         Rectangle {
             Layout.preferredWidth: 22; Layout.preferredHeight: 22; radius: 11
-            color: cwPrevM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+            color: cwPrevM.containsMouse ? Theme.surfaceContainerHighest : Theme.alpha(Theme.surfaceContainerHighest, 0.0)
             scale: cwPrevM.pressed ? 0.88 : 1.0
             Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping } }
             Behavior on color { ColorAnimation { duration: Motion.fast } }
@@ -123,7 +123,7 @@ ColumnLayout {
         }
         Rectangle {
             Layout.preferredWidth: 22; Layout.preferredHeight: 22; radius: 11
-            color: cwNextM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+            color: cwNextM.containsMouse ? Theme.surfaceContainerHighest : Theme.alpha(Theme.surfaceContainerHighest, 0.0)
             scale: cwNextM.pressed ? 0.88 : 1.0
             Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping } }
             Behavior on color { ColorAnimation { duration: Motion.fast } }

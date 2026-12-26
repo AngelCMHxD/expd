@@ -297,7 +297,7 @@ LayerWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 34
                         radius: 11
-                        color: backM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                        color: backM.containsMouse ? Theme.surfaceContainerHighest : Theme.alpha(Theme.surfaceContainerHighest, 0.0)
                         Behavior on color { ColorAnimation { duration: Motion.fast } }
 
                         RowLayout {
@@ -369,7 +369,7 @@ LayerWindow {
                                 radius: 11
                                 color: (entryWrap.isEnabled && entryM.containsMouse)
                                     ? (entryWrap.isDanger ? Theme.alpha(Theme.error, 0.20) : Theme.surfaceContainerHighest)
-                                    : "transparent"
+                                    : Theme.alpha(entryWrap.isDanger ? Theme.error : Theme.surfaceContainerHighest, 0.0)
                                 Behavior on color { ColorAnimation { duration: Motion.fast } }
 
                                 RowLayout {

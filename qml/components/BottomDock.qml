@@ -313,7 +313,7 @@ LayerWindow {
                             radius: pinM.containsMouse ? 12 : 17
                             color: pinSlot.focused
                                 ? Theme.primaryContainer
-                                : (pinM.containsMouse ? Theme.surfaceContainerHigh : "transparent")
+                                : (pinM.containsMouse ? Theme.surfaceContainerHigh : Theme.alpha(Theme.surfaceContainerHigh, 0.0))
                             scale: pinM.pressed ? 0.88 : (pinM.containsMouse ? 1.14 : 1.0)
                             Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                             Behavior on radius { NumberAnimation { duration: Motion.fast } }
@@ -428,7 +428,7 @@ LayerWindow {
                             radius: runM.containsMouse ? 12 : 17
                             color: runSlot.focused
                                 ? Theme.primaryContainer
-                                : (runM.containsMouse ? Theme.surfaceContainerHigh : "transparent")
+                                : (runM.containsMouse ? Theme.surfaceContainerHigh : Theme.alpha(Theme.surfaceContainerHigh, 0.0))
                             scale: runM.pressed ? 0.88 : (runM.containsMouse ? 1.14 : 1.0)
                             Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                             Behavior on radius { NumberAnimation { duration: Motion.fast } }

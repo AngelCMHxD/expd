@@ -113,7 +113,7 @@ Row {
                 width: Math.max(22, trayRow.trayIconSize + 7)
                 height: Math.max(22, trayRow.trayIconSize + 7)
                 radius: height / 2
-                color: trayM.containsMouse ? Theme.alpha(Theme.surfaceContainerHigh, 0.75) : "transparent"
+                color: trayM.containsMouse ? Theme.alpha(Theme.surfaceContainerHigh, 0.75) : Theme.alpha(Theme.surfaceContainerHigh, 0.0)
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
 
                 Image {

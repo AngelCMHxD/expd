@@ -320,7 +320,7 @@ LayerWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 30
                         radius: 15
-                        color: active ? Theme.primaryContainer : "transparent"
+                        color: active ? Theme.primaryContainer : Theme.alpha(Theme.primaryContainer, 0.0)
                         Behavior on color { ColorAnimation { duration: Motion.fast } }
 
                         Rectangle {

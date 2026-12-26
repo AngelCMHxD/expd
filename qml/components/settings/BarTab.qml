@@ -501,7 +501,7 @@ ColumnLayout {
                                             radius: 11
                                             color: sel
                                                 ? Theme.primaryContainer
-                                                : (segM.containsMouse ? Theme.alpha(Theme.fgSurface, 0.08) : "transparent")
+                                                : (segM.containsMouse ? Theme.alpha(Theme.fgSurface, 0.08) : Theme.alpha(Theme.fgSurface, 0.0))
                                             Behavior on color { ColorAnimation { duration: Motion.fast } }
 
                                             Text {
@@ -592,7 +592,7 @@ ColumnLayout {
                                 Layout.preferredWidth: 24
                                 Layout.preferredHeight: 24
                                 radius: 12
-                                color: rmBarM.containsMouse ? Theme.alpha(Theme.error, 0.18) : "transparent"
+                                color: rmBarM.containsMouse ? Theme.alpha(Theme.error, 0.18) : Theme.alpha(Theme.error, 0.0)
                                 Behavior on color { ColorAnimation { duration: Motion.fast } }
 
                                 VectorIcon {
@@ -711,7 +711,7 @@ ColumnLayout {
         Layout.preferredWidth: 22
         Layout.preferredHeight: 22
         radius: 11
-        color: (shown && rbM.containsMouse) ? Theme.alpha(Theme.primary, 0.16) : "transparent"
+        color: (shown && rbM.containsMouse) ? Theme.alpha(Theme.primary, 0.16) : Theme.alpha(Theme.primary, 0.0)
         Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
         Behavior on color { ColorAnimation { duration: 120 } }
         VectorIcon {

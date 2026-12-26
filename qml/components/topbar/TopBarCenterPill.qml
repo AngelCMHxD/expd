@@ -390,7 +390,7 @@ Rectangle {
                 width: spVisible ? (spContentRow.implicitWidth + 14) : 22
                 radius: Theme.radiusPill
                 clip: true
-                color: (!spVisible && spM.containsMouse) ? Theme.surfaceContainerHighest : "transparent"
+                color: (!spVisible && spM.containsMouse) ? Theme.surfaceContainerHighest : Theme.alpha(Theme.surfaceContainerHighest, 0.0)
 
                 Behavior on width { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
                 Behavior on color { ColorAnimation { duration: Motion.fast } }

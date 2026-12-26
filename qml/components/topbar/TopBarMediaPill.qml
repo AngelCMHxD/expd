@@ -155,7 +155,7 @@ ClippingRect {
                     ? (mediaPill.isBright
                         ? (mediaPill.mediaOpen ? Theme.fgPrimary : Theme.primary)
                         : Theme.fgSurface)
-                    : "transparent"
+                    : Theme.alpha(mediaPill.isBright ? (mediaPill.mediaOpen ? Theme.fgPrimary : Theme.primary) : Theme.fgSurface, 0.0)
 
                 scale: mediaPlayM.pressed ? 0.88 : 1.0
                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }

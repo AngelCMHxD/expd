@@ -827,7 +827,7 @@ Item {
                         anchors.topMargin: 1
                         color: childHov.containsMouse
                             ? Theme.alpha(Theme.fgSurface, 0.05)
-                            : "transparent"
+                            : Theme.alpha(Theme.fgSurface, 0.0)
                         opacity: childSlot.childRemoving ? 0.0 : 1.0
                         Behavior on opacity { NumberAnimation { duration: 140 } }
                         Behavior on color { ColorAnimation { duration: Motion.fast } }

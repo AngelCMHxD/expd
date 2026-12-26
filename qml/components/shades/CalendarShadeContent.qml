@@ -221,7 +221,7 @@ Item {
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
                 radius: 14
-                color: prevM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                color: prevM.containsMouse ? Theme.surfaceContainerHighest : Theme.alpha(Theme.surfaceContainerHighest, 0.0)
                 scale: prevM.pressed ? 0.88 : 1.0
                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
@@ -233,7 +233,7 @@ Item {
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
                 radius: 14
-                color: nextM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                color: nextM.containsMouse ? Theme.surfaceContainerHighest : Theme.alpha(Theme.surfaceContainerHighest, 0.0)
                 scale: nextM.pressed ? 0.88 : 1.0
                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
@@ -335,7 +335,7 @@ Item {
                             radius: 16
                             color: modelData.isToday
                                 ? Theme.primary
-                                : (dayM.containsMouse && !dayCell.isSelected ? Theme.surfaceContainerHighest : "transparent")
+                                : (dayM.containsMouse && !dayCell.isSelected ? Theme.surfaceContainerHighest : Theme.alpha(Theme.surfaceContainerHighest, 0.0))
                             scale: dayM.pressed ? 0.88 : (dayM.containsMouse ? 1.08 : 1.0)
                             Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                             Behavior on color { ColorAnimation { duration: Motion.fast } }

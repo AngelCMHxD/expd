@@ -502,7 +502,7 @@ LayerWindow {
                                 anchors.fill: parent
                                 anchors.margins: 2
                                 radius: 10
-                                color: closeM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                                color: closeM.containsMouse ? Theme.surfaceContainerHighest : Theme.alpha(Theme.surfaceContainerHighest, 0.0)
                                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                             }
 

@@ -189,16 +189,22 @@ Item {
             ? "error"
             : String((host.api.data && host.api.data.tone) || "default")
         readonly property bool clickable: root.hasPopup || (host.onClickArgs && host.onClickArgs.length > 0)
-        color: tplHover.hovered && clickable
-            ? Theme.alpha(Theme.surfaceContainerHigh, 0.85)
-            : (root.topBarRef
-                ? root.topBarRef.pillBgColor(root.slotRef, root.toneBg(tone), "filled")
-                : root.toneBg(tone))
+        color: root.topBarRef
+            ? root.topBarRef.pillBgColor(root.slotRef, root.toneBg(tone), "filled")
+            : root.toneBg(tone)
         border.width: root.topBarRef ? root.topBarRef.pillBorderWidth(root.slotRef, "filled") : 1
         border.color: root.topBarRef
             ? root.topBarRef.pillBorderColor(root.slotRef, Theme.glassBorder, "filled")
             : Theme.glassBorder
         Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            color: root.toneFg(templatePill.tone)
+            opacity: (templatePill.clickable && tplHover.hovered) ? 0.10 : 0.0
+            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
+        }
 
         RowLayout {
             id: tplRow

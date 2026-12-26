@@ -282,7 +282,7 @@ Item {
         Layout.preferredWidth: 32
         Layout.preferredHeight: 32
         radius: 16
-        color: hM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+        color: hM.containsMouse ? Theme.surfaceContainerHighest : Theme.alpha(Theme.surfaceContainerHighest, 0.0)
         scale: hM.pressed ? 0.90 : 1.0
         Behavior on color { ColorAnimation { duration: Motion.fast } }
         Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
@@ -368,7 +368,7 @@ Item {
                 Layout.preferredHeight: 32
                 Layout.preferredWidth: pwrHdrRow.implicitWidth + 14
                 radius: 16
-                color: pwrHdrM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                color: pwrHdrM.containsMouse ? Theme.surfaceContainerHighest : Theme.alpha(Theme.surfaceContainerHighest, 0.0)
                 scale: pwrHdrM.pressed ? 0.92 : 1.0
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }

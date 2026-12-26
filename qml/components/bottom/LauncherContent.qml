@@ -874,7 +874,7 @@ Item {
                         radius: Theme.radiusMedium
                         color: (!appCell.isSelected && cellMouse.containsMouse)
                             ? Theme.alpha(Theme.surfaceContainerHigh, 0.8)
-                            : "transparent"
+                            : Theme.alpha(Theme.surfaceContainerHigh, 0.0)
                         scale: cellMouse.pressed ? 0.92 : (cellMouse.containsMouse ? 1.05 : 1.0)
                         Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                         Behavior on color { ColorAnimation { duration: Motion.fast } }
@@ -1017,7 +1017,7 @@ Item {
                     radius: Theme.radiusMedium
                     color: isSelected
                         ? Theme.alpha(Theme.primaryContainer, 0.85)
-                        : (bRowM.containsMouse ? Theme.alpha(Theme.surfaceContainerHigh, 0.8) : "transparent")
+                        : (bRowM.containsMouse ? Theme.alpha(Theme.surfaceContainerHigh, 0.8) : Theme.alpha(Theme.surfaceContainerHigh, 0.0))
                     scale: bRowM.pressed ? 0.97 : 1.0
                     Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                     Behavior on color { ColorAnimation { duration: Motion.fast } }
@@ -1476,7 +1476,7 @@ Item {
                             width: 24
                             height: 24
                             radius: 12
-                            color: qActM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                            color: qActM.containsMouse ? Theme.surfaceContainerHighest : Theme.alpha(Theme.surfaceContainerHighest, 0.0)
                             scale: qActM.pressed ? 0.86 : (qActM.containsMouse ? 1.12 : 1.0)
                             Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping } }
                             Behavior on color { ColorAnimation { duration: Motion.fast } }
