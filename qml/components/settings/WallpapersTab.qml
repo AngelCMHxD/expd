@@ -19,6 +19,7 @@ ColumnLayout {
     readonly property string rotateOrder: String(cfg.rotateOrder || "random")
     readonly property int rotateIntervalSec: Number(cfg.rotateIntervalSec || 300)
     readonly property string colorScheme: String(cfg.colorScheme || "scheme-vibrant")
+    readonly property string wallpaperTransition: String(cfg.wallpaperTransition || "grow")
 
     component TogglePill: Rectangle {
         id: tp
@@ -326,6 +327,47 @@ ColumnLayout {
                     border.color: Theme.alpha(Theme.primary, 0.45)
                     Text { id: schTxt; anchors.centerIn: parent; text: modelData.label; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: sel ? Font.DemiBold : Font.Medium }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { colorScheme: modelData.id }) }
+                }
+            }
+        }
+    }
+
+    SettingCard {
+        ColumnLayout {
+            spacing: 1
+            Text { text: "Transition"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+            Text {
+                text: (root.hasAwww && root.useAwww)
+                    ? "Applies when using the built-in renderer (awww uses grow)"
+                    : "Animation used when switching wallpapers"
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+            }
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
+            Repeater {
+                model: [
+                    { id: "grow", label: "Grow" },
+                    { id: "outer", label: "Outer" },
+                    { id: "fade", label: "Fade" },
+                    { id: "wipe", label: "Wipe" },
+                    { id: "slide", label: "Slide" },
+                    { id: "random", label: "Random" },
+                    { id: "none", label: "None" }
+                ]
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool sel: root.wallpaperTransition === modelData.id
+                    height: 30; width: txTxt.implicitWidth + 20; radius: 15
+                    color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                    border.width: sel ? 1 : 0
+                    border.color: Theme.alpha(Theme.primary, 0.45)
+                    Text { id: txTxt; anchors.centerIn: parent; text: modelData.label; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: sel ? Font.DemiBold : Font.Medium }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { wallpaperTransition: modelData.id }) }
                 }
             }
         }

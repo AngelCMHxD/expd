@@ -181,6 +181,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "sortByUsage": c.launcher.sort_by_usage,
         "launchCounts": c.launcher.launch_counts,
         "wallpaperDir": c.wallpaper.dir,
+        "wallpaperTransition": c.wallpaper.transition,
         "rotateIntervalSec": c.wallpaper.rotate_interval_sec,
         "rotateOrder": c.wallpaper.rotate_order,
         "colorScheme": c.wallpaper.color_scheme,
@@ -1738,6 +1739,11 @@ pub extern "C" fn es_core_dispatch(
                 {
                     c.wallpaper.rotate_order = v.to_string();
                     core.wallpaper.set_rotate_order(v);
+                }
+                if let Some(v) = payload.get("wallpaperTransition").and_then(Value::as_str)
+                    && matches!(v, "grow" | "fade" | "wipe" | "outer" | "slide" | "random" | "none")
+                {
+                    c.wallpaper.transition = v.to_string();
                 }
                 if let Some(v) = payload.get("colorScheme").and_then(Value::as_str)
                     && v.starts_with("scheme-")
