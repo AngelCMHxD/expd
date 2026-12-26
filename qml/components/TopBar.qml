@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Expressive 1.0
 import "../theme"
 import "topbar"
+import "plugins"
 
 LayerWindow {
     id: topBar
@@ -263,7 +264,24 @@ LayerWindow {
         Behavior on color { ColorAnimation { duration: Motion.medium } }
     }
 
-    readonly property var allItemIds: ["clock", "pss", "workspaces", "media", "tray", "keyboard", "notifications", "status"]
+    readonly property var builtInItemIds: ["clock", "pss", "workspaces", "media", "tray", "keyboard", "notifications", "status"]
+    readonly property var allItemIds: {
+        const out = builtInItemIds.slice();
+        const seen = {};
+        for (let i = 0; i < out.length; i++) seen[out[i]] = true;
+        const sections = [topBarLeft, topBarCenter, topBarRight];
+        for (let s = 0; s < sections.length; s++) {
+            const arr = arrayToJs(sections[s]);
+            for (let i = 0; i < arr.length; i++) {
+                const id = arr[i];
+                if (id.startsWith("plugin:") && !seen[id]) {
+                    seen[id] = true;
+                    out.push(id);
+                }
+            }
+        }
+        return out;
+    }
     readonly property var topBarLeft: (Core.config && Core.config.topBarLeft !== undefined && Core.config.topBarLeft !== null) ? Core.config.topBarLeft : ["clock"]
     readonly property var topBarCenter: (Core.config && Core.config.topBarCenter !== undefined && Core.config.topBarCenter !== null) ? Core.config.topBarCenter : ["workspaces"]
     readonly property var topBarRight: (Core.config && Core.config.topBarRight !== undefined && Core.config.topBarRight !== null) ? Core.config.topBarRight : ["media", "tray", "keyboard", "notifications", "status"]
@@ -671,6 +689,7 @@ LayerWindow {
             delegate: Item {
                 id: slot
                 required property string modelData
+                readonly property bool isPluginItem: String(modelData).startsWith("plugin:")
                 readonly property bool inLayout: topBar.itemInLayout(modelData)
                 readonly property var loaded: itemLoader.item
                 readonly property bool itemShown: loaded
@@ -734,8 +753,16 @@ LayerWindow {
                     id: itemLoader
                     width: slot.itemW
                     height: slot.itemH
-                    sourceComponent: topBar.componentForItem(slot.modelData)
+                    sourceComponent: slot.isPluginItem ? inlinePluginBarComp : topBar.componentForItem(slot.modelData)
                     onLoaded: Qt.callLater(function() { topBar.recomputeLayout(false); })
+                }
+
+                Component {
+                    id: inlinePluginBarComp
+                    PluginBarSlot {
+                        slotRef: slot.modelData
+                        topBarRef: topBar
+                    }
                 }
             }
         }

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import "../../theme"
 import ".."
+import "../plugins"
 
 ClippingRect {
     id: card
@@ -13,6 +14,27 @@ ClippingRect {
 
     readonly property string wUid: widgetData.uid || ""
     readonly property string wType: widgetData.type || "clock"
+    readonly property bool isPluginWidget: String(wType).startsWith("plugin:")
+    readonly property var pluginSlotInfo: {
+        if (!isPluginWidget) return null;
+        const parts = String(wType).slice(7).split(":");
+        if (parts.length !== 2) return { available: false, width: 0, height: 0 };
+        const items = (Core.plugins && Core.plugins.items) ? Core.plugins.items : null;
+        const rec = items ? items[parts[0]] : null;
+        if (!rec || rec.status !== "ok" || !rec.widgetSlots) return { available: false, width: 0, height: 0 };
+        for (let i = 0; i < rec.widgetSlots.length; i++) {
+            const ws = rec.widgetSlots[i];
+            if (String(ws.id || "") === parts[1]) {
+                return {
+                    available: true,
+                    width: Math.max(80, Number(ws.width || 244)),
+                    height: Math.max(60, Number(ws.height || 136))
+                };
+            }
+        }
+        return { available: false, width: 0, height: 0 };
+    }
+    readonly property bool isAvailable: !isPluginWidget || Boolean(pluginSlotInfo && pluginSlotInfo.available)
 
     readonly property var sm: Core.sysmon || ({})
     readonly property var bat: Core.battery || ({})
@@ -42,6 +64,7 @@ ClippingRect {
     }
 
     function componentForType(t) {
+        if (String(t || "").startsWith("plugin:")) return compPlugin;
         switch (t) {
         case "clock": return compClock;
         case "sysmon": return compSysmon;
@@ -60,20 +83,25 @@ ClippingRect {
         }
     }
 
-    width: wType === "mediacard" ? 340
-        : ((wType === "notifications" || wType === "quicktoggles") ? 286
-            : ((wType === "media" || wType === "calendar") ? 268
-                : (wType === "clock_analog" ? 208 : 244)))
-    height: wType === "clock" ? 286
-        : (wType === "calendar" ? 266
-            : (wType === "notifications" ? 216
-                : (wType === "clock_analog" ? 208
-                    : (wType === "agenda" ? 186
-                        : (wType === "mediacard" ? 174
-                            : (wType === "sysmon" ? 148
-                                : ((wType === "storage" || wType === "quicktoggles") ? 144
-                                    : (wType === "battery" ? 112
-                                        : (wType === "clock_digital" ? 124 : 136)))))))))
+    visible: isAvailable
+    width: isPluginWidget
+        ? (pluginSlotInfo ? pluginSlotInfo.width : 0)
+        : (wType === "mediacard" ? 340
+            : ((wType === "notifications" || wType === "quicktoggles") ? 286
+                : ((wType === "media" || wType === "calendar") ? 268
+                    : (wType === "clock_analog" ? 208 : 244))))
+    height: isPluginWidget
+        ? (pluginSlotInfo ? pluginSlotInfo.height : 0)
+        : (wType === "clock" ? 286
+            : (wType === "calendar" ? 266
+                : (wType === "notifications" ? 216
+                    : (wType === "clock_analog" ? 208
+                        : (wType === "agenda" ? 186
+                            : (wType === "mediacard" ? 174
+                                : (wType === "sysmon" ? 148
+                                    : ((wType === "storage" || wType === "quicktoggles") ? 144
+                                        : (wType === "battery" ? 112
+                                            : (wType === "clock_digital" ? 124 : 136))))))))))
     radius: Theme.radiusExtraLarge
     color: Theme.glassSurface
     border.width: editMode ? (selected ? 2 : 1.2) : 1
@@ -92,6 +120,16 @@ ClippingRect {
     Loader {
         anchors.fill: parent
         sourceComponent: card.componentForType(card.wType)
+    }
+
+    // 0. PLUGIN WIDGET
+    Component {
+        id: compPlugin
+        PluginWidgetSlot {
+            slotTypeRef: card.wType
+            instanceUid: card.wUid
+            editMode: card.editMode
+        }
     }
 
     // 1. CLOCK & ACTIONS

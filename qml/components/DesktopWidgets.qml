@@ -28,7 +28,29 @@ QtObject {
     property bool _widgetsMounted: widgetsVisible
     property bool _sysmonRunning: false
 
+    function pluginWidgetSize(wType) {
+        const s = String(wType || "");
+        if (!s.startsWith("plugin:")) return null;
+        const parts = s.slice(7).split(":");
+        if (parts.length !== 2) return { w: 0, h: 0 };
+        const items = (Core.plugins && Core.plugins.items) ? Core.plugins.items : null;
+        const rec = items ? items[parts[0]] : null;
+        if (!rec || rec.status !== "ok" || !rec.widgetSlots) return { w: 0, h: 0 };
+        for (let i = 0; i < rec.widgetSlots.length; i++) {
+            const ws = rec.widgetSlots[i];
+            if (String(ws.id || "") === parts[1]) {
+                return {
+                    w: Math.max(80, Number(ws.width || 244)),
+                    h: Math.max(60, Number(ws.height || 136))
+                };
+            }
+        }
+        return { w: 0, h: 0 };
+    }
+
     function widgetSize(wType) {
+        const ps = pluginWidgetSize(wType);
+        if (ps !== null) return ps;
         const w = (wType === "mediacard") ? 340
             : ((wType === "notifications" || wType === "quicktoggles") ? 286
                 : ((wType === "media" || wType === "calendar") ? 268
@@ -53,6 +75,7 @@ QtObject {
             const w = widgetsList[i];
             if (!w) continue;
             const sz = widgetSize(String(w.type || "clock"));
+            if (sz.w <= 0 || sz.h <= 0) continue;
             out.push({
                 x: Math.round(Number(w.x || 24)),
                 y: Math.round(Number(w.y || 52)),

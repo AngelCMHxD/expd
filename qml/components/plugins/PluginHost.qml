@@ -1,0 +1,132 @@
+import QtQuick
+import "../../theme"
+
+// Builds a scoped per-slot `QtObject` PluginApi for a single mounted plugin instance.
+// Does NOT expose raw internal `Core` methods directly to plugins.
+Item {
+    id: host
+    visible: false
+
+    required property string pluginId
+    required property string slotId
+    required property string slotType // "bar" or "widget"
+    property string instanceId: ""
+
+    // Contextual layout metadata passed by TopBar / DesktopWidgets
+    property string barPosition: "top"
+    property int barHeight: 34
+    property string surfaceMode: "default"
+    property int pillRadius: Theme.radiusPill
+    property int widgetWidth: 244
+    property int widgetHeight: 136
+
+    readonly property var pluginsRoot: Core.plugins || ({})
+    readonly property int reloadSeq: pluginsRoot.reloadSeq !== undefined ? Number(pluginsRoot.reloadSeq) : 0
+    readonly property var pluginRecord: {
+        const items = pluginsRoot.items;
+        if (!items || !pluginId) return null;
+        return items[pluginId] || null;
+    }
+    readonly property bool isAvailable: Boolean(pluginRecord && pluginRecord.status === "ok" && slotRecord)
+    readonly property var slotRecord: {
+        if (!pluginRecord) return null;
+        const list = slotType === "bar" ? pluginRecord.barSlots : pluginRecord.widgetSlots;
+        if (!list) return null;
+        for (let i = 0; i < list.length; i++) {
+            if (String(list[i].id || "") === slotId) return list[i];
+        }
+        return null;
+    }
+    readonly property string entryUrl: slotRecord ? String(slotRecord.entryUrl || "") : ""
+    readonly property string effectiveInstanceId: instanceId.length > 0
+        ? instanceId
+        : (slotType === "bar" ? ("plugin:" + pluginId + ":" + slotId) : "")
+
+    readonly property var mergedConfig: {
+        const out = {};
+        if (pluginRecord && pluginRecord.configSchema) {
+            const schema = pluginRecord.configSchema;
+            for (const k in schema) {
+                if (schema[k] && schema[k].default !== undefined) {
+                    out[k] = schema[k].default;
+                }
+            }
+        }
+        const pCfg = (Core.config && Core.config.plugins) ? Core.config.plugins : ({});
+        if (pCfg.settings && pCfg.settings[pluginId]) {
+            const g = pCfg.settings[pluginId];
+            for (const k in g) out[k] = g[k];
+        }
+        if (effectiveInstanceId.length > 0 && pCfg.instances && pCfg.instances[effectiveInstanceId]) {
+            const inst = pCfg.instances[effectiveInstanceId];
+            for (const k in inst) out[k] = inst[k];
+        }
+        return out;
+    }
+
+    readonly property QtObject api: QtObject {
+        readonly property string id: host.pluginId
+        readonly property string slotId: host.slotId
+        readonly property string instanceId: host.effectiveInstanceId
+        readonly property var meta: ({
+            name: host.pluginRecord ? String(host.pluginRecord.name || host.pluginId) : host.pluginId,
+            slotName: host.slotRecord ? String(host.slotRecord.name || host.slotId) : host.slotId,
+            version: host.pluginRecord ? String(host.pluginRecord.version || "") : "",
+            apiVersion: host.pluginRecord ? Number(host.pluginRecord.apiVersion || 0) : 0
+        })
+        readonly property var config: host.mergedConfig
+        readonly property var data: (host.slotRecord && host.slotRecord.data) ? host.slotRecord.data : ({})
+        readonly property string error: host.slotRecord ? String(host.slotRecord.error || "") : ""
+        readonly property string cacheDir: host.pluginRecord ? String(host.pluginRecord.cacheDir || "") : ""
+        readonly property string dataDir: host.pluginRecord ? String(host.pluginRecord.dataDir || "") : ""
+        readonly property var theme: Theme
+        readonly property var context: ({
+            slotType: host.slotType,
+            barPosition: host.barPosition,
+            barHeight: host.barHeight,
+            surfaceMode: host.surfaceMode,
+            pillRadius: host.pillRadius,
+            width: host.widgetWidth,
+            height: host.widgetHeight
+        })
+
+        function setConfig(key, value, scope) {
+            const k = String(key || "");
+            if (k.length === 0) return;
+            Core.dispatch("plugin.setConfig", {
+                pluginId: host.pluginId,
+                instanceId: host.effectiveInstanceId,
+                key: k,
+                value: value,
+                scope: scope === "global" ? "global" : "instance"
+            });
+        }
+
+        function refresh() {
+            Core.dispatch("plugin.refresh", {
+                pluginId: host.pluginId,
+                slotId: host.slotId
+            });
+        }
+
+        function run(args) {
+            if (!args || args.length === undefined) return;
+            const list = [];
+            for (let i = 0; i < args.length; i++) list.push(String(args[i]));
+            if (list.length > 0) {
+                Core.dispatch("plugin.run", { args: list });
+            }
+        }
+
+        function notify(title, body) {
+            Core.dispatch("plugin.notify", {
+                title: String(title || host.meta.name || "Plugin"),
+                body: String(body || "")
+            });
+        }
+
+        function copyToClipboard(text) {
+            Core.copyToClipboard(String(text || ""));
+        }
+    }
+}

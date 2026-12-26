@@ -1,0 +1,33 @@
+{
+  "id": "hello-json",
+  "name": "Hello JSON",
+  "version": "0.1.0",
+  "description": "Minimal data-only example plugin (one bar pill + one desktop card)",
+  "author": "expd",
+  "apiVersion": 1,
+  "slots": {
+    "bar": [
+      {
+        "id": "status",
+        "name": "Hello Pill",
+        "template": "pill",
+        "defaultSection": "right"
+      }
+    ],
+    "widgets": [
+      {
+        "id": "card",
+        "name": "Hello Card",
+        "template": "card",
+        "width": 244,
+        "height": 136
+      }
+    ]
+  },
+  "dataSource": {
+    "command": ["scripts/info.sh"],
+    "intervalSec": 30,
+    "timeoutSec": 5
+  },
+  "permissions": ["exec"]
+}

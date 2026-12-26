@@ -1,0 +1,34 @@
+{
+  "id": "hello-qml",
+  "name": "Hello QML",
+  "version": "0.1.0",
+  "description": "Minimal custom QML example plugin demonstrating per-instance settings and live theme tokens",
+  "author": "expd",
+  "apiVersion": 1,
+  "slots": {
+    "bar": [
+      {
+        "id": "badge",
+        "name": "Hello Badge",
+        "entry": "bar/Badge.qml",
+        "defaultSection": "right"
+      }
+    ],
+    "widgets": [
+      {
+        "id": "panel",
+        "name": "Hello Panel",
+        "entry": "widgets/Panel.qml",
+        "width": 244,
+        "height": 128
+      }
+    ]
+  },
+  "configSchema": {
+    "label": {
+      "type": "string",
+      "default": "Hello",
+      "label": "Display label"
+    }
+  }
+}
