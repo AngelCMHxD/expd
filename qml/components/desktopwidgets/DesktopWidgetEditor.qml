@@ -9,7 +9,7 @@ LayerWindow {
     property bool active: false
     readonly property var widgetsList: (Core.config && Core.config.desktopWidgets) ? Core.config.desktopWidgets : []
 
-    readonly property var widgetCatalog: [
+    readonly property var builtInWidgetCatalog: [
         { type: "clock",         label: "Clock & Actions",  icon: "󰥔" },
         { type: "clock_digital", label: "Digital Clock",    icon: "󰔟" },
         { type: "clock_analog",  label: "Analog Clock",     icon: "󰅐" },
@@ -24,6 +24,25 @@ LayerWindow {
         { type: "audio",         label: "Volume",           icon: "󰕾" },
         { type: "notifications", label: "Notifications",    icon: "󰂚" }
     ]
+
+    readonly property var widgetCatalog: {
+        const out = builtInWidgetCatalog.slice();
+        const items = (Core.plugins && Core.plugins.items) ? Core.plugins.items : null;
+        if (!items) return out;
+        for (const pid in items) {
+            const rec = items[pid];
+            if (!rec || rec.status !== "ok" || !rec.widgetSlots) continue;
+            for (let i = 0; i < rec.widgetSlots.length; i++) {
+                const ws = rec.widgetSlots[i];
+                out.push({
+                    type: "plugin:" + pid + ":" + String(ws.id || ""),
+                    label: String(ws.name || ws.id || pid),
+                    icon: "󰏗"
+                });
+            }
+        }
+        return out;
+    }
 
     layerVisible: active
     anchorTop: true
@@ -52,6 +71,26 @@ LayerWindow {
     readonly property var selectedWidget: selectedIdx >= 0 ? widgetsList[selectedIdx] : null
 
     function widgetSize(wType) {
+        const s = String(wType || "");
+        if (s.startsWith("plugin:")) {
+            const parts = s.slice(7).split(":");
+            if (parts.length === 2) {
+                const items = (Core.plugins && Core.plugins.items) ? Core.plugins.items : null;
+                const rec = items ? items[parts[0]] : null;
+                if (rec && rec.widgetSlots) {
+                    for (let i = 0; i < rec.widgetSlots.length; i++) {
+                        const ws = rec.widgetSlots[i];
+                        if (String(ws.id || "") === parts[1]) {
+                            return {
+                                w: Math.max(80, Number(ws.width || 244)),
+                                h: Math.max(60, Number(ws.height || 136))
+                            };
+                        }
+                    }
+                }
+            }
+            return { w: 244, h: 136 };
+        }
         const w = (wType === "mediacard") ? 340
             : ((wType === "notifications" || wType === "quicktoggles") ? 286
                 : ((wType === "media" || wType === "calendar") ? 268

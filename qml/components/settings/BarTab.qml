@@ -12,7 +12,7 @@ ColumnLayout {
     readonly property var topBarCenter: cfg.topBarCenter || ["workspaces"]
     readonly property var topBarRight: cfg.topBarRight || ["media", "tray", "keyboard", "notifications", "status"]
 
-    readonly property var topBarMeta: ({
+    readonly property var builtInBarMeta: ({
         clock: { label: "Clock & Date", desc: "Time, date, and calendar toggle" },
         pss: { label: "Memory (PSS)", desc: "Shell memory footprint badge" },
         workspaces: { label: "Workspaces", desc: "Workspace dots, active apps, scratchpads" },
@@ -22,6 +22,36 @@ ColumnLayout {
         notifications: { label: "Notifications", desc: "Bell icon, unread badge, and DND state" },
         status: { label: "Status cluster", desc: "Audio, network, Bluetooth, and battery" }
     })
+
+    readonly property var pluginBarEntries: {
+        const out = [];
+        const items = (Core.plugins && Core.plugins.items) ? Core.plugins.items : null;
+        if (!items) return out;
+        for (const pid in items) {
+            const rec = items[pid];
+            if (!rec || rec.status !== "ok" || !rec.barSlots) continue;
+            for (let i = 0; i < rec.barSlots.length; i++) {
+                const slot = rec.barSlots[i];
+                const fullId = "plugin:" + pid + ":" + String(slot.id || "");
+                out.push({
+                    id: fullId,
+                    label: String(slot.name || slot.id || pid),
+                    desc: String(rec.name || pid) + " plugin"
+                });
+            }
+        }
+        out.sort((a, b) => a.label.localeCompare(b.label));
+        return out;
+    }
+
+    readonly property var topBarMeta: {
+        const m = Object.assign({}, builtInBarMeta);
+        for (let i = 0; i < pluginBarEntries.length; i++) {
+            const e = pluginBarEntries[i];
+            m[e.id] = { label: e.label, desc: e.desc };
+        }
+        return m;
+    }
 
     function barSectionList(sectionId) {
         if (sectionId === "left") return topBarLeft.slice();
@@ -61,7 +91,13 @@ ColumnLayout {
         commitBarSections(left, center, right);
     }
 
-    readonly property var allTopBarIds: ["clock", "pss", "workspaces", "media", "tray", "keyboard", "notifications", "status"]
+    readonly property var allTopBarIds: {
+        const out = ["clock", "pss", "workspaces", "media", "tray", "keyboard", "notifications", "status"];
+        for (let i = 0; i < pluginBarEntries.length; i++) {
+            out.push(pluginBarEntries[i].id);
+        }
+        return out;
+    }
     readonly property var hiddenTopBarItems: {
         const used = {};
         for (const id of topBarLeft) used[id] = true;

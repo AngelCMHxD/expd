@@ -48,6 +48,7 @@ Window {
         if (hasCompositor) {
             list.push({ id: "compositor", label: compositorLabel, icon: "customize" });
         }
+        list.push({ id: "plugins", label: "Plugins", icon: "apps" });
         list.push({ id: "system", label: "System", icon: "sysmon" });
         return list;
     }
@@ -101,6 +102,7 @@ Window {
             case "nightLight": return tabNightLight;
             case "screenshots": return tabScreenshots;
             case "power": return tabPower;
+            case "plugins": return tabPlugins;
             case "system": return tabSystem;
             default: return null;
         }
@@ -297,6 +299,7 @@ Window {
             { id: "nightLight",  item: tabNightLight },
             { id: "screenshots", item: tabScreenshots },
             { id: "power",       item: tabPower },
+            { id: "plugins",     item: tabPlugins },
             { id: "system",      item: tabSystem }
         ];
     }
@@ -926,6 +929,12 @@ Window {
                             PowerTab {
                                 id: tabPower
                                 visible: win.searching ? (win._matchedTabIds.indexOf("power") !== -1) : (win.activeTab === "power")
+                                Layout.fillWidth: true
+                            }
+
+                            PluginsTab {
+                                id: tabPlugins
+                                visible: win.searching ? (win._matchedTabIds.indexOf("plugins") !== -1) : (win.activeTab === "plugins")
                                 Layout.fillWidth: true
                             }
 
