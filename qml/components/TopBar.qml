@@ -555,7 +555,9 @@ LayerWindow {
 
     Component {
         id: trayComp
-        TopBarTrayPill {}
+        TopBarTrayPill {
+            topBarRef: topBar
+        }
     }
 
     Component {

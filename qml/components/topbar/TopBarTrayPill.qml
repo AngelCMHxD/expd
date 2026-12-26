@@ -4,6 +4,7 @@ import "../../theme"
 
 Row {
     id: trayRow
+    property var topBarRef: null
     readonly property var cfg: Core.config || ({})
     readonly property int trayIconSize: cfg.trayIconSize !== undefined ? Number(cfg.trayIconSize) : 15
     readonly property bool barShown: trayModel.count > 0
@@ -27,6 +28,9 @@ Row {
             const src = it.hasPixmap
                 ? ("image://expressive/tray/" + encodeURIComponent(key))
                 : (it.iconName ? ("image://expressive/icon/" + encodeURIComponent(String(it.iconName))) : "");
+            const label = String(it.title || "").trim()
+                || String(it.id || "").trim()
+                || String(it.service || "").trim();
             let cur = -1;
             for (let j = target; j < trayModel.count; j++) {
                 if (trayModel.get(j).itemKey === key) {
@@ -40,12 +44,16 @@ Row {
                     service: String(it.service || ""),
                     objectPath: String(it.objectPath || ""),
                     menuPath: String(it.menuPath || ""),
-                    iconSource: src
+                    iconSource: src,
+                    label: label
                 });
             } else {
                 if (cur !== target) trayModel.move(cur, target, 1);
                 if (trayModel.get(target).iconSource !== src) {
                     trayModel.setProperty(target, "iconSource", src);
+                }
+                if (trayModel.get(target).label !== label) {
+                    trayModel.setProperty(target, "label", label);
                 }
             }
         }
@@ -83,6 +91,7 @@ Row {
             required property string objectPath
             required property string menuPath
             required property string iconSource
+            required property string label
 
             property bool entered: false
             Component.onCompleted: entered = true
@@ -124,7 +133,22 @@ Row {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onContainsMouseChanged: {
+                        if (!trayRow.topBarRef) return;
+                        if (containsMouse && traySlot.label.length > 0) {
+                            const pt = trayBtn.mapToItem(null, trayBtn.width / 2, 0);
+                            trayRow.topBarRef.tooltipRequested(
+                                traySlot.label,
+                                pt.x,
+                                Boolean(trayRow.topBarRef.isBottomBar),
+                                Math.max(Number(trayRow.topBarRef.height || 0), Number(trayRow.topBarRef.barHeight || 34))
+                            );
+                        } else {
+                            trayRow.topBarRef.tooltipDismissed(false);
+                        }
+                    }
                     onClicked: mouse => {
+                        if (trayRow.topBarRef) trayRow.topBarRef.tooltipDismissed(true);
                         if (mouse.button === Qt.RightButton && traySlot.menuPath.length > 0) {
                             const pt = trayBtn.mapToItem(null, trayBtn.width / 2, trayBtn.height);
                             Core.dispatch("tray.fetchMenu", {
