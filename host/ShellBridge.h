@@ -39,6 +39,7 @@ class ShellBridge : public QObject
     Q_PROPERTY(QVariantList clipboard READ clipboard NOTIFY clipboardChanged)
     Q_PROPERTY(QVariantMap emojiResults READ emojiResults NOTIFY emojiResultsChanged)
     Q_PROPERTY(QVariantMap lockState READ lockState NOTIFY lockStateChanged)
+    Q_PROPERTY(QVariantMap plugins READ plugins NOTIFY pluginsChanged)
 
 public:
     explicit ShellBridge(bool sideBySide, QObject *parent = nullptr);
@@ -74,6 +75,7 @@ public:
     QVariantList clipboard() const { return m_clipboard; }
     QVariantMap emojiResults() const { return m_emojiResults; }
     QVariantMap lockState() const { return m_lockState; }
+    QVariantMap plugins() const { return m_plugins; }
 
     Q_INVOKABLE void dispatch(const QString &action, const QVariantMap &payload = {});
     Q_INVOKABLE QString resolveIcon(const QString &appId) const;
@@ -114,6 +116,7 @@ signals:
     void clipboardChanged();
     void emojiResultsChanged();
     void lockStateChanged();
+    void pluginsChanged();
 
     void ipcCommand(const QString &command);
     void toastEvent(const QVariantMap &event);
@@ -160,5 +163,6 @@ private:
     QVariantList m_clipboard;
     QVariantMap m_emojiResults;
     QVariantMap m_lockState;
+    QVariantMap m_plugins;
     QImage m_frozenFrame;
 };

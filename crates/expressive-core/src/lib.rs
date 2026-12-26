@@ -17,6 +17,7 @@ pub mod network;
 pub mod nightlight;
 pub mod notifications;
 pub mod palette_gen;
+pub mod plugins;
 pub mod polkit;
 pub mod power_profiles;
 pub mod screencopy;

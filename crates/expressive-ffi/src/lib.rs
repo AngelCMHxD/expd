@@ -9,6 +9,7 @@ use expressive_core::calendar::{self, CalendarHandle};
 use expressive_core::config::ShellConfig;
 use expressive_core::desktop::{self, AppCatalog};
 use expressive_core::logind;
+use expressive_core::plugins::{self, PluginManager};
 use expressive_core::mpris::{self, MediaCommand};
 use expressive_core::network::{self, NetworkHandle};
 use expressive_core::notifications::{self, NotificationEntry, NotificationEvent, NotificationHandle};
@@ -24,7 +25,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
@@ -91,6 +92,7 @@ pub struct EsCore {
     emoji: Arc<expressive_core::emoji::EmojiHandle>,
     idle: Arc<expressive_core::idle::IdleHandle>,
     nightlight: Arc<expressive_core::nightlight::NightLightHandle>,
+    plugins: Arc<PluginManager>,
     session_locking: Arc<AtomicBool>,
     lock: Arc<expressive_core::lock::LockHandle>,
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
@@ -204,6 +206,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "idleLockSec": c.power.idle_lock_sec,
         "idleSuspendSec": c.power.idle_suspend_sec,
         "experimentalLock": c.power.experimental_lock,
+        "plugins": plugins::plugins_config_json(&c.plugins),
     })
 }
 
@@ -401,19 +404,21 @@ pub extern "C" fn es_send_cli_ipc(
     let res: anyhow::Result<String> = rt.block_on(async move {
         let mut stream = UnixStream::connect(&path).await?;
         stream.write_all(format!("{cmd_str}\n").as_bytes()).await?;
-        let mut line = String::new();
+        let mut buf = Vec::new();
         let mut reader = BufReader::new(stream);
-        reader.read_line(&mut line).await?;
-        Ok(line.trim().to_string())
+        reader.read_to_end(&mut buf).await?;
+        Ok(String::from_utf8_lossy(&buf).trim_end().to_string())
     });
     match res {
         Ok(reply) => {
             if !out_buf.is_null() && out_len > 0 {
-                let bytes = reply.as_bytes();
-                let n = bytes.len().min(out_len - 1);
+                let mut end = reply.len().min(out_len - 1);
+                while end > 0 && !reply.is_char_boundary(end) {
+                    end -= 1;
+                }
                 unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf as *mut u8, n);
-                    *out_buf.add(n) = 0;
+                    std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf as *mut u8, end);
+                    *out_buf.add(end) = 0;
                 }
             }
             0
@@ -480,6 +485,10 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     let apps_rx = desktop::spawn_app_watcher();
     let initial_catalog = apps_rx.borrow().clone();
     let catalog = Arc::new(RwLock::new(Arc::clone(&initial_catalog)));
+    let plugins_mgr = {
+        let s = sink;
+        PluginManager::spawn(&h, &cfg, move |v| s.emit("plugins", v))
+    };
     let side_by_side = std::env::args().any(|a| a == "--side-by-side");
     let sysmon_handle = {
         let s = sink;
@@ -545,6 +554,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         });
     }
     sink.emit("apps", &apps_json(&initial_catalog));
+    sink.emit("plugins", &plugins_mgr.snapshot());
 
     let cfg_arc = Arc::new(Mutex::new(cfg));
 
@@ -987,6 +997,8 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     {
         let s = sink;
         let nh = Arc::clone(&notif_handle);
+        let pm = Arc::clone(&plugins_mgr);
+        let cfg_ipc = Arc::clone(&cfg_arc);
         h.spawn(async move {
             let path = ipc_socket_path();
             let _ = std::fs::remove_file(&path);
@@ -999,30 +1011,95 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                     continue;
                 };
                 let nh_c = Arc::clone(&nh);
+                let pm_c = Arc::clone(&pm);
+                let cfg_c = Arc::clone(&cfg_ipc);
                 tokio::spawn(async move {
                     let (r, mut w) = stream.into_split();
                     let mut reader = BufReader::new(r);
                     let mut line = String::new();
                     if reader.read_line(&mut line).await.is_ok() {
-                        let cmd = line.trim().to_lowercase();
-                        let reply = match cmd.as_str() {
-                            "stats" => {
-                                let (pss, rss) = expressive_core::read_self_memory_mib();
-                                format!("pss={pss:.1}MiB rss={rss:.1}MiB\n")
+                        let raw = line.trim();
+                        let cmd = raw.to_lowercase();
+                        let reply = if raw == "plugin" || raw.starts_with("plugin ") {
+                            let parts: Vec<&str> = raw.split_whitespace().collect();
+                            match parts.as_slice() {
+                                ["plugin", "list"] => format!("{}\n", pm_c.format_list()),
+                                ["plugin", "reload"] => {
+                                    let snap_cfg = cfg_c.lock().ok().map(|c| c.clone());
+                                    if let Some(c) = snap_cfg {
+                                        let snap = pm_c.reload(&c);
+                                        s.emit("plugins", &snap);
+                                        "ok:reloaded\n".to_string()
+                                    } else {
+                                        "err:config lock failed\n".to_string()
+                                    }
+                                }
+                                ["plugin", "enable", id] => {
+                                    let id_s = (*id).to_string();
+                                    let snap_cfg = cfg_c.lock().ok().map(|mut c| {
+                                        if !c.plugins.enabled.contains(&id_s) {
+                                            c.plugins.enabled.push(id_s.clone());
+                                            let _ = c.save();
+                                            s.emit("config", &config_json(&c));
+                                        }
+                                        c.clone()
+                                    });
+                                    if let Some(c) = snap_cfg {
+                                        let snap = pm_c.reload(&c);
+                                        s.emit("plugins", &snap);
+                                        format!("ok:enabled:{id_s}\n")
+                                    } else {
+                                        "err:config lock failed\n".to_string()
+                                    }
+                                }
+                                ["plugin", "disable", id] => {
+                                    let id_s = (*id).to_string();
+                                    let snap_cfg = cfg_c.lock().ok().map(|mut c| {
+                                        c.plugins.enabled.retain(|x| x != &id_s);
+                                        let _ = c.save();
+                                        s.emit("config", &config_json(&c));
+                                        c.clone()
+                                    });
+                                    if let Some(c) = snap_cfg {
+                                        let snap = pm_c.reload(&c);
+                                        s.emit("plugins", &snap);
+                                        format!("ok:disabled:{id_s}\n")
+                                    } else {
+                                        "err:config lock failed\n".to_string()
+                                    }
+                                }
+                                ["plugin", "refresh", id] => match pm_c.refresh(id, None) {
+                                    Ok(()) => format!("ok:refreshed:{id}\n"),
+                                    Err(e) => format!("err:{e}\n"),
+                                },
+                                ["plugin", "refresh", id, slot] => {
+                                    match pm_c.refresh(id, Some(slot)) {
+                                        Ok(()) => format!("ok:refreshed:{id}:{slot}\n"),
+                                        Err(e) => format!("err:{e}\n"),
+                                    }
+                                }
+                                _ => "err:usage: expd plugin <list|enable <id>|disable <id>|reload|refresh <id> [slotId]>\n".to_string(),
                             }
-                            "test-notification" | "testnotification" => {
-                                nh_c.push_local(
-                                    "expd",
-                                    "dialog-information",
-                                    "Hello from expd!",
-                                    "Native Rust D-Bus + Qt6/QML host is live.",
-                                )
-                                .await;
-                                "ok:sent\n".to_string()
-                            }
-                            other => {
-                                s.emit("ipc", &json!({ "command": other }));
-                                format!("ok:{other}\n")
+                        } else {
+                            match cmd.as_str() {
+                                "stats" => {
+                                    let (pss, rss) = expressive_core::read_self_memory_mib();
+                                    format!("pss={pss:.1}MiB rss={rss:.1}MiB\n")
+                                }
+                                "test-notification" | "testnotification" => {
+                                    nh_c.push_local(
+                                        "expd",
+                                        "dialog-information",
+                                        "Hello from expd!",
+                                        "Native Rust D-Bus + Qt6/QML host is live.",
+                                    )
+                                    .await;
+                                    "ok:sent\n".to_string()
+                                }
+                                other => {
+                                    s.emit("ipc", &json!({ "command": other }));
+                                    format!("ok:{other}\n")
+                                }
                             }
                         };
                         let _ = w.write_all(reply.as_bytes()).await;
@@ -1056,6 +1133,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         emoji: emoji_handle,
         idle: idle_handle,
         nightlight: nightlight_handle,
+        plugins: plugins_mgr,
         session_locking: Arc::new(AtomicBool::new(false)),
         lock: lock_handle,
         mpris_cmd_tx: mpris_handle.cmd_tx,
@@ -1215,6 +1293,7 @@ pub extern "C" fn es_core_dispatch(
                 c.media.visualizer_enabled = en;
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
+                core.plugins.sync_runners(&c);
             }
         }
 
@@ -1405,6 +1484,7 @@ pub extern "C" fn es_core_dispatch(
                 c.dock.mode = m.to_string();
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
+                core.plugins.sync_runners(&c);
             }
         }
         "dock.pinAppAt" => {
@@ -1431,6 +1511,7 @@ pub extern "C" fn es_core_dispatch(
                 c.dock.pinned_apps.insert(target, app_id.to_string());
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
+                core.plugins.sync_runners(&c);
             }
         }
         "dock.unpinApp" => {
@@ -1442,6 +1523,7 @@ pub extern "C" fn es_core_dispatch(
                     .retain(|p| !p.eq_ignore_ascii_case(app_id));
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
+                core.plugins.sync_runners(&c);
             }
         }
         "dock.activateApp" => {
@@ -1918,7 +2000,92 @@ pub extern "C" fn es_core_dispatch(
                 }
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
+                core.plugins.sync_runners(&c);
             }
+        }
+        "plugin.setConfig" => {
+            let plugin_id = payload.get("pluginId").and_then(Value::as_str).unwrap_or("");
+            let instance_id = payload.get("instanceId").and_then(Value::as_str).unwrap_or("");
+            let key = payload.get("key").and_then(Value::as_str).unwrap_or("");
+            let scope = payload.get("scope").and_then(Value::as_str).unwrap_or("instance");
+            if !key.is_empty() && plugins::is_valid_id(plugin_id) {
+                if let Ok(mut c) = core.cfg.lock() {
+                    let val = payload.get("value").cloned().unwrap_or(Value::Null);
+                    let target = if scope == "global" || instance_id.is_empty() {
+                        c.plugins.settings.entry(plugin_id.to_string()).or_default()
+                    } else {
+                        c.plugins.instances.entry(instance_id.to_string()).or_default()
+                    };
+                    if let Some(tv) = plugins::json_to_toml(&val) {
+                        target.insert(key.to_string(), tv);
+                    } else {
+                        target.remove(key);
+                    }
+                    let _ = c.save();
+                    core.sink.emit("config", &config_json(&c));
+                }
+            }
+        }
+        "plugin.refresh" => {
+            if let Some(pid) = payload.get("pluginId").and_then(Value::as_str) {
+                let sid = payload.get("slotId").and_then(Value::as_str);
+                let _ = core.plugins.refresh(pid, sid);
+            }
+        }
+        "plugin.reload" => {
+            let snap_cfg = core.cfg.lock().ok().map(|c| c.clone());
+            if let Some(c) = snap_cfg {
+                let snap = core.plugins.reload(&c);
+                core.sink.emit("plugins", &snap);
+            }
+        }
+        "plugin.enable" => {
+            if let Some(pid) = payload.get("pluginId").and_then(Value::as_str) {
+                let snap_cfg = core.cfg.lock().ok().map(|mut c| {
+                    if !c.plugins.enabled.iter().any(|x| x == pid) {
+                        c.plugins.enabled.push(pid.to_string());
+                        let _ = c.save();
+                        core.sink.emit("config", &config_json(&c));
+                    }
+                    c.clone()
+                });
+                if let Some(c) = snap_cfg {
+                    let snap = core.plugins.reload(&c);
+                    core.sink.emit("plugins", &snap);
+                }
+            }
+        }
+        "plugin.disable" => {
+            if let Some(pid) = payload.get("pluginId").and_then(Value::as_str) {
+                let snap_cfg = core.cfg.lock().ok().map(|mut c| {
+                    c.plugins.enabled.retain(|x| x != pid);
+                    let _ = c.save();
+                    core.sink.emit("config", &config_json(&c));
+                    c.clone()
+                });
+                if let Some(c) = snap_cfg {
+                    let snap = core.plugins.reload(&c);
+                    core.sink.emit("plugins", &snap);
+                }
+            }
+        }
+        "plugin.run" => {
+            if let Some(arr) = payload.get("args").and_then(Value::as_array) {
+                let args: Vec<String> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.to_string())
+                    .collect();
+                plugins::run_detached_argv(&args);
+            }
+        }
+        "plugin.notify" => {
+            let title = payload.get("title").and_then(Value::as_str).unwrap_or("Plugin").to_string();
+            let body = payload.get("body").and_then(Value::as_str).unwrap_or("").to_string();
+            let nh = Arc::clone(&core.notifications);
+            h.spawn(async move {
+                nh.push_local("expd", "dialog-information", &title, &body).await;
+            });
         }
         "deps.refresh" => {
             core.sink.emit("deps", &deps_json(""));
@@ -2231,6 +2398,7 @@ pub extern "C" fn es_core_dispatch(
                 c.screenshots.color_picker_format = fmt.to_string();
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
+                core.plugins.sync_runners(&c);
             }
         }
         "qs.saveLayout" => {
@@ -2265,6 +2433,7 @@ pub extern "C" fn es_core_dispatch(
                 }
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
+                core.plugins.sync_runners(&c);
             }
         }
         "capture.addRecentColor" => {

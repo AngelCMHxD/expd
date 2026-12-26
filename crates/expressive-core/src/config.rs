@@ -17,6 +17,7 @@ pub struct ShellConfig {
     pub screenshots: ScreenshotsConfig,
     pub power: PowerConfig,
     pub desktop: DesktopConfig,
+    pub plugins: PluginsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +67,34 @@ pub const ALL_TOP_BAR_ITEMS: &[&str] = &[
     "notifications",
     "status",
 ];
+
+fn is_valid_plugin_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Returns true if `id` matches `"plugin:<pluginId>:<slotId>"`.
+pub fn is_plugin_bar_item(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("plugin:") else {
+        return false;
+    };
+    let Some((pid, sid)) = rest.split_once(':') else {
+        return false;
+    };
+    !sid.contains(':') && is_valid_plugin_ident(pid) && is_valid_plugin_ident(sid)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginsConfig {
+    pub enabled: Vec<String>,
+    pub settings: HashMap<String, HashMap<String, toml::Value>>,
+    pub instances: HashMap<String, HashMap<String, toml::Value>>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -151,7 +180,8 @@ impl BarConfig {
         let mut seen = std::collections::HashSet::new();
         let filter_section = |items: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
             items.retain(|id| {
-                ALL_TOP_BAR_ITEMS.contains(&id.as_str()) && seen.insert(id.clone())
+                (ALL_TOP_BAR_ITEMS.contains(&id.as_str()) || is_plugin_bar_item(id))
+                    && seen.insert(id.clone())
             });
         };
         filter_section(&mut self.top_bar_left, &mut seen);
@@ -264,6 +294,7 @@ impl Default for ShellConfig {
             screenshots: ScreenshotsConfig::default(),
             power: PowerConfig::default(),
             desktop: DesktopConfig::default(),
+            plugins: PluginsConfig::default(),
         }
     }
 }
@@ -573,5 +604,19 @@ top_bar_items = ["media", "tray", "keyboard", "notifications", "status"]
         assert!(bar.top_bar_left.is_empty());
         assert_eq!(bar.top_bar_center, vec!["workspaces"]);
         assert_eq!(bar.top_bar_right, vec!["status"]);
+    }
+
+    #[test]
+    fn bar_config_preserves_plugin_slot_refs() {
+        let mut bar = BarConfig {
+            top_bar_left: vec!["clock".into(), "plugin:weather:current".into()],
+            top_bar_center: vec!["plugin:weather:bad:id".into()],
+            top_bar_right: vec!["plugin:weather:current".into(), "plugin:foo-1:bar_2".into()],
+            ..BarConfig::default()
+        };
+        bar.normalize_top_bar_sections();
+        assert_eq!(bar.top_bar_left, vec!["clock", "plugin:weather:current"]);
+        assert!(bar.top_bar_center.is_empty());
+        assert_eq!(bar.top_bar_right, vec!["plugin:foo-1:bar_2"]);
     }
 }

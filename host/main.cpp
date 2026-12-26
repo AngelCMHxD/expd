@@ -57,7 +57,7 @@ int main(int argc, char *argv[])
             if (i > 1) cmd += ' ';
             cmd += argv[i];
         }
-        char reply[1024] = {};
+        char reply[16384] = {};
         if (es_send_cli_ipc(cmd.c_str(), reply, sizeof(reply)) == 0) {
             std::printf("%s\n", reply);
             return 0;
