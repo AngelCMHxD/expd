@@ -1,0 +1,142 @@
+#compdef expd
+
+_expd_plugin_list() {
+    local bin="${words[1]}"
+    "$bin" plugin list 2>/dev/null
+}
+
+_expd_plugin_ids() {
+    local -a ids
+    local line id
+    while IFS= read -r line; do
+        [[ "$line" == [[:space:]]* || "$line" == "no plugins found" || -z "$line" ]] && continue
+        id="${line%% *}"
+        ids+=("$id")
+    done < <(_expd_plugin_list)
+    _describe -t plugins 'plugin' ids
+}
+
+_expd_plugin_field() {
+    local target="$1" field="$2"
+    local -a vals
+    local line raw
+    while IFS= read -r line; do
+        [[ "${line%% *}" != "$target" ]] && continue
+        if [[ "$line" =~ "${field}=\[([^]]*)\]" ]]; then
+            raw="${match[1]}"
+            vals=(${(s:,:)raw})
+        fi
+        break
+    done < <(_expd_plugin_list)
+    _describe -t values "$field" vals
+}
+
+_expd() {
+    local -a commands flags
+    flags=(
+        '--side-by-side[Run alongside another shell]'
+        '(-h --help)'{-h,--help}'[Show help message]'
+    )
+    commands=(
+        'toggle:Toggle an overlay, tool, dock, or widgets'
+        'launcher:Toggle the app launcher'
+        'wallpapers:Toggle the wallpaper picker'
+        'session:Toggle the power & session menu'
+        'settings:Toggle Settings or open a tab'
+        'qs:Open a Quick Settings subpage'
+        'close:Close active overlay, menu, or capture UI'
+        'screenshot:Open screenshot capture overlay'
+        'record:Start/stop screen recording'
+        'stop-record:Stop active screen recording'
+        'colorpicker:Open color picker'
+        'color:Open color picker'
+        'clipboard:Open clipboard history popup'
+        'emoji:Open emoji picker popup'
+        'lock:Lock the session'
+        'dock:Cycle dock mode'
+        'dock-mode:Set dock mode'
+        'widgets:Toggle desktop widgets visibility'
+        'widgets-toggle:Toggle desktop widgets visibility'
+        'widgets-edit:Enter desktop widget edit mode'
+        'plugin:Manage plugins'
+        'stats:Print daemon memory usage (PSS/RSS)'
+        'test-notification:Send a test notification'
+        'test-polkit:Open a test polkit prompt'
+        'quit:Stop the running daemon'
+        'help:Show help for a command'
+        'completions:Print shell completion script'
+    )
+
+    if (( CURRENT == 2 )); then
+        if [[ "$PREFIX" == -* ]]; then
+            _arguments $flags
+        else
+            _describe -t commands 'command' commands
+        fi
+        return
+    fi
+
+    case "${words[2]}" in
+        toggle)
+            local -a targets=(
+                qs quicksettings calendar media keyboard notifications notifs
+                launcher wallpapers session settings screenshot record
+                colorpicker clipboard emoji dock widgets
+            )
+            (( CURRENT == 3 )) && _describe -t targets 'target' targets
+            ;;
+        settings)
+            local -a tabs=(
+                general appearance bar dock wallpapers templates
+                nightLight screenshots power compositor plugins system
+            )
+            (( CURRENT == 3 )) && _describe -t tabs 'tab' tabs
+            ;;
+        qs)
+            local -a pages=(wifi bluetooth audio sysmon edit)
+            (( CURRENT == 3 )) && _describe -t pages 'page' pages
+            ;;
+        dock-mode)
+            local -a modes=(popup always off)
+            (( CURRENT == 3 )) && _describe -t modes 'mode' modes
+            ;;
+        help)
+            local -a topics=(toggle settings qs dock-mode plugin completions)
+            (( CURRENT == 3 )) && _describe -t topics 'topic' topics
+            ;;
+        completions)
+            local -a shells=(fish bash zsh)
+            (( CURRENT == 3 )) && _describe -t shells 'shell' shells
+            ;;
+        plugin)
+            if (( CURRENT == 3 )); then
+                local -a subcmds=(
+                    'list:List discovered plugins'
+                    'validate:Validate a plugin directory'
+                    'enable:Enable a plugin'
+                    'disable:Disable a plugin'
+                    'reload:Reload all or one plugin'
+                    'refresh:Refresh plugin data source or slot'
+                    'call:Invoke a plugin IPC command'
+                    'help:Show plugin command help'
+                )
+                _describe -t subcommands 'subcommand' subcmds
+            elif (( CURRENT == 4 )); then
+                case "${words[3]}" in
+                    validate) _directories ;;
+                    enable|disable|reload|refresh|call) _expd_plugin_ids ;;
+                esac
+            elif (( CURRENT == 5 )); then
+                case "${words[3]}" in
+                    call) _expd_plugin_field "${words[4]}" ipc ;;
+                    refresh)
+                        _expd_plugin_field "${words[4]}" bar
+                        _expd_plugin_field "${words[4]}" widgets
+                        ;;
+                esac
+            fi
+            ;;
+    esac
+}
+
+_expd "$@"

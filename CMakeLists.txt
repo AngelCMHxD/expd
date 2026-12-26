@@ -22,6 +22,7 @@ add_custom_target(expressive_ffi_build ALL
 
 add_executable(expd
     host/main.cpp
+    host/CliHelp.h
     host/LayerWindow.h
     host/LayerWindow.cpp
     host/ShellBridge.h
@@ -58,3 +59,7 @@ include(GNUInstallDirs)
 install(TARGETS expd RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/qml/" DESTINATION "${CMAKE_INSTALL_DATADIR}/expd/qml")
 install(FILES "${CMAKE_SOURCE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/expd")
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/completions/" DESTINATION "${CMAKE_INSTALL_DATADIR}/expd/completions")
+install(FILES "${CMAKE_SOURCE_DIR}/completions/expd.fish" DESTINATION "${CMAKE_INSTALL_DATADIR}/fish/vendor_completions.d")
+install(FILES "${CMAKE_SOURCE_DIR}/completions/expd.bash" DESTINATION "${CMAKE_INSTALL_DATADIR}/bash-completion/completions" RENAME expd)
+install(FILES "${CMAKE_SOURCE_DIR}/completions/_expd" DESTINATION "${CMAKE_INSTALL_DATADIR}/zsh/site-functions")

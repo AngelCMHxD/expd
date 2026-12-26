@@ -1,3 +1,4 @@
+#include "CliHelp.h"
 #include "ImageProvider.h"
 #include "LayerWindow.h"
 #include "ShellBridge.h"
@@ -50,6 +51,37 @@ int main(int argc, char *argv[])
     mallopt(M_TRIM_THRESHOLD, 128 * 1024);
 #endif
 
+    // Offline CLI help (`expd -h`, `expd --help`, `expd help [topic]`)
+    if (argc >= 2 && (std::strcmp(argv[1], "-h") == 0 || std::strcmp(argv[1], "--help") == 0)) {
+        expd_cli::printMainHelp();
+        return 0;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "help") == 0) {
+        expd_cli::printTopicHelp(argc >= 3 ? argv[2] : nullptr);
+        return 0;
+    }
+
+    // Offline shell completions (`expd completions <fish|bash|zsh>`)
+    if (argc >= 2 && std::strcmp(argv[1], "completions") == 0) {
+        if (argc < 3) {
+            expd_cli::printTopicHelp("completions");
+            return 1;
+        }
+        return expd_cli::printCompletion(argv[2], argv[0]);
+    }
+
+    // Offline plugin help (`expd plugin`, `expd plugin help`, `expd plugin -h|--help`)
+    if (argc == 2 && std::strcmp(argv[1], "plugin") == 0) {
+        expd_cli::printTopicHelp("plugin");
+        return 0;
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "plugin") == 0 &&
+        (std::strcmp(argv[2], "help") == 0 || std::strcmp(argv[2], "-h") == 0 ||
+         std::strcmp(argv[2], "--help") == 0)) {
+        expd_cli::printTopicHelp("plugin");
+        return 0;
+    }
+
     // Offline plugin validation (`expd plugin validate <path>`) works even when daemon is stopped.
     if (argc >= 4 && std::strcmp(argv[1], "plugin") == 0 && std::strcmp(argv[2], "validate") == 0) {
         char out[16384] = {};
@@ -82,6 +114,9 @@ int main(int argc, char *argv[])
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--side-by-side") == 0) {
             sideBySide = true;
+        } else {
+            std::fprintf(stderr, "Unknown option: %s (run `expd --help` for usage)\n", argv[i]);
+            return 1;
         }
     }
 

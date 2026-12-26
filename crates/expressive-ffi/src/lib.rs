@@ -1122,6 +1122,9 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                             }
                         } else {
                             match cmd.as_str() {
+                                "help" => {
+                                    "usage: expd <toggle|launcher|wallpapers|session|settings|qs|close|screenshot|record|stop-record|colorpicker|clipboard|emoji|lock|dock|dock-mode|widgets|widgets-edit|plugin|stats|test-notification|test-polkit|quit|help|completions>\n".to_string()
+                                }
                                 "stats" => {
                                     let (pss, rss) = expressive_core::read_self_memory_mib();
                                     format!("pss={pss:.1}MiB rss={rss:.1}MiB\n")
