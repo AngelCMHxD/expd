@@ -445,8 +445,19 @@ QtObject {
     }
 
     // Preload only LockScreen + wallpaper pixmap asynchronously after startup settles so locking/suspend stays instant.
+    // Debounce wallpaper cache updates so switching to huge wallpapers never competes with the transition.
     property bool _lockWarmed: false
-    property string _warmWallPath: (Core.wallpaper && Core.wallpaper.current) ? String(Core.wallpaper.current) : ""
+    readonly property string _currentWallPath: (Core.wallpaper && Core.wallpaper.current) ? String(Core.wallpaper.current) : ""
+    property string _warmWallPath: ""
+    on_CurrentWallPathChanged: {
+        if (!_lockWarmed) return;
+        lockWallDebounce.restart();
+    }
+    property Timer lockWallDebounce: Timer {
+        interval: 1500
+        repeat: false
+        onTriggered: shellRoot._warmWallPath = shellRoot._currentWallPath
+    }
     property Image _lockWallCache: Image {
         visible: false
         width: 1
@@ -466,6 +477,7 @@ QtObject {
         repeat: false
         onTriggered: {
             shellRoot._lockWarmed = true;
+            shellRoot._warmWallPath = shellRoot._currentWallPath;
             const path = "components/LockScreen.qml";
             if (shellRoot._compCache[path]) return;
             const comp = Qt.createComponent(Qt.resolvedUrl(path), Component.PreferSynchronous);

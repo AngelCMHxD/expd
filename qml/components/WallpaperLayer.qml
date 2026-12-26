@@ -4,9 +4,10 @@ import Expressive 1.0
 
 // Multi-monitor native Wayland wallpaper manager:
 // - Spawns one background LayerWindow per connected screen (`Qt.application.screens`).
-// - Supports static images (`Image`, sized to screen) and animated GIF/WebP (`AnimatedImage`).
+// - Uses `WallpaperSurface` (shared off-thread QImageReader decoder, single frame in RAM).
+// - Supports static images and animated GIF/WebP without stalling the GUI thread.
 // - Supports `grow`, `outer`, `fade`, `wipe`, `slide`, `random`, and `none` transitions.
-// - Runs offscreen masking ONLY while transitioning, then drops it so idle GPU/VRAM stays flat.
+// - Keeps off-thread animation playing during transitions and runs offscreen masking ONLY for grow/outer.
 QtObject {
     id: wpMgr
 
@@ -16,6 +17,18 @@ QtObject {
     readonly property bool animate: wp.animate !== undefined ? Boolean(wp.animate) : true
     readonly property string transitionMode: String(cfg.wallpaperTransition || "grow")
     readonly property bool shouldShow: !Core.sideBySide && !Boolean(wp.useAwww) && currentPath.length > 0
+    property int activeTransitions: 0
+    readonly property bool anyTransitioning: activeTransitions > 0
+
+    property Timer heapTrimTimer: Timer {
+        interval: 1200
+        repeat: false
+        onTriggered: {
+            if (!wpMgr.anyTransitioning) {
+                Core.trimHeap();
+            }
+        }
+    }
 
     property Instantiator screensInst: Instantiator {
         model: Qt.application.screens
@@ -61,18 +74,24 @@ QtObject {
                 return 550;
             }
 
-            function isAnimatedUrl(u) {
-                const low = String(u || "").toLowerCase();
-                return low.endsWith(".gif") || low.endsWith(".webp");
+            function setTransitioningState(nextState) {
+                if (wpWin.transitioning === nextState) return;
+                wpWin.transitioning = nextState;
+                if (nextState) {
+                    wpMgr.activeTransitions = wpMgr.activeTransitions + 1;
+                    wpMgr.heapTrimTimer.stop();
+                } else {
+                    wpMgr.activeTransitions = Math.max(0, wpMgr.activeTransitions - 1);
+                }
             }
 
             function finalizeTransition(nextA) {
                 wpWin.activeIsA = nextA;
-                wpWin.transitioning = false;
+                wpWin.setTransitioningState(false);
                 wpWin.txProgress = 0.0;
                 if (nextA) wpWin.slotBSource = "";
                 else wpWin.slotASource = "";
-                Core.trimHeap();
+                wpMgr.heapTrimTimer.restart();
             }
 
             function startTransition(toA) {
@@ -92,14 +111,14 @@ QtObject {
                 txAnim.duration = txDuration(tx);
                 txAnim.easing.type = (tx === "slide") ? Easing.OutCubic : Easing.InOutCubic;
                 txProgress = 0.0;
-                transitioning = true;
+                setTransitioningState(true);
                 txAnim.restart();
             }
 
             function loadSource(path) {
                 if (!path) {
                     txAnim.stop();
-                    transitioning = false;
+                    setTransitioningState(false);
                     slotASource = "";
                     slotBSource = "";
                     pendingA = false;
@@ -137,6 +156,10 @@ QtObject {
                 }
             }
 
+            Component.onDestruction: {
+                wpWin.setTransitioningState(false);
+            }
+
             NumberAnimation {
                 id: txAnim
                 target: wpWin
@@ -148,46 +171,19 @@ QtObject {
                 onFinished: wpWin.finalizeTransition(!wpWin.activeIsA)
             }
 
-            // Reusable wallpaper media slot (static Image OR AnimatedImage for GIF/WebP)
+            // Reusable wallpaper media slot backed by shared off-thread WallpaperSurface
             component WallMedia: Item {
                 id: mediaItem
                 property string sourceUrl: ""
                 property bool isSlotActive: false
                 signal mediaReady()
 
-                readonly property bool isAnim: wpWin.isAnimatedUrl(sourceUrl)
-                readonly property bool isStatic: sourceUrl.length > 0 && !isAnim
-                readonly property int targetW: Math.max(1, wpWin.width)
-                readonly property int targetH: Math.max(1, wpWin.height)
-
-                Image {
-                    id: staticImg
+                WallpaperSurface {
                     anchors.fill: parent
-                    visible: mediaItem.isStatic
-                    source: mediaItem.isStatic ? mediaItem.sourceUrl : ""
-                    sourceSize: Qt.size(mediaItem.targetW, mediaItem.targetH)
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    cache: false
-                    smooth: implicitWidth >= 1280
-                    onStatusChanged: {
-                        if (status === Image.Ready) mediaItem.mediaReady();
-                    }
-                }
-
-                AnimatedImage {
-                    id: animImg
-                    anchors.fill: parent
-                    visible: mediaItem.isAnim
-                    source: mediaItem.isAnim ? mediaItem.sourceUrl : ""
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    cache: false
-                    playing: mediaItem.isAnim && mediaItem.isSlotActive && wpMgr.animate
+                    source: mediaItem.sourceUrl
                     smooth: !mediaItem.sourceUrl.toLowerCase().endsWith(".gif")
-                    onStatusChanged: {
-                        if (status === AnimatedImage.Ready) mediaItem.mediaReady();
-                    }
+                    playing: mediaItem.isSlotActive && wpMgr.animate
+                    onFrameReady: mediaItem.mediaReady()
                 }
             }
 

@@ -3,6 +3,7 @@
 #include "InstanceLock.h"
 #include "LayerWindow.h"
 #include "ShellBridge.h"
+#include "WallpaperSurface.h"
 #include "expressive_ffi.h"
 
 #include <QDir>
@@ -161,6 +162,7 @@ int main(int argc, char *argv[])
     app.setQuitOnLastWindowClosed(false);
 
     qmlRegisterType<LayerWindow>("Expressive", 1, 0, "LayerWindow");
+    qmlRegisterType<WallpaperSurface>("Expressive", 1, 0, "WallpaperSurface");
 
     ShellBridge bridge(sideBySide);
     bridge.start();

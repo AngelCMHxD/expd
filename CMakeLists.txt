@@ -30,6 +30,8 @@ add_executable(expd
     host/ShellBridge.cpp
     host/ImageProvider.h
     host/ImageProvider.cpp
+    host/WallpaperSurface.h
+    host/WallpaperSurface.cpp
 )
 
 add_dependencies(expd expressive_ffi_build)

@@ -1,6 +1,7 @@
 use crate::config::{ShellConfig, WallpaperConfig};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
@@ -37,6 +38,7 @@ pub struct WallpaperHandle {
     tx: watch::Sender<WallpaperState>,
     pub state_rx: watch::Receiver<WallpaperState>,
     rt: tokio::runtime::Handle,
+    color_gen: Arc<AtomicU64>,
 }
 
 impl WallpaperHandle {
@@ -94,6 +96,7 @@ impl WallpaperHandle {
             tx,
             state_rx,
             rt: rt.clone(),
+            color_gen: Arc::new(AtomicU64::new(0)),
         });
 
         // Start awww-daemon and restore the current wallpaper on boot when awww backend is enabled.
@@ -258,8 +261,17 @@ impl WallpaperHandle {
         }
 
         if update_colors {
+            // Defer palette extraction + template hooks past the wallpaper transition so neither
+            // heavy image decoding nor Theme color animations stall transition frames.
+            // Rapidly selecting wallpapers cancels superseded runs automatically.
+            let my_gen = self.color_gen.fetch_add(1, Ordering::Relaxed) + 1;
+            let color_gen = Arc::clone(&self.color_gen);
             let p = path_owned;
             self.rt.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+                if color_gen.load(Ordering::Relaxed) != my_gen {
+                    return;
+                }
                 apply_native_colors(&p, dark_mode, &scheme).await;
             });
         }
