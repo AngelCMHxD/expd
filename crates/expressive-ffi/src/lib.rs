@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
@@ -73,7 +73,7 @@ pub struct EsCore {
     cfg: Arc<Mutex<ShellConfig>>,
     dark_mode: Arc<AtomicBool>,
     viz_enabled: Arc<AtomicBool>,
-    catalog: Arc<AppCatalog>,
+    catalog: Arc<RwLock<Arc<AppCatalog>>>,
     bangs: Arc<BangCatalog>,
     audio: Arc<AudioHandle>,
     viz: Arc<AudioVizHandle>,
@@ -477,7 +477,9 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     let tray_handle = tray::spawn_tray(&h);
     let bang_catalog = BangCatalog::spawn(&h);
     let wallpaper_handle = WallpaperHandle::spawn(&cfg.wallpaper, &h);
-    let catalog = Arc::new(AppCatalog::scan());
+    let apps_rx = desktop::spawn_app_watcher();
+    let initial_catalog = apps_rx.borrow().clone();
+    let catalog = Arc::new(RwLock::new(Arc::clone(&initial_catalog)));
     let side_by_side = std::env::args().any(|a| a == "--side-by-side");
     let sysmon_handle = {
         let s = sink;
@@ -542,7 +544,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
             comp_sink.emit("compositor", &state);
         });
     }
-    sink.emit("apps", &apps_json(&catalog));
+    sink.emit("apps", &apps_json(&initial_catalog));
 
     let cfg_arc = Arc::new(Mutex::new(cfg));
 
@@ -555,6 +557,22 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
             while rx.changed().await.is_ok() {
                 let pal = Palette::load(dm.load(Ordering::Relaxed));
                 s.emit("palette", &palette_json(&pal));
+            }
+        });
+    }
+
+    // XDG `.desktop` applications watcher
+    {
+        let mut rx = apps_rx;
+        let cat = Arc::clone(&catalog);
+        let s = sink;
+        h.spawn(async move {
+            while rx.changed().await.is_ok() {
+                let next = rx.borrow().clone();
+                if let Ok(mut g) = cat.write() {
+                    *g = Arc::clone(&next);
+                }
+                s.emit("apps", &apps_json(&next));
             }
         });
     }
@@ -1449,8 +1467,13 @@ pub extern "C" fn es_core_dispatch(
                     h.spawn(async move {
                         let _ = umbriel::focus_window(&target_id).await;
                     });
-                } else if let Some(app) = core.catalog.lookup(app_id) {
-                    desktop::launch_desktop_app(app, &[]);
+                } else if let Some(app) = core
+                    .catalog
+                    .read()
+                    .ok()
+                    .and_then(|c| c.lookup(app_id).cloned())
+                {
+                    desktop::launch_desktop_app(&app, &[]);
                 } else {
                     desktop::launch_shell_command(app_id);
                 }
@@ -1466,8 +1489,13 @@ pub extern "C" fn es_core_dispatch(
                     let _ = c.save();
                     core.sink.emit("config", &config_json(&c));
                 }
-                if let Some(app) = core.catalog.lookup(app_id) {
-                    desktop::launch_desktop_app(app, &[]);
+                if let Some(app) = core
+                    .catalog
+                    .read()
+                    .ok()
+                    .and_then(|c| c.lookup(app_id).cloned())
+                {
+                    desktop::launch_desktop_app(&app, &[]);
                 } else {
                     desktop::launch_shell_command(app_id);
                 }
@@ -2419,7 +2447,12 @@ pub extern "C" fn es_core_resolve_icon(
     }
     let core = unsafe { &*core };
     let id = parse_cstr(app_id);
-    if let Some(icon) = core.catalog.icon_for_app_id(&id) {
+    let icon = core
+        .catalog
+        .read()
+        .ok()
+        .and_then(|c| c.icon_for_app_id(&id));
+    if let Some(icon) = icon {
         let bytes = icon.as_bytes();
         let n = bytes.len().min(out_len - 1);
         unsafe {

@@ -1,7 +1,10 @@
-use std::collections::HashMap;
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::watch;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopApp {
     pub id: String,
     pub name: String,
@@ -23,19 +26,22 @@ pub struct AppCatalog {
     by_name: HashMap<String, usize>,
 }
 
+pub fn app_dirs() -> Vec<PathBuf> {
+    let mut dirs_to_scan = Vec::new();
+    if let Some(data_home) = dirs::data_dir() {
+        dirs_to_scan.push(data_home.join("applications"));
+        dirs_to_scan.push(data_home.join("flatpak/exports/share/applications"));
+    }
+    dirs_to_scan.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
+    dirs_to_scan.push(PathBuf::from("/usr/local/share/applications"));
+    dirs_to_scan.push(PathBuf::from("/usr/share/applications"));
+    dirs_to_scan
+}
+
 impl AppCatalog {
     pub fn scan() -> Self {
-        let mut dirs_to_scan = Vec::new();
-        if let Some(data_home) = dirs::data_dir() {
-            dirs_to_scan.push(data_home.join("applications"));
-            dirs_to_scan.push(data_home.join("flatpak/exports/share/applications"));
-        }
-        dirs_to_scan.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
-        dirs_to_scan.push(PathBuf::from("/usr/local/share/applications"));
-        dirs_to_scan.push(PathBuf::from("/usr/share/applications"));
-
         let mut catalog = Self::default();
-        for dir in dirs_to_scan {
+        for dir in app_dirs() {
             scan_dir(&dir, &mut catalog);
         }
         catalog
@@ -412,4 +418,75 @@ pub fn open_url(url: &str) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
+}
+
+/// Watches XDG `.desktop` directories via `inotify` and broadcasts updated catalogs
+/// whenever apps are installed, removed, or modified.
+pub fn spawn_app_watcher() -> watch::Receiver<Arc<AppCatalog>> {
+    let initial = Arc::new(AppCatalog::scan());
+    let mut last_apps = initial.apps.clone();
+    let (tx, rx) = watch::channel(initial);
+
+    std::thread::Builder::new()
+        .name("desktop-watch".into())
+        .spawn(move || {
+            let (ev_tx, ev_rx) = std::sync::mpsc::channel::<notify::Result<Event>>();
+            let Ok(mut watcher) = RecommendedWatcher::new(ev_tx, notify::Config::default()) else {
+                tracing::warn!("Could not initialize inotify watcher for .desktop directories");
+                return;
+            };
+            let target_dirs = app_dirs();
+            let mut watched = HashSet::new();
+            let sync_watches = |w: &mut RecommendedWatcher, seen: &mut HashSet<PathBuf>| {
+                for dir in &target_dirs {
+                    if !seen.contains(dir) && dir.is_dir() {
+                        if let Err(err) = w.watch(dir, RecursiveMode::NonRecursive) {
+                            tracing::debug!("Could not watch {}: {err}", dir.display());
+                        } else {
+                            seen.insert(dir.clone());
+                        }
+                    }
+                }
+            };
+            sync_watches(&mut watcher, &mut watched);
+            if watched.is_empty() {
+                tracing::warn!("No XDG applications directories found to watch");
+                return;
+            }
+
+            while let Ok(res) = ev_rx.recv() {
+                let Ok(event) = res else { continue };
+                let relevant = matches!(
+                    event.kind,
+                    notify::EventKind::Create(_)
+                        | notify::EventKind::Modify(_)
+                        | notify::EventKind::Remove(_)
+                );
+                if !relevant {
+                    continue;
+                }
+                let touches_desktop = event
+                    .paths
+                    .iter()
+                    .any(|p| p.extension().is_some_and(|e| e == "desktop"));
+                if !touches_desktop {
+                    continue;
+                }
+                // Debounce bursts from package managers installing/updating multiple files
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                while ev_rx.try_recv().is_ok() {}
+                sync_watches(&mut watcher, &mut watched);
+
+                let next = Arc::new(AppCatalog::scan());
+                if next.apps != last_apps {
+                    last_apps = next.apps.clone();
+                    if tx.send(next).is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+        .ok();
+
+    rx
 }
