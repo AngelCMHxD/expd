@@ -988,8 +988,16 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         let nh = Arc::clone(&notif_handle);
         let pm = Arc::clone(&plugins_mgr);
         let cfg_ipc = Arc::clone(&cfg_arc);
+        let sbs_ipc = side_by_side;
         h.spawn(async move {
             let path = ipc_socket_path();
+            if sbs_ipc && std::os::unix::net::UnixStream::connect(&path).is_ok() {
+                tracing::info!(
+                    "IPC socket {} already owned by another expd instance; side-by-side skipping bind",
+                    path.display()
+                );
+                return;
+            }
             let _ = std::fs::remove_file(&path);
             let Ok(listener) = UnixListener::bind(&path) else {
                 tracing::warn!("Failed to bind IPC socket at {}", path.display());

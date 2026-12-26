@@ -22,6 +22,7 @@ inline void printMainHelp()
         "  expd <command> [args...]      Send an IPC command to the running daemon\n"
         "\n"
         "Options:\n"
+        "  --replace                     Stop any running expd instance and start a new one\n"
         "  --side-by-side                Run alongside another shell (skip polkit/idle)\n"
         "  -h, --help                    Show this help message\n"
         "\n"

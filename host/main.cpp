@@ -1,5 +1,6 @@
 #include "CliHelp.h"
 #include "ImageProvider.h"
+#include "InstanceLock.h"
 #include "LayerWindow.h"
 #include "ShellBridge.h"
 #include "expressive_ffi.h"
@@ -13,10 +14,12 @@
 #include <QQuickStyle>
 #include <QUrl>
 
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 
 #ifdef __linux__
 #include <malloc.h>
@@ -111,12 +114,42 @@ int main(int argc, char *argv[])
     }
 
     bool sideBySide = false;
+    bool replace = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--side-by-side") == 0) {
             sideBySide = true;
+        } else if (std::strcmp(argv[i], "--replace") == 0) {
+            replace = true;
         } else {
             std::fprintf(stderr, "Unknown option: %s (run `expd --help` for usage)\n", argv[i]);
             return 1;
+        }
+    }
+
+    expd_cli::InstanceLock instanceLock;
+    if (!sideBySide || replace) {
+        if (!instanceLock.tryAcquire()) {
+            if (!replace) {
+                std::fprintf(stderr, "expd is already running (use --replace to restart it)\n");
+                return 0;
+            }
+            char reply[256] = {};
+            const int ipcRc = es_send_cli_ipc("quit", reply, sizeof(reply));
+            if (ipcRc != 0) {
+                std::fprintf(stderr, "expd is already running, but failed to send quit via IPC\n");
+                return 1;
+            }
+            constexpr int kMaxWaitMs = 5000;
+            constexpr int kStepMs = 50;
+            int waitedMs = 0;
+            while (!instanceLock.tryAcquire() && waitedMs < kMaxWaitMs) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(kStepMs));
+                waitedMs += kStepMs;
+            }
+            if (!instanceLock.isHeld()) {
+                std::fprintf(stderr, "Timed out waiting for existing expd instance to exit\n");
+                return 1;
+            }
         }
     }
 

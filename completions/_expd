@@ -34,6 +34,7 @@ _expd_plugin_field() {
 _expd() {
     local -a commands flags
     flags=(
+        '--replace[Stop running instance and start a new one]'
         '--side-by-side[Run alongside another shell]'
         '(-h --help)'{-h,--help}'[Show help message]'
     )

@@ -23,6 +23,7 @@ add_custom_target(expressive_ffi_build ALL
 add_executable(expd
     host/main.cpp
     host/CliHelp.h
+    host/InstanceLock.h
     host/LayerWindow.h
     host/LayerWindow.cpp
     host/ShellBridge.h

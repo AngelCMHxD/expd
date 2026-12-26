@@ -84,6 +84,7 @@ complete -c expd -e
 complete -c expd -f
 
 # Daemon flags
+complete -c expd -l replace -d 'Stop running instance and start a new one'
 complete -c expd -l side-by-side -d 'Run alongside another shell'
 complete -c expd -s h -l help -d 'Show help message'
 
