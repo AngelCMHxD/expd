@@ -2547,34 +2547,7 @@ pub extern "C" fn es_core_dispatch(
 
         // Session (Qt/QML LockScreen.qml by default; optional experimental native ext-session-lock-v1)
         "session.lock" => {
-            let use_experimental = core
-                .cfg
-                .lock()
-                .map(|c| c.power.experimental_lock)
-                .unwrap_or(false);
-            if !use_experimental {
-                core.lock.lock();
-            } else if core
-                .session_locking
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-            {
-                let locking_flag = Arc::clone(&core.session_locking);
-                let fallback_lock = Arc::clone(&core.lock);
-                let spawned = std::thread::Builder::new()
-                    .name("session-lock".into())
-                    .spawn(move || {
-                        let ok = expressive_core::session_lock::run_ext_session_lock();
-                        locking_flag.store(false, Ordering::SeqCst);
-                        if !ok {
-                            fallback_lock.lock();
-                        }
-                    });
-                if spawned.is_err() {
-                    core.session_locking.store(false, Ordering::SeqCst);
-                    core.lock.lock();
-                }
-            }
+            trigger_session_lock(core);
         }
         "lock.submit" => {
             if let Some(pw) = payload.get("password").and_then(Value::as_str) {
@@ -2585,7 +2558,12 @@ pub extern "C" fn es_core_dispatch(
             core.lock.retry_fprint();
         }
         "session.suspend" => {
-            h.spawn(async {
+            let was_locked = core.lock.is_locked() || core.session_locking.load(Ordering::SeqCst);
+            trigger_session_lock(core);
+            h.spawn(async move {
+                if !was_locked {
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                }
                 let _ = logind::suspend_system().await;
             });
         }
@@ -2600,6 +2578,37 @@ pub extern "C" fn es_core_dispatch(
             });
         }
         _ => {}
+    }
+}
+
+fn trigger_session_lock(core: &EsCore) {
+    let use_experimental = core
+        .cfg
+        .lock()
+        .map(|c| c.power.experimental_lock)
+        .unwrap_or(false);
+    if !use_experimental {
+        core.lock.lock();
+    } else if core
+        .session_locking
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        let locking_flag = Arc::clone(&core.session_locking);
+        let fallback_lock = Arc::clone(&core.lock);
+        let spawned = std::thread::Builder::new()
+            .name("session-lock".into())
+            .spawn(move || {
+                let ok = expressive_core::session_lock::run_ext_session_lock();
+                locking_flag.store(false, Ordering::SeqCst);
+                if !ok {
+                    fallback_lock.lock();
+                }
+            });
+        if spawned.is_err() {
+            core.session_locking.store(false, Ordering::SeqCst);
+            core.lock.lock();
+        }
     }
 }
 

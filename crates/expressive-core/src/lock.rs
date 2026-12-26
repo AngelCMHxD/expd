@@ -279,6 +279,10 @@ impl LockHandle {
         Arc::new(Self { inner })
     }
 
+    pub fn is_locked(&self) -> bool {
+        self.inner.state.lock().map(|s| s.locked).unwrap_or(false)
+    }
+
     pub fn lock(&self) {
         {
             let Ok(mut st) = self.inner.state.lock() else {

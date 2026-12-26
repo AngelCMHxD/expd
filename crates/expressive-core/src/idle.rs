@@ -41,12 +41,18 @@ fn trigger_lock() {
 }
 
 fn trigger_suspend() {
-    let _ = Command::new("systemctl")
-        .arg("suspend")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = std::thread::Builder::new()
+        .name("idle-suspend".into())
+        .spawn(|| {
+            trigger_lock();
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let _ = Command::new("systemctl")
+                .arg("suspend")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        });
 }
 
 struct IdleWlState {
