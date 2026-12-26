@@ -11,6 +11,7 @@ pub struct WallpaperState {
     pub current: String,
     pub use_awww: bool,
     pub has_awww: bool,
+    pub animate: bool,
     pub auto_rotate: bool,
     pub rotate_interval_sec: u64,
     pub rotate_order: String,
@@ -70,6 +71,7 @@ impl WallpaperHandle {
             current,
             use_awww: cfg.use_awww && has_awww,
             has_awww,
+            animate: cfg.animate,
             auto_rotate: cfg.auto_rotate,
             rotate_interval_sec: cfg.rotate_interval_sec.max(30),
             rotate_order: cfg.rotate_order.clone(),
@@ -81,7 +83,7 @@ impl WallpaperHandle {
         };
 
         let boot_awww = if initial.use_awww && !initial.current.is_empty() {
-            Some(initial.current.clone())
+            Some((initial.current.clone(), initial.animate))
         } else {
             None
         };
@@ -94,10 +96,10 @@ impl WallpaperHandle {
             rt: rt.clone(),
         });
 
-        // Start awww-daemon and restore the current wallpaper on boot when animated mode is enabled.
-        if let Some(p) = boot_awww {
+        // Start awww-daemon and restore the current wallpaper on boot when awww backend is enabled.
+        if let Some((p, animate)) = boot_awww {
             rt.spawn(async move {
-                run_awww(&p, true).await;
+                run_awww(&p, true, animate).await;
             });
         }
 
@@ -148,23 +150,37 @@ impl WallpaperHandle {
     }
 
     pub fn toggle_awww(&self) {
-        let (use_awww, current) = {
+        let (use_awww, current, animate) = {
             let mut s = self.state.lock().unwrap();
             if !s.has_awww {
                 return;
             }
             s.use_awww = !s.use_awww;
             let _ = self.tx.send(s.clone());
-            (s.use_awww, s.current.clone())
+            (s.use_awww, s.current.clone(), s.animate)
         };
         if use_awww && !current.is_empty() {
             self.rt.spawn(async move {
-                run_awww(&current, true).await;
+                run_awww(&current, true, animate).await;
             });
         } else if !use_awww {
             self.rt.spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(260)).await;
                 let _ = Command::new("pkill").args(["-x", "awww-daemon"]).status();
+            });
+        }
+    }
+
+    pub fn toggle_animate(&self) {
+        let (use_awww, animate) = {
+            let mut s = self.state.lock().unwrap();
+            s.animate = !s.animate;
+            let _ = self.tx.send(s.clone());
+            (s.use_awww && s.has_awww, s.animate)
+        };
+        if use_awww {
+            self.rt.spawn(async move {
+                set_awww_paused(!animate).await;
             });
         }
     }
@@ -222,17 +238,22 @@ impl WallpaperHandle {
         if path.is_empty() {
             return;
         }
-        let (use_awww, path_owned, scheme) = {
+        let (use_awww, animate, path_owned, scheme) = {
             let mut s = self.state.lock().unwrap();
             s.current = path.to_string();
             let _ = self.tx.send(s.clone());
-            (s.use_awww && s.has_awww, path.to_string(), s.color_scheme.clone())
+            (
+                s.use_awww && s.has_awww,
+                s.animate,
+                path.to_string(),
+                s.color_scheme.clone(),
+            )
         };
 
         if use_awww {
             let p = path_owned.clone();
             self.rt.spawn(async move {
-                run_awww(&p, false).await;
+                run_awww(&p, false, animate).await;
             });
         }
 
@@ -346,7 +367,17 @@ fn scan_wallpapers_dir(root: &Path) -> Vec<String> {
     out
 }
 
-async fn run_awww(path: &str, instant: bool) {
+async fn set_awww_paused(paused: bool) {
+    let sub = if paused { "pause" } else { "unpause" };
+    let _ = tokio::process::Command::new("awww")
+        .arg(sub)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await;
+}
+
+async fn run_awww(path: &str, instant: bool, animate: bool) {
     let is_gif = path.to_lowercase().ends_with(".gif");
     let filter = if is_gif { "Nearest" } else { "Lanczos3" };
 
@@ -402,7 +433,9 @@ async fn run_awww(path: &str, instant: bool) {
         Err(e) => {
             tracing::warn!("failed to run awww img: {}", e);
         }
-        _ => {}
+        _ => {
+            set_awww_paused(!animate).await;
+        }
     }
 }
 

@@ -16,6 +16,7 @@ Item {
     readonly property var wallpaperList: wp.wallpapers || []
     readonly property bool hasAwww: Boolean(wp.hasAwww)
     readonly property bool useAwww: Boolean(wp.useAwww)
+    readonly property bool animate: wp.animate !== undefined ? Boolean(wp.animate) : true
     readonly property bool autoRotate: Boolean(wp.autoRotate)
 
     function focusView() {
@@ -54,33 +55,32 @@ Item {
 
             Item { Layout.fillWidth: true }
 
-            // Static vs Animated (awww) toggle pill
+            // Animated vs Static playback toggle pill (works across both backends)
             Rectangle {
                 Layout.preferredHeight: 30
-                Layout.preferredWidth: awwwRow.implicitWidth + 20
-                radius: (wpPicker.hasAwww && wpPicker.useAwww) ? 15 : 9
-                color: (wpPicker.hasAwww && wpPicker.useAwww)
+                Layout.preferredWidth: animRow.implicitWidth + 20
+                radius: wpPicker.animate ? 15 : 9
+                color: wpPicker.animate
                     ? Theme.primaryContainer
                     : Theme.surfaceContainerHigh
-                opacity: wpPicker.hasAwww ? 1.0 : 0.55
 
                 Behavior on radius { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
 
                 RowLayout {
-                    id: awwwRow
+                    id: animRow
                     anchors.centerIn: parent
                     spacing: 6
 
                     Text {
-                        text: wpPicker.useAwww && wpPicker.hasAwww ? "󰐊" : "󰏤"
-                        color: (wpPicker.hasAwww && wpPicker.useAwww) ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                        text: wpPicker.animate ? "󰐊" : "󰏤"
+                        color: wpPicker.animate ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
                         font.family: Theme.fontMono
                         font.pixelSize: 13
                     }
                     Text {
-                        text: (wpPicker.hasAwww && wpPicker.useAwww) ? "Animated (awww)" : "Static (1st frame)"
-                        color: (wpPicker.hasAwww && wpPicker.useAwww) ? Theme.fgPrimaryContainer : Theme.fgSurface
+                        text: wpPicker.animate ? "Animated" : "Static"
+                        color: wpPicker.animate ? Theme.fgPrimaryContainer : Theme.fgSurface
                         font.family: Theme.fontSans
                         font.pixelSize: 11
                         font.weight: Font.Medium
@@ -89,10 +89,8 @@ Item {
 
                 MouseArea {
                     anchors.fill: parent
-                    cursorShape: wpPicker.hasAwww ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: {
-                        if (wpPicker.hasAwww) Core.dispatch("wallpaper.toggleAwww", {});
-                    }
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: Core.dispatch("wallpaper.toggleAnimate", {})
                 }
             }
 

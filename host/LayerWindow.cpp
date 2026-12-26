@@ -247,6 +247,14 @@ void LayerWindow::setScope(const QString &v)
     emit layoutPropsChanged();
 }
 
+void LayerWindow::setTargetScreen(QScreen *s)
+{
+    if (screen() == s) return;
+    setScreen(s);
+    if (m_complete) applyLayerShell();
+    emit targetScreenChanged();
+}
+
 void LayerWindow::setMaskEnabled(bool v)
 {
     if (m_maskEnabled == v) return;

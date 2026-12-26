@@ -968,6 +968,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                         "wallpapers": st.wallpapers,
                         "hasAwww": st.has_awww,
                         "useAwww": st.use_awww,
+                        "animate": st.animate,
                         "autoRotate": st.auto_rotate,
                     }),
                 );
@@ -2574,6 +2575,14 @@ pub extern "C" fn es_core_dispatch(
             let use_awww = core.wallpaper.snapshot().use_awww;
             if let Ok(mut c) = core.cfg.lock() {
                 c.wallpaper.use_awww = use_awww;
+                let _ = c.save();
+            }
+        }
+        "wallpaper.toggleAnimate" => {
+            core.wallpaper.toggle_animate();
+            let animate = core.wallpaper.snapshot().animate;
+            if let Ok(mut c) = core.cfg.lock() {
+                c.wallpaper.animate = animate;
                 let _ = c.save();
             }
         }

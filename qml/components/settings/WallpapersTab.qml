@@ -84,7 +84,7 @@ ColumnLayout {
 
     InstallDepBanner {
         visible: !root.hasAwww
-        message: "Install `awww` for animated wallpapers and smooth transitions."
+        message: "Install `awww` for lower memory usage with large animated GIFs/WebPs."
         depIds: ["awww"]
         packages: ["awww"]
     }
@@ -181,36 +181,6 @@ ColumnLayout {
     }
 
     SettingCard {
-        RowLayout {
-            Layout.fillWidth: true
-            ColumnLayout {
-                spacing: 1
-                Text {
-                    text: "Animated mode (awww)"
-                    color: Theme.fgSurface
-                    font.family: Theme.fontSans
-                    font.pixelSize: 13
-                    font.weight: Font.Medium
-                }
-                Text {
-                    text: root.hasAwww
-                        ? "Use awww-daemon for transitions and animated GIFs"
-                        : "awww binary not found in PATH"
-                    color: Theme.fgSurfaceVariant
-                    font.family: Theme.fontSans
-                    font.pixelSize: 11
-                }
-            }
-            Item { Layout.fillWidth: true }
-            TogglePill {
-                enabledPill: root.hasAwww
-                checked: root.hasAwww && root.useAwww
-                onToggled: Core.dispatch("wallpaper.toggleAwww", {})
-            }
-        }
-
-        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
-
         RowLayout {
             Layout.fillWidth: true
             ColumnLayout {
@@ -357,6 +327,36 @@ ColumnLayout {
                     Text { id: schTxt; anchors.centerIn: parent; text: modelData.label; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: sel ? Font.DemiBold : Font.Medium }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { colorScheme: modelData.id }) }
                 }
+            }
+        }
+    }
+
+    SettingCard {
+        RowLayout {
+            Layout.fillWidth: true
+            ColumnLayout {
+                spacing: 1
+                Text {
+                    text: "Use awww daemon"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: root.hasAwww
+                        ? "Lower RAM for large animated GIFs/WebPs (off uses built-in renderer)"
+                        : "awww binary not found in PATH — using built-in renderer"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+            }
+            Item { Layout.fillWidth: true }
+            TogglePill {
+                enabledPill: root.hasAwww
+                checked: root.hasAwww && root.useAwww
+                onToggled: Core.dispatch("wallpaper.toggleAwww", {})
             }
         }
     }

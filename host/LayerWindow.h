@@ -5,6 +5,7 @@
 #include <QQuickWindow>
 #include <QRect>
 #include <QRegion>
+#include <QScreen>
 #include <QString>
 #include <QVariantList>
 
@@ -28,6 +29,7 @@ class LayerWindow : public QQuickWindow, public QQmlParserStatus
     Q_PROPERTY(QString layer READ layer WRITE setLayer NOTIFY layoutPropsChanged)
     Q_PROPERTY(QString keyboardFocus READ keyboardFocus WRITE setKeyboardFocus NOTIFY layoutPropsChanged)
     Q_PROPERTY(QString scope READ scope WRITE setScope NOTIFY layoutPropsChanged)
+    Q_PROPERTY(QScreen *targetScreen READ targetScreen WRITE setTargetScreen NOTIFY targetScreenChanged)
 
     Q_PROPERTY(bool maskEnabled READ maskEnabled WRITE setMaskEnabled NOTIFY maskChanged)
     Q_PROPERTY(QRect maskRect READ maskRect WRITE setMaskRect NOTIFY maskChanged)
@@ -73,6 +75,9 @@ public:
     QString scope() const { return m_scope; }
     void setScope(const QString &v);
 
+    QScreen *targetScreen() const { return screen(); }
+    void setTargetScreen(QScreen *s);
+
     bool maskEnabled() const { return m_maskEnabled; }
     void setMaskEnabled(bool v);
 
@@ -85,6 +90,7 @@ public:
 signals:
     void layerVisibleChanged();
     void layoutPropsChanged();
+    void targetScreenChanged();
     void maskChanged();
 
 protected:
