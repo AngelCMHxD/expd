@@ -100,18 +100,18 @@ LayerWindow {
     Rectangle {
         id: bubble
         readonly property int maxContentW: 320
-        readonly property int padH: 12
-        readonly property int padV: 7
+        readonly property int padH: 9
+        readonly property int padV: 5
         width: Math.min(maxContentW, tipTxt.implicitWidth) + padH * 2
         height: tipTxt.implicitHeight + padV * 2
         x: Math.max(8, Math.min(tipWin.width - width - 8, Math.round(tipWin.anchorX - width / 2)))
         y: tipWin.fromBottom ? (tipWin.height - height - 4) : 4
-        radius: 12
-        color: Theme.alpha(Theme.surfaceContainerHighest, 0.96)
+        radius: 10
+        color: Theme.surfaceContainerHighest
         border.width: 1
         border.color: Theme.glassBorder
         opacity: tipWin.active ? 1.0 : 0.0
-        scale: tipWin.active ? 1.0 : 0.90
+        scale: tipWin.active ? 1.0 : 0.88
         transformOrigin: tipWin.fromBottom ? Item.Bottom : Item.Top
         visible: opacity > 0.01
 
@@ -119,19 +119,19 @@ LayerWindow {
             enabled: tipWin.slideEnabled
             SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 }
         }
-        Behavior on opacity { NumberAnimation { duration: tipWin.active ? 130 : 110; easing.type: Easing.OutCubic } }
-        Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.006 } }
+        Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
+        Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping } }
 
         Text {
             id: tipTxt
             anchors.centerIn: parent
-            width: Math.min(bubble.maxContentW, implicitWidth)
+            width: implicitWidth > bubble.maxContentW ? bubble.maxContentW : implicitWidth
             text: tipWin.displayedText
             color: Theme.fgSurface
             font.family: Theme.fontSans
             font.pixelSize: 11
             font.weight: Font.Medium
-            lineHeight: 1.28
+            horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
         }
     }
