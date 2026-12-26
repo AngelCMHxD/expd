@@ -47,6 +47,8 @@ expd
 expd --side-by-side
 
 # IPC commands
+expd help
+expd help plugin
 expd toggle qs
 expd toggle launcher
 expd toggle wallpapers
@@ -61,6 +63,31 @@ expd lock
 expd stats
 expd quit
 ```
+
+### Shell completions
+
+Installing via `PKGBUILD` or `cmake --install build` automatically installs Fish, Bash, and Zsh completions (including dynamic plugin ID, slot, and IPC command completion).
+
+If you run from the build directory without `cmake --install`, make sure `expd` is on your `PATH` (Fish skips autoloading completions for commands not on `PATH`) and generate the script for your shell:
+
+```sh
+# Example: put the build binary on PATH
+ln -sf "$PWD/build/expd" "$HOME/.local/bin/expd"
+
+# Fish
+mkdir -p "$HOME/.config/fish/completions"
+expd completions fish > "$HOME/.config/fish/completions/expd.fish"
+
+# Bash
+mkdir -p "$HOME/.local/share/bash-completion/completions"
+expd completions bash > "$HOME/.local/share/bash-completion/completions/expd"
+
+# Zsh
+mkdir -p "$HOME/.local/share/zsh/site-functions"
+expd completions zsh > "$HOME/.local/share/zsh/site-functions/_expd"
+```
+
+---
 
 Config lives at `~/.config/expd/config.toml`.
 
