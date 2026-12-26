@@ -2,9 +2,10 @@ import QtQuick
 import "../theme"
 
 // Shared rounded-stroke + soft-inner-fill vector icon set ported from expd's
-// normalized [-8, +8] 16x16 design grid.
-Canvas {
-    id: iconCanvas
+// normalized [-8, +8] 16x16 design grid. Uses a DPR-scaled backing Canvas so
+// strokes stay crisp at 1x, 1.25x, 1.5x, 2x, and any resolution/scale.
+Item {
+    id: iconRoot
 
     property string name: ""
     property real iconSize: 16
@@ -33,32 +34,36 @@ Canvas {
     Behavior on animVolMute { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
     Behavior on animMicMute { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
+    readonly property real dpr: Math.max(1.0, Number(Screen.devicePixelRatio || 1.0))
+
     width: iconSize
     height: iconSize
-    antialiasing: true
 
-    onNameChanged: requestPaint()
-    onIconSizeChanged: requestPaint()
-    onColorChanged: requestPaint()
-    onAccentColorChanged: requestPaint()
-    onErrorColorChanged: requestPaint()
-    onStateEnabledChanged: requestPaint()
-    onStateConnectedChanged: requestPaint()
-    onStateStrengthChanged: requestPaint()
-    onStatePoweredChanged: requestPaint()
-    onStateConnTChanged: requestPaint()
-    onStateVolumeChanged: requestPaint()
-    onStateMutedChanged: requestPaint()
-    onAnimVolumeChanged: if (name === "volume") requestPaint()
-    onAnimVolMuteChanged: if (name === "volume") requestPaint()
-    onAnimMicMuteChanged: if (name === "mic") requestPaint()
-    onStateDndChanged: requestPaint()
-    onStateUnreadChanged: requestPaint()
-    onStateDarkChanged: requestPaint()
-    onStateModeChanged: requestPaint()
-    onWidthChanged: requestPaint()
-    onHeightChanged: requestPaint()
-    Component.onCompleted: requestPaint()
+    function requestPaint() { iconCanvas.requestPaint(); }
+
+    onNameChanged: iconCanvas.requestPaint()
+    onIconSizeChanged: iconCanvas.requestPaint()
+    onDprChanged: iconCanvas.requestPaint()
+    onColorChanged: iconCanvas.requestPaint()
+    onAccentColorChanged: iconCanvas.requestPaint()
+    onErrorColorChanged: iconCanvas.requestPaint()
+    onStateEnabledChanged: iconCanvas.requestPaint()
+    onStateConnectedChanged: iconCanvas.requestPaint()
+    onStateStrengthChanged: iconCanvas.requestPaint()
+    onStatePoweredChanged: iconCanvas.requestPaint()
+    onStateConnTChanged: iconCanvas.requestPaint()
+    onStateVolumeChanged: iconCanvas.requestPaint()
+    onStateMutedChanged: iconCanvas.requestPaint()
+    onAnimVolumeChanged: if (name === "volume") iconCanvas.requestPaint()
+    onAnimVolMuteChanged: if (name === "volume") iconCanvas.requestPaint()
+    onAnimMicMuteChanged: if (name === "mic") iconCanvas.requestPaint()
+    onStateDndChanged: iconCanvas.requestPaint()
+    onStateUnreadChanged: iconCanvas.requestPaint()
+    onStateDarkChanged: iconCanvas.requestPaint()
+    onStateModeChanged: iconCanvas.requestPaint()
+    onWidthChanged: iconCanvas.requestPaint()
+    onHeightChanged: iconCanvas.requestPaint()
+    Component.onCompleted: iconCanvas.requestPaint()
 
     function rgba(c, a) {
         return Qt.rgba(c.r, c.g, c.b, a);
@@ -839,46 +844,60 @@ Canvas {
         ctx.fill();
     }
 
-    onPaint: {
-        const ctx = getContext("2d");
-        ctx.clearRect(0, 0, width, height);
-        if (!name || width <= 0 || height <= 0) return;
+    Canvas {
+        id: iconCanvas
+        width: Math.max(1, Math.round(iconRoot.iconSize * iconRoot.dpr))
+        height: Math.max(1, Math.round(iconRoot.iconSize * iconRoot.dpr))
+        transformOrigin: Item.TopLeft
+        scale: iconRoot.iconSize / width
+        antialiasing: true
+        smooth: true
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
 
-        ctx.save();
-        ctx.translate(width / 2, height / 2);
-        const sc = Math.min(width, height) / 16.0;
-        ctx.scale(sc, sc);
+        onPaint: {
+            const ctx = getContext("2d");
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.clearRect(0, 0, width, height);
+            if (!iconRoot.name || width <= 0 || height <= 0) return;
 
-        if (name === "wifi") drawWifi(ctx, color, stateEnabled, stateConnected, stateStrength);
-        else if (name === "ethernet") drawEthernet(ctx, color, accentColor);
-        else if (name === "bluetooth") drawBluetooth(ctx, color, accentColor, statePowered, stateConnT);
-        else if (name === "volume") drawVolume(ctx, color, errorColor, stateVolume, stateMuted);
-        else if (name === "mic") drawMic(ctx, color, stateMuted);
-        else if (name === "bell") drawBell(ctx, color, accentColor, stateDnd, stateUnread);
-        else if (name === "brightness") drawBrightness(ctx, color);
-        else if (name === "moon") drawMoon(ctx, color);
-        else if (name === "themeSwitch") {
-            if (stateDark) drawMoon(ctx, color);
-            else drawBrightness(ctx, color);
+            ctx.save();
+            ctx.translate(width / 2, height / 2);
+            const sc = Math.min(width, height) / 16.0;
+            ctx.scale(sc, sc);
+
+            const n = iconRoot.name;
+            if (n === "wifi") iconRoot.drawWifi(ctx, iconRoot.color, iconRoot.stateEnabled, iconRoot.stateConnected, iconRoot.stateStrength);
+            else if (n === "ethernet") iconRoot.drawEthernet(ctx, iconRoot.color, iconRoot.accentColor);
+            else if (n === "bluetooth") iconRoot.drawBluetooth(ctx, iconRoot.color, iconRoot.accentColor, iconRoot.statePowered, iconRoot.stateConnT);
+            else if (n === "volume") iconRoot.drawVolume(ctx, iconRoot.color, iconRoot.errorColor, iconRoot.stateVolume, iconRoot.stateMuted);
+            else if (n === "mic") iconRoot.drawMic(ctx, iconRoot.color, iconRoot.stateMuted);
+            else if (n === "bell") iconRoot.drawBell(ctx, iconRoot.color, iconRoot.accentColor, iconRoot.stateDnd, iconRoot.stateUnread);
+            else if (n === "brightness") iconRoot.drawBrightness(ctx, iconRoot.color);
+            else if (n === "moon") iconRoot.drawMoon(ctx, iconRoot.color);
+            else if (n === "themeSwitch") {
+                if (iconRoot.stateDark) iconRoot.drawMoon(ctx, iconRoot.color);
+                else iconRoot.drawBrightness(ctx, iconRoot.color);
+            }
+            else if (n === "powerProfile") iconRoot.drawPowerProfile(ctx, iconRoot.color, iconRoot.stateMode);
+            else if (n === "visualizer") iconRoot.drawVisualizer(ctx, iconRoot.color);
+            else if (n === "settings") iconRoot.drawSettings(ctx, iconRoot.color);
+            else if (n === "wallpaper") iconRoot.drawWallpaper(ctx, iconRoot.color);
+            else if (n === "customize") iconRoot.drawCustomize(ctx, iconRoot.color);
+            else if (n === "sysmon") iconRoot.drawSysmon(ctx, iconRoot.color);
+            else if (n === "lock") iconRoot.drawLock(ctx, iconRoot.color);
+            else if (n === "power") iconRoot.drawPower(ctx, iconRoot.color);
+            else if (n === "arrowLeft") iconRoot.drawArrowLeft(ctx, iconRoot.color);
+            else if (n === "refresh") iconRoot.drawRefresh(ctx, iconRoot.color);
+            else if (n === "chevronRight") iconRoot.drawChevronRight(ctx, iconRoot.color);
+            else if (n === "chevronDown") iconRoot.drawChevronDown(ctx, iconRoot.color);
+            else if (n === "close") iconRoot.drawClose(ctx, iconRoot.color);
+            else if (n === "check") iconRoot.drawCheck(ctx, iconRoot.color);
+            else if (n === "apps") iconRoot.drawApps(ctx, iconRoot.color);
+            else if (n === "topBar") iconRoot.drawTopBar(ctx, iconRoot.color);
+            else if (n === "dock") iconRoot.drawDock(ctx, iconRoot.color);
+
+            ctx.restore();
         }
-        else if (name === "powerProfile") drawPowerProfile(ctx, color, stateMode);
-        else if (name === "visualizer") drawVisualizer(ctx, color);
-        else if (name === "settings") drawSettings(ctx, color);
-        else if (name === "wallpaper") drawWallpaper(ctx, color);
-        else if (name === "customize") drawCustomize(ctx, color);
-        else if (name === "sysmon") drawSysmon(ctx, color);
-        else if (name === "lock") drawLock(ctx, color);
-        else if (name === "power") drawPower(ctx, color);
-        else if (name === "arrowLeft") drawArrowLeft(ctx, color);
-        else if (name === "refresh") drawRefresh(ctx, color);
-        else if (name === "chevronRight") drawChevronRight(ctx, color);
-        else if (name === "chevronDown") drawChevronDown(ctx, color);
-        else if (name === "close") drawClose(ctx, color);
-        else if (name === "check") drawCheck(ctx, color);
-        else if (name === "apps") drawApps(ctx, color);
-        else if (name === "topBar") drawTopBar(ctx, color);
-        else if (name === "dock") drawDock(ctx, color);
-
-        ctx.restore();
     }
 }

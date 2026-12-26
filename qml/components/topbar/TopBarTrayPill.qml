@@ -110,18 +110,19 @@ Row {
             Rectangle {
                 id: trayBtn
                 anchors.centerIn: parent
-                width: Math.max(22, trayRow.trayIconSize + 7)
-                height: Math.max(22, trayRow.trayIconSize + 7)
+                width: Math.max(22, trayRow.trayIconSize + 6)
+                height: Math.max(22, trayRow.trayIconSize + 6)
                 radius: height / 2
                 color: trayM.containsMouse ? Theme.alpha(Theme.surfaceContainerHigh, 0.75) : Theme.alpha(Theme.surfaceContainerHigh, 0.0)
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
 
                 Image {
-                    anchors.centerIn: parent
+                    x: Math.round((parent.width - width) / 2)
+                    y: Math.round((parent.height - height) / 2)
                     width: trayRow.trayIconSize
                     height: trayRow.trayIconSize
-                    sourceSize.width: trayRow.trayIconSize * 2
-                    sourceSize.height: trayRow.trayIconSize * 2
+                    sourceSize.width: Math.max(1, Math.round(trayRow.trayIconSize * Screen.devicePixelRatio))
+                    sourceSize.height: Math.max(1, Math.round(trayRow.trayIconSize * Screen.devicePixelRatio))
                     smooth: true
                     mipmap: true
                     source: traySlot.iconSource

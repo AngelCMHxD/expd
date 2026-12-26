@@ -640,9 +640,10 @@ LayerWindow {
             Behavior on color { ColorAnimation { duration: Motion.fast } }
 
             VectorIcon {
-                anchors.centerIn: parent
+                x: Math.round((parent.width - width) / 2)
+                y: Math.round((parent.height - height) / 2)
                 name: "bell"
-                iconSize: 15
+                iconSize: 16
                 color: bellPill.notifOpen ? Theme.fgPrimary : topBar.pillFgColor("notifications", Theme.fgSurface, "none")
                 accentColor: bellPill.notifOpen ? Theme.fgPrimary : Theme.primary
                 stateDnd: bellPill.dnd

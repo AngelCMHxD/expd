@@ -32,7 +32,7 @@ Rectangle {
     Behavior on iconErr { ColorAnimation { duration: Motion.fast } }
 
     Layout.preferredHeight: 24
-    Layout.preferredWidth: statusRow.implicitWidth + 14
+    Layout.preferredWidth: Math.ceil(statusRow.implicitWidth) + 14
     radius: (cfg.barPillRadius !== undefined && Number(cfg.barPillRadius) >= 0) ? Math.min(12, Number(cfg.barPillRadius)) : 12
     color: qsOpen
         ? Theme.primary
@@ -47,7 +47,8 @@ Rectangle {
 
     Row {
         id: statusRow
-        anchors.centerIn: parent
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round((parent.height - height) / 2)
         spacing: 0
 
         component StatusIconSlot: Item {
@@ -71,7 +72,7 @@ Rectangle {
 
             Item {
                 id: inner
-                x: slot.gapBefore
+                x: Math.round(slot.gapBefore)
                 width: slot.contentW
                 height: parent.height
             }
@@ -80,12 +81,13 @@ Rectangle {
         // 1. Optional Mic Muted icon
         StatusIconSlot {
             shown: statusPill.showAudio && Boolean(statusPill.aud.micMuted)
-            contentW: 14
+            contentW: 16
             gapAfter: 7
             VectorIcon {
-                anchors.centerIn: parent
+                x: Math.round((parent.width - width) / 2)
+                y: Math.round((parent.height - height) / 2)
                 name: "mic"
-                iconSize: 15
+                iconSize: 16
                 color: statusPill.iconErr
                 stateMuted: true
             }
@@ -97,7 +99,8 @@ Rectangle {
             contentW: 16
             gapAfter: 0
             VectorIcon {
-                anchors.centerIn: parent
+                x: Math.round((parent.width - width) / 2)
+                y: Math.round((parent.height - height) / 2)
                 name: Boolean(statusPill.net.ethernetConnected) ? "ethernet" : "wifi"
                 iconSize: 16
                 color: statusPill.iconFg
@@ -121,9 +124,10 @@ Rectangle {
             gapAfter: 0
 
             VectorIcon {
-                anchors.centerIn: parent
+                x: Math.round((parent.width - width) / 2)
+                y: Math.round((parent.height - height) / 2)
                 name: "bluetooth"
-                iconSize: 15
+                iconSize: 16
                 color: statusPill.iconFg
                 accentColor: statusPill.iconAccent
                 statePowered: true
@@ -134,16 +138,17 @@ Rectangle {
         // 4. Speaker / Volume icon
         StatusIconSlot {
             shown: statusPill.showAudio
-            contentW: statusPill.showVolumePct ? (15 + 3 + volPctTxt.implicitWidth) : 15
+            contentW: statusPill.showVolumePct ? (16 + 3 + volPctTxt.implicitWidth) : 16
             gapBefore: (statusPill.showNetwork || (statusPill.showBluetooth && Boolean(statusPill.bt.available && statusPill.bt.powered))) ? 7 : 0
             gapAfter: 0
             Row {
-                anchors.centerIn: parent
+                x: Math.round((parent.width - width) / 2)
+                y: Math.round((parent.height - height) / 2)
                 spacing: 3
                 VectorIcon {
                     anchors.verticalCenter: parent.verticalCenter
                     name: "volume"
-                    iconSize: 15
+                    iconSize: 16
                     color: statusPill.iconFg
                     errorColor: statusPill.iconErr
                     stateVolume: Number(statusPill.aud.volume || 0)
@@ -170,14 +175,25 @@ Rectangle {
             gapAfter: 0
 
             Row {
-                anchors.centerIn: parent
+                x: Math.round((parent.width - width) / 2)
+                y: Math.round((parent.height - height) / 2)
                 spacing: 4
-                Canvas {
-                    id: batCanvas
+                Item {
+                    id: batWrap
                     anchors.verticalCenter: parent.verticalCenter
+                    readonly property real dpr: Math.max(1.0, Number(Screen.devicePixelRatio || 1.0))
+                    onDprChanged: batCanvas.requestPaint()
                     width: 27
                     height: 16
-                    antialiasing: true
+
+                    Canvas {
+                        id: batCanvas
+                        width: Math.max(1, Math.round(batWrap.width * batWrap.dpr))
+                        height: Math.max(1, Math.round(batWrap.height * batWrap.dpr))
+                        transformOrigin: Item.TopLeft
+                        scale: batWrap.width / width
+                        antialiasing: true
+                        smooth: true
 
                 property int pct: Math.max(0, Math.min(100, Number(statusPill.bat.percent || 0)))
                 property real fillFrac: pct / 100.0
@@ -196,6 +212,7 @@ Rectangle {
                 onFgColChanged: requestPaint()
                 onAccColChanged: requestPaint()
                 onActivePillChanged: requestPaint()
+                onWidthChanged: requestPaint()
                 Component.onCompleted: requestPaint()
 
                 function roundedRect(ctx, x, y, w, h, r) {
@@ -227,9 +244,12 @@ Rectangle {
 
                 onPaint: {
                     const ctx = getContext("2d");
+                    ctx.setTransform(1, 0, 0, 1, 0, 0);
                     ctx.clearRect(0, 0, width, height);
+                    ctx.save();
+                    ctx.scale(width / 27.0, height / 16.0);
 
-                    const cy = height * 0.5;
+                    const cy = 8.0;
                     const bodyW = 23.0;
                     const bodyH = 12.0;
                     const bx = 0.7;
@@ -286,7 +306,9 @@ Rectangle {
                         ctx.fill();
                         ctx.restore();
                     }
+                    ctx.restore();
                 }
+                    }
                 }
                 Text {
                     id: batPctTxt
