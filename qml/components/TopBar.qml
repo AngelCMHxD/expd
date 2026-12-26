@@ -11,6 +11,10 @@ LayerWindow {
     property string activeOverlay: ""
     signal toggleOverlay(string name)
     signal closeOverlay()
+    signal openPluginPopup(string slotRef, string popupUrl, var api, real anchorX, int reloadSeq)
+    signal togglePluginPopup(string slotRef, string popupUrl, var api, real anchorX, int reloadSeq)
+    signal tooltipRequested(string text, real anchorX, bool fromBottom, int barH)
+    signal tooltipDismissed(bool immediate)
 
     readonly property var cfg: Core.config || ({})
     readonly property int barHeight: cfg.barHeight !== undefined ? Number(cfg.barHeight) : 34

@@ -11,6 +11,7 @@ LayerWindow {
 
     property string activeShade: ""
     property string qsInitialPage: ""
+    property var pluginPopupSpec: null
     property bool dockAlways: (Core.config && Core.config.dockMode === "always")
     signal requestClose()
     signal requestOpenOverlay(string name)
@@ -19,10 +20,28 @@ LayerWindow {
 
     property string renderedShade: ""
     property string outgoingShade: ""
+    property var renderedPluginSpec: null
+    property var outgoingPluginSpec: null
+    property string _pluginLoadError: ""
+    property string _pluginLoadedKey: ""
     property bool inMorph: false
     property real morphSlideT: 1.0
     property int slideDir: 1
     property bool morphBehaviorsEnabled: false
+
+    function isPluginShade(name) {
+        return String(name || "").startsWith("plugin:");
+    }
+
+    function loadPluginInto(loader, spec) {
+        if (!loader) return;
+        if (!spec || !spec.popupUrl || String(spec.popupUrl).length === 0) {
+            loader.source = "";
+            return;
+        }
+        const url = String(spec.popupUrl) + "?r=" + Number(spec.reloadSeq || 0);
+        loader.setSource(url, { api: spec.api });
+    }
 
     // Floating gliding tooltip host (outside card clip)
     property Item activeTooltipTarget: null
@@ -74,7 +93,20 @@ LayerWindow {
         if (name === "keyboard") return 2;
         if (name === "notifications") return 3;
         if (name === "qs") return 4;
-        return 0;
+        return 2;
+    }
+
+    function shadeAnchorX(name, spec) {
+        if (isPluginShade(name)) {
+            if (spec && spec.anchorX !== undefined) return Number(spec.anchorX);
+            return rootItem.width * 0.5;
+        }
+        if (name === "calendar") return 174;
+        if (name === "media") return Math.max(12, rootItem.width - 270);
+        if (name === "keyboard") return Math.max(12, rootItem.width - 160);
+        if (name === "notifications") return Math.max(12, rootItem.width - 110);
+        if (name === "qs") return Math.max(12, rootItem.width - 50);
+        return Math.max(12, rootItem.width - 190);
     }
 
     function shadeSlideX(name, w) {
@@ -112,24 +144,65 @@ LayerWindow {
         }
     }
 
+    onPluginPopupSpecChanged: {
+        // Handle live reload of an already-open plugin popover without closing it.
+        if (isPluginShade(activeShade) && pluginPopupSpec && pluginPopupSpec.slotRef === activeShade) {
+            const nextKey = String(pluginPopupSpec.slotRef) + "#" + Number(pluginPopupSpec.reloadSeq || 0);
+            renderedPluginSpec = pluginPopupSpec;
+            if (_pluginLoadedKey !== nextKey && renderedShade === activeShade) {
+                _pluginLoadError = "";
+                _pluginLoadedKey = nextKey;
+                loadPluginInto(pluginLoader, renderedPluginSpec);
+            }
+        }
+    }
+
     onActiveShadeChanged: {
         hideTooltip(null, true);
         if (activeShade.length > 0) {
             const wasOpen = renderedShade.length > 0 && card.state === "open";
+            const nextIsPlugin = isPluginShade(activeShade);
+            const prevIsPlugin = isPluginShade(renderedShade);
             if (wasOpen && renderedShade !== activeShade) {
                 morphSlideAnim.stop();
-                slideDir = shadeOrder(activeShade) >= shadeOrder(renderedShade) ? 1 : -1;
+                const prevSpec = prevIsPlugin ? renderedPluginSpec : null;
+                const nextSpec = nextIsPlugin ? pluginPopupSpec : null;
+                slideDir = (!prevIsPlugin && !nextIsPlugin)
+                    ? (shadeOrder(activeShade) >= shadeOrder(renderedShade) ? 1 : -1)
+                    : (shadeAnchorX(activeShade, nextSpec) >= shadeAnchorX(renderedShade, prevSpec) ? 1 : -1);
                 outgoingShade = renderedShade;
+                outgoingPluginSpec = prevIsPlugin ? renderedPluginSpec : null;
                 renderedShade = activeShade;
+                renderedPluginSpec = nextSpec;
+                if (prevIsPlugin && nextIsPlugin) {
+                    loadPluginInto(pluginOutgoingLoader, outgoingPluginSpec);
+                } else {
+                    pluginOutgoingLoader.source = "";
+                }
+                if (nextIsPlugin) {
+                    _pluginLoadError = "";
+                    _pluginLoadedKey = String(activeShade) + "#" + Number((nextSpec && nextSpec.reloadSeq) || 0);
+                    loadPluginInto(pluginLoader, nextSpec);
+                }
                 inMorph = true;
                 morphSlideT = 0.0;
                 morphSlideAnim.start();
             } else {
                 morphSlideAnim.stop();
                 outgoingShade = "";
+                outgoingPluginSpec = null;
+                pluginOutgoingLoader.source = "";
                 inMorph = false;
                 morphSlideT = 1.0;
                 renderedShade = activeShade;
+                if (nextIsPlugin) {
+                    renderedPluginSpec = pluginPopupSpec;
+                    _pluginLoadError = "";
+                    _pluginLoadedKey = String(activeShade) + "#" + Number((pluginPopupSpec && pluginPopupSpec.reloadSeq) || 0);
+                    loadPluginInto(pluginLoader, renderedPluginSpec);
+                } else {
+                    renderedPluginSpec = null;
+                }
                 if (card.state !== "open") {
                     openTrigger.restart();
                 }
@@ -143,6 +216,11 @@ LayerWindow {
     Component.onCompleted: {
         if (activeShade.length > 0) {
             renderedShade = activeShade;
+            if (isPluginShade(activeShade) && pluginPopupSpec) {
+                renderedPluginSpec = pluginPopupSpec;
+                _pluginLoadedKey = String(activeShade) + "#" + Number(pluginPopupSpec.reloadSeq || 0);
+                loadPluginInto(pluginLoader, renderedPluginSpec);
+            }
             openTrigger.restart();
         }
     }
@@ -167,7 +245,13 @@ LayerWindow {
         }
 
         readonly property real maxH: Math.max(260, rootItem.height - 24)
+        readonly property bool isPluginRendered: shadeWin.isPluginShade(shadeWin.renderedShade)
         readonly property real targetW: {
+            if (isPluginRendered) {
+                const it = pluginLoader.item;
+                const w = it ? ((it.preferredWidth !== undefined && it.preferredWidth > 0) ? Number(it.preferredWidth) : Number(it.implicitWidth || 0)) : 0;
+                return Math.max(200, Math.min(rootItem.width - 24, w > 0 ? w : 340));
+            }
             if (shadeWin.renderedShade === "calendar") return 324;
             if (shadeWin.renderedShade === "media") return 396;
             if (shadeWin.renderedShade === "keyboard") return 312;
@@ -177,7 +261,11 @@ LayerWindow {
         }
         readonly property real targetH: {
             let h = 360;
-            if (shadeWin.renderedShade === "calendar") h = calContent.preferredHeight;
+            if (isPluginRendered) {
+                const it = pluginLoader.item;
+                const ph = it ? ((it.preferredHeight !== undefined && it.preferredHeight > 0) ? Number(it.preferredHeight) : Number(it.implicitHeight || 0)) : 0;
+                h = ph > 0 ? ph : 320;
+            } else if (shadeWin.renderedShade === "calendar") h = calContent.preferredHeight;
             else if (shadeWin.renderedShade === "media") h = 194;
             else if (shadeWin.renderedShade === "keyboard") h = kbContent.preferredHeight;
             else if (shadeWin.renderedShade === "notifications") h = notifContent.preferredHeight;
@@ -185,6 +273,12 @@ LayerWindow {
             return Math.max(120, Math.min(maxH, h));
         }
         readonly property real targetX: {
+            if (isPluginRendered) {
+                const ax = (shadeWin.renderedPluginSpec && shadeWin.renderedPluginSpec.anchorX !== undefined)
+                    ? Number(shadeWin.renderedPluginSpec.anchorX)
+                    : (rootItem.width - targetW / 2 - 12);
+                return Math.max(12, Math.min(rootItem.width - targetW - 12, Math.round(ax - targetW / 2)));
+            }
             if (shadeWin.renderedShade === "calendar") return 12;
             if (shadeWin.renderedShade === "media") return Math.max(12, rootItem.width - targetW - 72);
             return Math.max(12, rootItem.width - targetW - 12);
@@ -226,6 +320,16 @@ LayerWindow {
             MouseArea { anchors.fill: parent }
 
             transformOrigin: {
+                if (rootItem.isPluginRendered) {
+                    const center = rootItem.targetX + rootItem.targetW / 2;
+                    if (center < rootItem.width * 0.35) {
+                        return Core.sideBySide ? Item.BottomLeft : Item.TopLeft;
+                    }
+                    if (center > rootItem.width * 0.65) {
+                        return Core.sideBySide ? Item.BottomRight : Item.TopRight;
+                    }
+                    return Core.sideBySide ? Item.Bottom : Item.Top;
+                }
                 if (shadeWin.renderedShade === "calendar") {
                     return Core.sideBySide ? Item.BottomLeft : Item.TopLeft;
                 }
@@ -292,6 +396,8 @@ LayerWindow {
                     script: {
                         shadeWin.inMorph = false;
                         shadeWin.outgoingShade = "";
+                        shadeWin.outgoingPluginSpec = null;
+                        pluginOutgoingLoader.source = "";
                         shadeWin.morphSlideT = 1.0;
                     }
                 }
@@ -356,6 +462,47 @@ LayerWindow {
                     onOpenSettings: tab => shadeWin.requestOpenSettings(tab)
                     onTooltipRequested: (target, text) => shadeWin.showTooltip(target, text)
                     onTooltipDismissed: (target, immediate) => shadeWin.hideTooltip(target, immediate)
+                }
+
+                // Plugin popover host (incoming / active)
+                Item {
+                    id: pluginIncomingHost
+                    anchors.fill: parent
+                    visible: shadeWin.isPluginShade(shadeWin.renderedShade)
+                    opacity: shadeWin.shadeOpacity(shadeWin.renderedShade)
+                    transform: Translate { x: shadeWin.shadeSlideX(shadeWin.renderedShade, contentHost.width) }
+
+                    Loader {
+                        id: pluginLoader
+                        anchors.fill: parent
+                        visible: status !== Loader.Error
+                        onStatusChanged: {
+                            if (status === Loader.Error) {
+                                shadeWin._pluginLoadError = sourceComponent ? sourceComponent.errorString() : "Popup load error";
+                                console.warn("Plugin popup load failed (" + shadeWin.renderedShade + "):", shadeWin._pluginLoadError);
+                            }
+                        }
+                    }
+
+                    Text {
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        visible: pluginLoader.status === Loader.Error
+                        wrapMode: Text.WordWrap
+                        color: Theme.error
+                        font.family: Theme.fontMono
+                        font.pixelSize: 11
+                        text: shadeWin._pluginLoadError
+                    }
+                }
+
+                // Plugin popover host (outgoing during plugin -> plugin morph)
+                Loader {
+                    id: pluginOutgoingLoader
+                    anchors.fill: parent
+                    visible: shadeWin.inMorph && shadeWin.isPluginShade(shadeWin.outgoingShade) && shadeWin.outgoingShade !== shadeWin.renderedShade
+                    opacity: shadeWin.shadeOpacity(shadeWin.outgoingShade)
+                    transform: Translate { x: shadeWin.shadeSlideX(shadeWin.outgoingShade, contentHost.width) }
                 }
             }
         }

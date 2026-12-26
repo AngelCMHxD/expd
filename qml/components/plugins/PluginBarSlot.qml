@@ -1,12 +1,13 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import "../../theme"
 
 // Renders a single top-bar plugin slot (`"plugin:<pluginId>:<slotId>"`):
 // - Missing/disabled/invalid plugin: silently hidden (`barShown: false`).
 // - Custom QML `entry`: loaded safely inside `Loader` with error fallback badge.
-// - Data-only slot (no `entry`): built-in M3E pill template driven by `api.data`.
+// - Data-only slot (no `entry`): built-in M3E pill template driven by `api.data` (+ optional `onClick`).
+// - Optional `popupEntry`: routed through the shell's shared `TopMorphShade` for identical chrome,
+//   spring animations, and seamless morphing with built-in shades.
 Item {
     id: root
 
@@ -23,14 +24,70 @@ Item {
 
     readonly property bool isDataTemplate: host.isAvailable && host.entryUrl.length === 0
     readonly property bool hasCustomEntry: host.isAvailable && host.entryUrl.length > 0
+    readonly property bool hasPopup: host.isAvailable && host.popupUrl.length > 0
     readonly property bool dataVisible: {
         const d = host.api.data;
         return (d && d.visible !== undefined) ? Boolean(d.visible) : true;
     }
     readonly property bool barShown: host.isAvailable && (hasCustomEntry ? true : dataVisible)
     readonly property bool loadFailed: hasCustomEntry && customLoader.status === Loader.Error
+    readonly property bool isBottomBar: Boolean(topBarRef && topBarRef.isBottomBar)
+    readonly property bool popupOpen: Boolean(topBarRef && topBarRef.activeOverlay === slotRef)
 
     property string _loadError: ""
+
+    function anchorCenterX() {
+        const pt = root.mapToItem(null, root.width / 2, 0);
+        return pt.x;
+    }
+
+    function showTooltip(text) {
+        if (!root.topBarRef || root.popupOpen) return;
+        const msg = String(text || "");
+        if (msg.length === 0) {
+            root.hideTooltip(true);
+            return;
+        }
+        root.topBarRef.tooltipRequested(
+            msg,
+            root.anchorCenterX(),
+            root.isBottomBar,
+            Math.max(Number(root.topBarRef.height || 0), Number(root.topBarRef.barHeight || 34))
+        );
+    }
+
+    function hideTooltip(immediate) {
+        if (!root.topBarRef) return;
+        root.topBarRef.tooltipDismissed(Boolean(immediate));
+    }
+
+    function openPopup() {
+        root.hideTooltip(true);
+        if (!root.hasPopup || !root.topBarRef) return;
+        root.topBarRef.openPluginPopup(root.slotRef, host.popupUrl, host.api, root.anchorCenterX(), host.reloadSeq);
+    }
+
+    function togglePopup() {
+        root.hideTooltip(true);
+        if (!root.hasPopup || !root.topBarRef) return;
+        root.topBarRef.togglePluginPopup(root.slotRef, host.popupUrl, host.api, root.anchorCenterX(), host.reloadSeq);
+    }
+
+    function closePopup() {
+        if (root.topBarRef && root.topBarRef.activeOverlay === root.slotRef) {
+            root.topBarRef.closeOverlay();
+        }
+    }
+
+    function runTemplateClick() {
+        if (root.hasPopup) {
+            root.togglePopup();
+            return;
+        }
+        if (host.onClickArgs && host.onClickArgs.length > 0) {
+            host.api.run(host.onClickArgs);
+        }
+    }
 
     function toneBg(tone) {
         switch (String(tone || "default")) {
@@ -69,28 +126,39 @@ Item {
         slotId: root.parsed.slotId
         slotType: "bar"
         instanceId: root.slotRef
-        barPosition: (root.topBarRef && root.topBarRef.isBottomBar) ? "bottom" : "top"
+        barPosition: root.isBottomBar ? "bottom" : "top"
         barHeight: root.topBarRef ? Number(root.topBarRef.barHeight || 34) : 34
         surfaceMode: root.topBarRef ? String(root.topBarRef.barPillSurfaceMode || "default") : "default"
         pillRadius: root.topBarRef ? Number(root.topBarRef.barPillRadius || Theme.radiusPill) : Theme.radiusPill
+        popupOpen: root.popupOpen
+        popupOpenFn: function() { root.openPopup(); }
+        popupCloseFn: function() { root.closePopup(); }
+        tooltipShowFn: function(text) { root.showTooltip(text); }
+        tooltipHideFn: function(immediate) { root.hideTooltip(immediate); }
     }
 
     function reloadCustomEntry() {
         if (!root.hasCustomEntry) {
             customLoader.source = "";
             root._loadError = "";
-            return;
+        } else {
+            root._loadError = "";
+            customLoader.setSource(host.entryUrl + "?r=" + host.reloadSeq, { api: host.api });
         }
-        root._loadError = "";
-        const url = host.entryUrl + "?r=" + host.reloadSeq;
-        customLoader.setSource(url, { api: host.api });
+        if (root.hasPopup && root.popupOpen) {
+            root.openPopup();
+        }
     }
 
     Connections {
         target: host
         function onEntryUrlChanged() { root.reloadCustomEntry(); }
+        function onPopupUrlChanged() { root.reloadCustomEntry(); }
         function onReloadSeqChanged() { root.reloadCustomEntry(); }
-        function onIsAvailableChanged() { root.reloadCustomEntry(); }
+        function onIsAvailableChanged() {
+            if (!host.isAvailable && root.popupOpen) root.closePopup();
+            root.reloadCustomEntry();
+        }
     }
 
     Component.onCompleted: reloadCustomEntry()
@@ -120,9 +188,12 @@ Item {
         readonly property string tone: host.api.error.length > 0
             ? "error"
             : String((host.api.data && host.api.data.tone) || "default")
-        color: root.topBarRef
-            ? root.topBarRef.pillBgColor(root.slotRef, root.toneBg(tone), "filled")
-            : root.toneBg(tone)
+        readonly property bool clickable: root.hasPopup || (host.onClickArgs && host.onClickArgs.length > 0)
+        color: tplHover.hovered && clickable
+            ? Theme.alpha(Theme.surfaceContainerHigh, 0.85)
+            : (root.topBarRef
+                ? root.topBarRef.pillBgColor(root.slotRef, root.toneBg(tone), "filled")
+                : root.toneBg(tone))
         border.width: root.topBarRef ? root.topBarRef.pillBorderWidth(root.slotRef, "filled") : 1
         border.color: root.topBarRef
             ? root.topBarRef.pillBorderColor(root.slotRef, Theme.glassBorder, "filled")
@@ -157,13 +228,26 @@ Item {
             }
         }
 
-        ToolTip.visible: tplHover.hovered && (host.api.error.length > 0 || String((host.api.data && host.api.data.tooltip) || "").length > 0)
-        ToolTip.delay: 450
-        ToolTip.text: host.api.error.length > 0
-            ? (host.api.meta.name + ": " + host.api.error)
-            : String((host.api.data && host.api.data.tooltip) || "")
+        MouseArea {
+            anchors.fill: parent
+            enabled: templatePill.clickable
+            cursorShape: templatePill.clickable ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: root.runTemplateClick()
+        }
 
-        HoverHandler { id: tplHover }
+        HoverHandler {
+            id: tplHover
+            onHoveredChanged: {
+                if (hovered && !root.popupOpen) {
+                    const msg = host.api.error.length > 0
+                        ? (host.api.meta.name + ": " + host.api.error)
+                        : String((host.api.data && host.api.data.tooltip) || "");
+                    if (msg.length > 0) root.showTooltip(msg);
+                } else {
+                    root.hideTooltip(false);
+                }
+            }
+        }
     }
 
     // Error fallback badge when custom QML fails to load
@@ -193,9 +277,12 @@ Item {
             }
         }
 
-        ToolTip.visible: errHover.hovered && root._loadError.length > 0
-        ToolTip.delay: 300
-        ToolTip.text: root._loadError
-        HoverHandler { id: errHover }
+        HoverHandler {
+            id: errHover
+            onHoveredChanged: {
+                if (hovered && root._loadError.length > 0) root.showTooltip(root._loadError);
+                else root.hideTooltip(false);
+            }
+        }
     }
 }

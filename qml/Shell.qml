@@ -12,7 +12,8 @@ QtObject {
             || name === "media"
             || name === "keyboard"
             || name === "notifications"
-            || name === "qs";
+            || name === "qs"
+            || String(name || "").startsWith("plugin:");
     }
 
     function isBottomOverlayName(name) {
@@ -26,6 +27,8 @@ QtObject {
 
     // Lazy dynamic instances — destroyed on close + Core.trimHeap() to keep idle RAM flat!
     property var shadeWin: null
+    property var pluginPopupSpec: null
+    property var barTipWin: null
     property var bottomWin: null
     property var settingsWin: null
     property var captureWin: null
@@ -91,9 +94,53 @@ QtObject {
         activeOverlay = (activeOverlay === name) ? "" : name;
     }
 
+    function showBarTooltip(text, anchorX, fromBottom, barH) {
+        if (!text || String(text).trim().length === 0) {
+            hideBarTooltip(true);
+            return;
+        }
+        if (activeOverlay.length > 0) return;
+        if (!barTipWin) {
+            barTipWin = barTipComp.createObject(shellRoot, {});
+        }
+        if (barTipWin) {
+            barTipWin.show(text, anchorX, fromBottom, barH);
+        }
+    }
+
+    function hideBarTooltip(immediate) {
+        if (barTipWin) {
+            barTipWin.hide(Boolean(immediate));
+        }
+    }
+
     function openOverlay(name) {
         if (menuWin) menuWin.closeMenu();
         activeOverlay = name;
+    }
+
+    function openPluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq) {
+        if (menuWin) menuWin.closeMenu();
+        const spec = {
+            slotRef: slotRef,
+            popupUrl: popupUrl,
+            api: api,
+            anchorX: anchorX,
+            reloadSeq: reloadSeq
+        };
+        pluginPopupSpec = spec;
+        if (shadeWin) {
+            shadeWin.pluginPopupSpec = spec;
+        }
+        activeOverlay = slotRef;
+    }
+
+    function togglePluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq) {
+        if (activeOverlay === slotRef) {
+            closeOverlay();
+        } else {
+            openPluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq);
+        }
     }
 
     // Open Quick Settings directly on a subpage (`wifi`, `bluetooth`, `audio`, `sysmon`, ...)
@@ -117,10 +164,17 @@ QtObject {
     }
 
     onActiveOverlayChanged: {
+        if (activeOverlay.length > 0) {
+            hideBarTooltip(true);
+        }
         if (isTopShadeName(activeOverlay)) {
             if (!shadeWin) {
-                shadeWin = shadeComp.createObject(shellRoot, { activeShade: activeOverlay });
+                shadeWin = shadeComp.createObject(shellRoot, {
+                    activeShade: activeOverlay,
+                    pluginPopupSpec: shellRoot.pluginPopupSpec
+                });
             } else {
+                shadeWin.pluginPopupSpec = shellRoot.pluginPopupSpec;
                 shadeWin.activeShade = activeOverlay;
             }
         } else if (shadeWin) {
@@ -227,6 +281,10 @@ QtObject {
         activeOverlay: shellRoot.activeOverlay
         onToggleOverlay: name => shellRoot.toggleOverlay(name)
         onCloseOverlay: shellRoot.closeOverlay()
+        onOpenPluginPopup: (slotRef, popupUrl, api, anchorX, reloadSeq) => shellRoot.openPluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq)
+        onTogglePluginPopup: (slotRef, popupUrl, api, anchorX, reloadSeq) => shellRoot.togglePluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq)
+        onTooltipRequested: (text, anchorX, fromBottom, barH) => shellRoot.showBarTooltip(text, anchorX, fromBottom, barH)
+        onTooltipDismissed: immediate => shellRoot.hideBarTooltip(immediate)
     }
 
     property BottomDock bottomDock: BottomDock {
@@ -239,6 +297,19 @@ QtObject {
     }
 
     // ── Lazy Components (Zero RAM when closed) ──
+    property Component barTipComp: Component {
+        ShellToolTip {
+            id: tipObj
+            onHiddenDone: {
+                if (shellRoot.barTipWin === tipObj) {
+                    shellRoot.barTipWin = null;
+                }
+                tipObj.destroy();
+                Core.trimHeap();
+            }
+        }
+    }
+
     property Component shadeComp: Component {
         TopMorphShade {
             id: shadeObj
@@ -248,6 +319,9 @@ QtObject {
             onClosedDone: {
                 if (shellRoot.shadeWin === shadeObj) {
                     shellRoot.shadeWin = null;
+                }
+                if (shellRoot.activeOverlay === "") {
+                    shellRoot.pluginPopupSpec = null;
                 }
                 shadeObj.destroy();
                 Core.trimHeap();

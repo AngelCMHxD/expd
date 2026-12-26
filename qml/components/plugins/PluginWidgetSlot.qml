@@ -24,6 +24,7 @@ Item {
     readonly property bool loadFailed: hasCustomEntry && customLoader.status === Loader.Error
     readonly property int slotWidth: (host.slotRecord && host.slotRecord.width) ? Number(host.slotRecord.width) : 244
     readonly property int slotHeight: (host.slotRecord && host.slotRecord.height) ? Number(host.slotRecord.height) : 136
+    readonly property bool hasOnClick: Boolean(host.onClickArgs && host.onClickArgs.length > 0)
 
     property string _loadError: ""
 
@@ -172,6 +173,14 @@ Item {
         }
 
         Item { Layout.fillHeight: true }
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        visible: host.isAvailable && !root.hasCustomEntry && root.hasOnClick && !root.editMode
+        enabled: visible
+        cursorShape: Qt.PointingHandCursor
+        onClicked: host.api.run(host.onClickArgs)
     }
 
     // Error fallback card when custom QML fails to load

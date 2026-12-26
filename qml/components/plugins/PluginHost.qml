@@ -20,13 +20,22 @@ Item {
     property int widgetWidth: 244
     property int widgetHeight: 136
 
+    // Popover & tooltip bridge hooks (bound by PluginBarSlot)
+    property bool popupOpen: false
+    property var popupOpenFn: null
+    property var popupCloseFn: null
+    property var tooltipShowFn: null
+    property var tooltipHideFn: null
+
     readonly property var pluginsRoot: Core.plugins || ({})
-    readonly property int reloadSeq: pluginsRoot.reloadSeq !== undefined ? Number(pluginsRoot.reloadSeq) : 0
     readonly property var pluginRecord: {
         const items = pluginsRoot.items;
         if (!items || !pluginId) return null;
         return items[pluginId] || null;
     }
+    readonly property int reloadSeq: (pluginRecord && pluginRecord.reloadSeq !== undefined)
+        ? Number(pluginRecord.reloadSeq)
+        : (pluginsRoot.reloadSeq !== undefined ? Number(pluginsRoot.reloadSeq) : 0)
     readonly property bool isAvailable: Boolean(pluginRecord && pluginRecord.status === "ok" && slotRecord)
     readonly property var slotRecord: {
         if (!pluginRecord) return null;
@@ -38,6 +47,10 @@ Item {
         return null;
     }
     readonly property string entryUrl: slotRecord ? String(slotRecord.entryUrl || "") : ""
+    readonly property string popupUrl: slotRecord ? String(slotRecord.popupUrl || "") : ""
+    readonly property var onClickArgs: (slotRecord && slotRecord.onClick !== undefined && slotRecord.onClick !== null)
+        ? slotRecord.onClick
+        : []
     readonly property string effectiveInstanceId: instanceId.length > 0
         ? instanceId
         : (slotType === "bar" ? ("plugin:" + pluginId + ":" + slotId) : "")
@@ -64,7 +77,18 @@ Item {
         return out;
     }
 
+    Connections {
+        target: Core
+        function onPluginIpcEvent(pid, cmd, args) {
+            if (pid === host.pluginId && host.isAvailable) {
+                host.api.ipcCalled(cmd, args);
+            }
+        }
+    }
+
     readonly property QtObject api: QtObject {
+        signal ipcCalled(string name, var args)
+
         readonly property string id: host.pluginId
         readonly property string slotId: host.slotId
         readonly property string instanceId: host.effectiveInstanceId
@@ -72,6 +96,7 @@ Item {
             name: host.pluginRecord ? String(host.pluginRecord.name || host.pluginId) : host.pluginId,
             slotName: host.slotRecord ? String(host.slotRecord.name || host.slotId) : host.slotId,
             version: host.pluginRecord ? String(host.pluginRecord.version || "") : "",
+            icon: host.pluginRecord ? String(host.pluginRecord.icon || "") : "",
             apiVersion: host.pluginRecord ? Number(host.pluginRecord.apiVersion || 0) : 0
         })
         readonly property var config: host.mergedConfig
@@ -79,9 +104,12 @@ Item {
         readonly property string error: host.slotRecord ? String(host.slotRecord.error || "") : ""
         readonly property string cacheDir: host.pluginRecord ? String(host.pluginRecord.cacheDir || "") : ""
         readonly property string dataDir: host.pluginRecord ? String(host.pluginRecord.dataDir || "") : ""
+        readonly property bool popupOpen: host.popupOpen
         readonly property var theme: Theme
         readonly property var context: ({
             slotType: host.slotType,
+            pluginId: host.pluginId,
+            slotId: host.slotId,
             barPosition: host.barPosition,
             barHeight: host.barHeight,
             surfaceMode: host.surfaceMode,
@@ -114,7 +142,11 @@ Item {
             const list = [];
             for (let i = 0; i < args.length; i++) list.push(String(args[i]));
             if (list.length > 0) {
-                Core.dispatch("plugin.run", { args: list });
+                Core.dispatch("plugin.run", {
+                    pluginId: host.pluginId,
+                    instanceId: host.effectiveInstanceId,
+                    args: list
+                });
             }
         }
 
@@ -127,6 +159,22 @@ Item {
 
         function copyToClipboard(text) {
             Core.copyToClipboard(String(text || ""));
+        }
+
+        function openPopup() {
+            if (host.popupOpenFn) host.popupOpenFn();
+        }
+
+        function closePopup() {
+            if (host.popupCloseFn) host.popupCloseFn();
+        }
+
+        function showTooltip(text) {
+            if (host.tooltipShowFn) host.tooltipShowFn(String(text || ""));
+        }
+
+        function hideTooltip(immediate) {
+            if (host.tooltipHideFn) host.tooltipHideFn(Boolean(immediate));
         }
     }
 }

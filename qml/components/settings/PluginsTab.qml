@@ -174,12 +174,40 @@ ColumnLayout {
             readonly property bool isHealthy: status === "ok"
             readonly property var barSlots: (modelData.barSlots !== undefined && modelData.barSlots !== null) ? modelData.barSlots : []
             readonly property var widgetSlots: (modelData.widgetSlots !== undefined && modelData.widgetSlots !== null) ? modelData.widgetSlots : []
+            readonly property var ipcList: (modelData.ipc !== undefined && modelData.ipc !== null) ? modelData.ipc : []
             readonly property var schema: modelData.configSchema || ({})
             readonly property var sKeys: root.schemaKeys(schema)
+            readonly property string iconSpec: String(modelData.icon || "")
 
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
+
+                Rectangle {
+                    visible: pCard.iconSpec.length > 0
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 32
+                    radius: 10
+                    color: Theme.surfaceContainerHigh
+
+                    Image {
+                        anchors.centerIn: parent
+                        width: 20
+                        height: 20
+                        visible: pCard.iconSpec.startsWith("file://")
+                        source: pCard.iconSpec.startsWith("file://") ? pCard.iconSpec : ""
+                        fillMode: Image.PreserveAspectFit
+                    }
+
+                    Image {
+                        anchors.centerIn: parent
+                        width: 20
+                        height: 20
+                        visible: !pCard.iconSpec.startsWith("file://")
+                        source: !pCard.iconSpec.startsWith("file://") ? ("image://expressive/icon/" + encodeURIComponent(pCard.iconSpec)) : ""
+                        fillMode: Image.PreserveAspectFit
+                    }
+                }
 
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -226,6 +254,30 @@ ColumnLayout {
                         color: Theme.fgSurfaceVariant
                         font.family: Theme.fontSans
                         font.pixelSize: 11
+                    }
+                }
+
+                Rectangle {
+                    visible: pCard.isHealthy
+                    Layout.preferredHeight: 28
+                    Layout.preferredWidth: pReloadTxt.implicitWidth + 14
+                    radius: 14
+                    color: pReloadMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                    Text {
+                        id: pReloadTxt
+                        anchors.centerIn: parent
+                        text: "Reload"
+                        color: Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                    MouseArea {
+                        id: pReloadMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Core.dispatch("plugin.reload", { pluginId: pCard.pid })
                     }
                 }
 
@@ -315,6 +367,25 @@ ColumnLayout {
                             anchors.centerIn: parent
                             text: "widget: " + String(modelData.name || modelData.id || "")
                             color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontMono
+                            font.pixelSize: 10
+                        }
+                    }
+                }
+
+                Repeater {
+                    model: pCard.ipcList
+                    delegate: Rectangle {
+                        required property var modelData
+                        height: 22
+                        width: ipcTxt.implicitWidth + 14
+                        radius: 11
+                        color: Theme.alpha(Theme.tertiary, 0.16)
+                        Text {
+                            id: ipcTxt
+                            anchors.centerIn: parent
+                            text: "ipc: " + String(modelData.name || "")
+                            color: Theme.tertiary
                             font.family: Theme.fontMono
                             font.pixelSize: 10
                         }
