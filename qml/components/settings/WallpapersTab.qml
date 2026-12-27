@@ -11,6 +11,11 @@ ColumnLayout {
 
     readonly property var wp: Core.wallpaper || ({})
     readonly property var cfg: Core.config || ({})
+    readonly property var deps: Core.deps || ({})
+    readonly property var awwwDepInfo: (deps.items && deps.items.awww) ? deps.items.awww : ({})
+    readonly property bool canInstallAwww: Boolean(deps.canInstall) && Boolean(awwwDepInfo.supported)
+    readonly property bool installingAwww: String(deps.installing || "") === "awww"
+    readonly property string awwwError: (String(deps.errorDep || "") === "awww") ? String(deps.error || "") : ""
     readonly property string currentPath: String(wp.current || "")
     readonly property bool hasAwww: Boolean(wp.hasAwww)
     readonly property bool useAwww: Boolean(wp.useAwww)
@@ -83,13 +88,6 @@ ColumnLayout {
             font.family: Theme.fontSans
             font.pixelSize: 12
         }
-    }
-
-    InstallDepBanner {
-        visible: !root.hasAwww
-        message: "Install `awww` for lower memory usage with large animated GIFs/WebPs."
-        depIds: ["awww"]
-        packages: ["awww"]
     }
 
     // Current wallpaper preview
@@ -395,7 +393,9 @@ ColumnLayout {
     SettingCard {
         RowLayout {
             Layout.fillWidth: true
+            spacing: 12
             ColumnLayout {
+                Layout.fillWidth: true
                 spacing: 1
                 Text {
                     text: "Use awww daemon"
@@ -405,16 +405,96 @@ ColumnLayout {
                     font.weight: Font.Medium
                 }
                 Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
                     text: root.hasAwww
                         ? "Lower RAM for large animated GIFs/WebPs (off uses built-in renderer)"
-                        : "awww binary not found in PATH — using built-in renderer"
+                        : "Optional low-RAM backend for large animated GIFs/WebPs"
                     color: Theme.fgSurfaceVariant
                     font.family: Theme.fontSans
                     font.pixelSize: 11
                 }
+                Text {
+                    Layout.fillWidth: true
+                    visible: !root.hasAwww && (root.awwwError.length > 0 || (!root.canInstallAwww && Boolean(root.awwwDepInfo.hint)))
+                    wrapMode: Text.WordWrap
+                    text: root.awwwError.length > 0
+                        ? root.awwwError
+                        : String(root.awwwDepInfo.hint || "").replace(/`/g, "")
+                    color: root.awwwError.length > 0 ? Theme.error : Theme.alpha(Theme.fgSurfaceVariant, 0.8)
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                }
             }
-            Item { Layout.fillWidth: true }
+
+            // Compact neutral install pill when optional `awww` isn't installed
+            Rectangle {
+                visible: !root.hasAwww && root.canInstallAwww
+                Layout.preferredHeight: 28
+                Layout.preferredWidth: awwwBtnRow.implicitWidth + 18
+                radius: 14
+                opacity: (String(root.deps.installing || "").length > 0 && !root.installingAwww) ? 0.5 : 1.0
+                color: root.installingAwww
+                    ? Theme.surfaceContainerHighest
+                    : (awwwInstM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                border.width: 1
+                border.color: Theme.alpha(Theme.outlineVariant, 0.45)
+                scale: (!root.installingAwww && awwwInstM.pressed) ? 0.95 : 1.0
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                RowLayout {
+                    id: awwwBtnRow
+                    anchors.centerIn: parent
+                    spacing: 5
+
+                    Canvas {
+                        id: awwwSpin
+                        visible: root.installingAwww
+                        Layout.preferredWidth: 12
+                        Layout.preferredHeight: 12
+                        property color col: Theme.primary
+                        onColChanged: requestPaint()
+                        onVisibleChanged: if (visible) requestPaint()
+                        Component.onCompleted: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d");
+                            ctx.clearRect(0, 0, width, height);
+                            ctx.strokeStyle = col;
+                            ctx.lineWidth = 1.8;
+                            ctx.lineCap = "round";
+                            ctx.beginPath();
+                            ctx.arc(width / 2, height / 2, 4.2, 0, Math.PI * 1.45, false);
+                            ctx.stroke();
+                        }
+                        RotationAnimation on rotation {
+                            from: 0; to: 360; duration: 850
+                            loops: Animation.Infinite
+                            running: awwwSpin.visible
+                        }
+                    }
+
+                    Text {
+                        text: root.installingAwww ? "Installing…" : "Install"
+                        color: Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                }
+
+                MouseArea {
+                    id: awwwInstM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: String(root.deps.installing || "").length === 0
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: Core.dispatch("deps.install", { ids: ["awww"] })
+                }
+            }
+
             TogglePill {
+                visible: root.hasAwww
                 enabledPill: root.hasAwww
                 checked: root.hasAwww && root.useAwww
                 onToggled: Core.dispatch("wallpaper.toggleAwww", {})

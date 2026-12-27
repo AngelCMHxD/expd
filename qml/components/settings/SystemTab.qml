@@ -200,9 +200,9 @@ ColumnLayout {
 
         Repeater {
             model: [
-                { key: "awww", pkgs: ["awww"], name: "awww", role: "Animated wallpaper transitions" },
+                { key: "awww", pkgs: ["awww"], name: "awww", role: "Low-RAM animated wallpaper backend" },
                 { key: "wfRecorder", pkgs: ["wf-recorder"], name: "wf-recorder", role: "Screen recording" },
-                { key: "goa", pkgs: ["gnome-online-accounts", "gnome-online-accounts-gtk"], name: "gnome-online-accounts(-gtk)", role: "Google Calendar sync (optional)" }
+                { key: "goa", pkgs: ["gnome-online-accounts", "gnome-online-accounts-gtk"], name: "gnome-online-accounts(-gtk)", role: "Google Calendar sync" }
             ]
             delegate: ColumnLayout {
                 required property var modelData
@@ -218,22 +218,53 @@ ColumnLayout {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
-                    Rectangle { width: 8; height: 8; radius: 4; color: ok ? "#52D874" : Theme.error }
+                    Rectangle { width: 8; height: 8; radius: 4; color: ok ? "#52D874" : Theme.outlineVariant }
                     Text { text: modelData.name; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 11; font.weight: Font.Medium }
                     Text { text: modelData.role; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
                     Item { Layout.fillWidth: true }
                     Text { visible: ok; text: "Installed"; color: "#52D874"; font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.DemiBold }
                     Rectangle {
                         visible: !ok && root.canInstallDeps && supported
-                        Layout.preferredHeight: 22; Layout.preferredWidth: depInstTxt.implicitWidth + 16; radius: 11
-                        color: isInst ? Theme.surfaceContainerHighest : (depInstM.containsMouse ? Qt.lighter(Theme.error, 1.06) : Theme.error)
+                        Layout.preferredHeight: 24; Layout.preferredWidth: depBtnRow.implicitWidth + 16; radius: 12
+                        color: isInst ? Theme.surfaceContainerHighest : (depInstM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                        border.width: 1
+                        border.color: Theme.alpha(Theme.outlineVariant, 0.45)
                         opacity: (root.installingKey.length > 0 && !isInst) ? 0.5 : 1.0
-                        Text {
-                            id: depInstTxt
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        RowLayout {
+                            id: depBtnRow
                             anchors.centerIn: parent
-                            text: isInst ? "Installing…" : "Install"
-                            color: isInst ? Theme.fgSurface : Theme.fgError
-                            font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.DemiBold
+                            spacing: 5
+                            Canvas {
+                                id: depSpin
+                                visible: isInst
+                                Layout.preferredWidth: 11
+                                Layout.preferredHeight: 11
+                                property color col: Theme.primary
+                                onColChanged: requestPaint()
+                                onVisibleChanged: if (visible) requestPaint()
+                                Component.onCompleted: requestPaint()
+                                onPaint: {
+                                    const ctx = getContext("2d");
+                                    ctx.clearRect(0, 0, width, height);
+                                    ctx.strokeStyle = col;
+                                    ctx.lineWidth = 1.6;
+                                    ctx.lineCap = "round";
+                                    ctx.beginPath();
+                                    ctx.arc(width / 2, height / 2, 3.8, 0, Math.PI * 1.45, false);
+                                    ctx.stroke();
+                                }
+                                RotationAnimation on rotation {
+                                    from: 0; to: 360; duration: 850
+                                    loops: Animation.Infinite
+                                    running: depSpin.visible
+                                }
+                            }
+                            Text {
+                                text: isInst ? "Installing…" : "Install"
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.Medium
+                            }
                         }
                         MouseArea {
                             id: depInstM
@@ -245,11 +276,11 @@ ColumnLayout {
                     }
                     Text {
                         visible: !ok && (!root.canInstallDeps || !supported)
-                        text: !supported ? "Manual" : "Missing"
-                        color: Theme.error
+                        text: !supported ? "Manual" : "Not installed"
+                        color: Theme.fgSurfaceVariant
                         font.family: Theme.fontSans
                         font.pixelSize: 10
-                        font.weight: Font.DemiBold
+                        font.weight: Font.Medium
                     }
                 }
 
