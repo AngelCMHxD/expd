@@ -53,6 +53,7 @@ LayerWindow {
     ListModel { id: unpinnedModel }
 
     readonly property var allWindows: (Core.umbriel && Core.umbriel.windows) ? Core.umbriel.windows : []
+    property var lastCycledWindowByApp: ({})
 
     function syncDockModels() {
         const pins = (Core.config && Core.config.pinnedApps) ? Core.config.pinnedApps : [];
@@ -118,7 +119,23 @@ LayerWindow {
     Connections {
         target: Core
         function onConfigChanged() { dock.syncDockModels(); }
-        function onUmbrielChanged() { dock.syncDockModels(); }
+        function onUmbrielChanged() {
+            dock.syncDockModels();
+            const wins = dock.allWindows;
+            let changed = false;
+            const map = Object.assign({}, dock.lastCycledWindowByApp);
+            for (let i = 0; i < wins.length; i++) {
+                const w = wins[i];
+                if (w && (w.active || w.focused) && w.appId && !w.scratchpad) {
+                    const lo = String(w.appId).toLowerCase();
+                    if (String(map[lo] || "") !== String(w.id)) {
+                        map[lo] = String(w.id);
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) dock.lastCycledWindowByApp = map;
+        }
     }
     Component.onCompleted: syncDockModels()
 
@@ -131,6 +148,12 @@ LayerWindow {
                 out.push(w);
             }
         }
+        out.sort((a, b) => {
+            const na = Number(a.id);
+            const nb = Number(b.id);
+            if (!isNaN(na) && !isNaN(nb)) return na - nb;
+            return String(a.id).localeCompare(String(b.id));
+        });
         return out;
     }
 
@@ -143,9 +166,17 @@ LayerWindow {
     }
 
     function activeDotIdx(appId) {
+        const lo = String(appId || "").toLowerCase();
         const wins = appWindows(appId);
+        if (wins.length === 0) return -1;
         for (let i = 0; i < wins.length; i++) {
             if (wins[i].active || wins[i].focused) return Math.min(2, i);
+        }
+        const lastId = lastCycledWindowByApp[lo];
+        if (lastId !== undefined) {
+            for (let i = 0; i < wins.length; i++) {
+                if (String(wins[i].id) === String(lastId)) return Math.min(2, i);
+            }
         }
         return 0;
     }

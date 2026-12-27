@@ -1851,16 +1851,20 @@ pub extern "C" fn es_core_dispatch(
                     .filter(|w| w.scratchpad.is_empty() && w.app_id.eq_ignore_ascii_case(app_id))
                     .cloned()
                     .collect();
-                wins.sort_by(|a, b| a.id.cmp(&b.id));
+                wins.sort_by(|a, b| match (a.id.parse::<u64>(), b.id.parse::<u64>()) {
+                    (Ok(na), Ok(nb)) => na.cmp(&nb),
+                    _ => a.id.cmp(&b.id),
+                });
                 if !wins.is_empty() {
-                    let cur_idx = wins.iter().position(|w| w.active).or_else(|| {
-                        let last = core.last_cycled.lock().ok()?.get(app_id).cloned()?;
+                    let app_key = app_id.to_lowercase();
+                    let cur_idx = wins.iter().position(|w| w.active || w.focused).or_else(|| {
+                        let last = core.last_cycled.lock().ok()?.get(&app_key).cloned()?;
                         wins.iter().position(|w| w.id == last)
                     });
                     let next_idx = cur_idx.map(|i| (i + 1) % wins.len()).unwrap_or(0);
                     let target_id = wins[next_idx].id.clone();
                     if let Ok(mut m) = core.last_cycled.lock() {
-                        m.insert(app_id.to_string(), target_id.clone());
+                        m.insert(app_key, target_id.clone());
                     }
                     h.spawn(async move {
                         let _ = umbriel::focus_window(&target_id).await;
