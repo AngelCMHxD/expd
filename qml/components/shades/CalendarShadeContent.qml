@@ -54,6 +54,56 @@ Item {
     readonly property bool calConnected: Boolean(Core.calendar && Core.calendar.connected)
     readonly property bool calSyncing: Boolean(Core.calendar && Core.calendar.syncing)
 
+    property bool composerOpen: false
+    property bool composerAllDay: true
+
+    readonly property string selectedDateKey: dateKey(viewYear, viewMonth, effectiveDay > 0 ? effectiveDay : 1)
+
+    function openComposer() {
+        if (!calConnected) {
+            Core.dispatch("calendar.openCreate", { date: selectedDateKey, allDay: true });
+            return;
+        }
+        composerOpen = !composerOpen;
+        if (composerOpen) {
+            composerFocusTimer.restart();
+        }
+    }
+
+    function submitNewEvent() {
+        const title = evTitleInput.text.trim();
+        if (!title) return;
+        Core.dispatch("calendar.createEvent", {
+            summary: title,
+            date: selectedDateKey,
+            allDay: composerAllDay,
+            startTime: evStartInput.text.trim() || "09:00",
+            endTime: evEndInput.text.trim() || "10:00",
+            location: evLocInput.text.trim()
+        });
+        evTitleInput.text = "";
+        evLocInput.text = "";
+        composerOpen = false;
+    }
+
+    function openInGoogleCalendar() {
+        Core.dispatch("calendar.openCreate", {
+            summary: evTitleInput.text.trim(),
+            date: selectedDateKey,
+            allDay: composerAllDay,
+            startTime: evStartInput.text.trim() || "09:00",
+            endTime: evEndInput.text.trim() || "10:00",
+            location: evLocInput.text.trim()
+        });
+        composerOpen = false;
+    }
+
+    Timer {
+        id: composerFocusTimer
+        interval: 40
+        onTriggered: evTitleInput.forceActiveFocus()
+    }
+
     function dateKey(y, m, d) {
         return y + "-" + String(m + 1).padStart(2, "0") + "-" + String(d).padStart(2, "0");
     }
@@ -111,6 +161,8 @@ Item {
             agendaCol.opacity = 1.0;
             agendaSlide.x = 0;
             Core.dispatch("calendar.refresh");
+        } else {
+            composerOpen = false;
         }
     }
 
@@ -456,6 +508,32 @@ Item {
                 Layout.preferredWidth: 24
                 Layout.preferredHeight: 24
                 radius: 12
+                color: root.composerOpen
+                    ? Theme.primaryContainer
+                    : (addEvM.containsMouse ? Theme.surfaceContainerHighest : "transparent")
+                scale: addEvM.pressed ? 0.88 : 1.0
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                Text {
+                    anchors.centerIn: parent
+                    text: root.composerOpen ? "󰅖" : "󰐕"
+                    color: root.composerOpen ? Theme.fgPrimaryContainer : Theme.primary
+                    font.family: Theme.fontMono
+                    font.pixelSize: 13
+                }
+                MouseArea {
+                    id: addEvM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.openComposer()
+                }
+            }
+
+            Rectangle {
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
+                radius: 12
                 color: syncM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
                 Text {
                     anchors.centerIn: parent
@@ -470,6 +548,256 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: Core.dispatch("calendar.refresh")
+                }
+            }
+        }
+
+        // Inline Quick-Add Event Composer (creates directly in Google Calendar via GOA)
+        Rectangle {
+            visible: root.calConnected && root.composerOpen
+            Layout.fillWidth: true
+            Layout.preferredHeight: composerCol.implicitHeight + 20
+            radius: 16
+            color: Theme.surfaceContainerHigh
+            border.width: 1
+            border.color: Theme.alpha(Theme.primary, 0.35)
+
+            ColumnLayout {
+                id: composerCol
+                anchors.fill: parent
+                anchors.margins: 10
+                spacing: 8
+
+                // Title input
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 32
+                    radius: 10
+                    color: Theme.surfaceContainerHighest
+                    border.width: evTitleInput.activeFocus ? 1.5 : 0
+                    border.color: Theme.primary
+
+                    TextInput {
+                        id: evTitleInput
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Theme.fgSurface
+                        selectionColor: Theme.primaryContainer
+                        selectedTextColor: Theme.fgPrimaryContainer
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        clip: true
+                        Keys.onReturnPressed: root.submitNewEvent()
+                        Keys.onEnterPressed: root.submitNewEvent()
+                        Keys.onEscapePressed: root.composerOpen = false
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: evTitleInput.text.length === 0
+                            text: "New event title..."
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+
+                // All-day toggle + optional HH:MM range
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Rectangle {
+                        Layout.preferredHeight: 26
+                        Layout.preferredWidth: allDayTxt.implicitWidth + 16
+                        radius: 13
+                        color: root.composerAllDay ? Theme.primaryContainer : Theme.surfaceContainerHighest
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        Text {
+                            id: allDayTxt
+                            anchors.centerIn: parent
+                            text: root.composerAllDay ? "All day" : "Timed"
+                            color: root.composerAllDay ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.composerAllDay = !root.composerAllDay
+                        }
+                    }
+
+                    Rectangle {
+                        visible: !root.composerAllDay
+                        Layout.preferredWidth: 58
+                        Layout.preferredHeight: 26
+                        radius: 8
+                        color: Theme.surfaceContainerHighest
+                        border.width: evStartInput.activeFocus ? 1 : 0
+                        border.color: Theme.primary
+
+                        TextInput {
+                            id: evStartInput
+                            anchors.fill: parent
+                            horizontalAlignment: TextInput.AlignHCenter
+                            verticalAlignment: TextInput.AlignVCenter
+                            text: "09:00"
+                            maximumLength: 5
+                            color: Theme.fgSurface
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                            Keys.onReturnPressed: root.submitNewEvent()
+                            Keys.onEscapePressed: root.composerOpen = false
+                        }
+                    }
+
+                    Text {
+                        visible: !root.composerAllDay
+                        text: "–"
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                    }
+
+                    Rectangle {
+                        visible: !root.composerAllDay
+                        Layout.preferredWidth: 58
+                        Layout.preferredHeight: 26
+                        radius: 8
+                        color: Theme.surfaceContainerHighest
+                        border.width: evEndInput.activeFocus ? 1 : 0
+                        border.color: Theme.primary
+
+                        TextInput {
+                            id: evEndInput
+                            anchors.fill: parent
+                            horizontalAlignment: TextInput.AlignHCenter
+                            verticalAlignment: TextInput.AlignVCenter
+                            text: "10:00"
+                            maximumLength: 5
+                            color: Theme.fgSurface
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                            Keys.onReturnPressed: root.submitNewEvent()
+                            Keys.onEscapePressed: root.composerOpen = false
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+                }
+
+                // Optional location input
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 28
+                    radius: 9
+                    color: Theme.surfaceContainerHighest
+                    border.width: evLocInput.activeFocus ? 1 : 0
+                    border.color: Theme.primary
+
+                    TextInput {
+                        id: evLocInput
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Theme.fgSurface
+                        selectionColor: Theme.primaryContainer
+                        selectedTextColor: Theme.fgPrimaryContainer
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        clip: true
+                        Keys.onReturnPressed: root.submitNewEvent()
+                        Keys.onEnterPressed: root.submitNewEvent()
+                        Keys.onEscapePressed: root.composerOpen = false
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: evLocInput.text.length === 0
+                            text: "Location (optional)..."
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                        }
+                    }
+                }
+
+                // Actions: Open in Google Calendar + Save directly
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Rectangle {
+                        Layout.preferredHeight: 26
+                        Layout.preferredWidth: gcalRow.implicitWidth + 14
+                        radius: 13
+                        color: gcalM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+
+                        RowLayout {
+                            id: gcalRow
+                            anchors.centerIn: parent
+                            spacing: 4
+                            Text {
+                                text: "Google"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                                font.weight: Font.Medium
+                            }
+                            Text {
+                                text: "󰏌"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontMono
+                                font.pixelSize: 11
+                            }
+                        }
+
+                        MouseArea {
+                            id: gcalM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.openInGoogleCalendar()
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Rectangle {
+                        readonly property bool canSave: evTitleInput.text.trim().length > 0
+                        Layout.preferredHeight: 28
+                        Layout.preferredWidth: saveEvTxt.implicitWidth + 22
+                        radius: 14
+                        color: canSave ? Theme.primary : Theme.surfaceContainerHighest
+                        opacity: canSave ? 1.0 : 0.55
+                        scale: saveEvM.pressed ? 0.94 : 1.0
+                        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        Text {
+                            id: saveEvTxt
+                            anchors.centerIn: parent
+                            text: "Add event"
+                            color: parent.canSave ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+
+                        MouseArea {
+                            id: saveEvM
+                            anchors.fill: parent
+                            enabled: parent.canSave
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: root.submitNewEvent()
+                        }
+                    }
                 }
             }
         }

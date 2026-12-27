@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration as ChronoDuration, Local};
+use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -49,6 +49,19 @@ impl CalendarState {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct NewCalendarEvent {
+    pub summary: String,
+    /// `YYYY-MM-DD`
+    pub date: String,
+    pub all_day: bool,
+    /// `HH:MM` (used when `all_day == false`)
+    pub start_time: String,
+    /// `HH:MM` (used when `all_day == false`)
+    pub end_time: String,
+    pub location: String,
+}
+
 pub struct CalendarHandle {
     pub state_rx: watch::Receiver<CalendarState>,
     refresh_tx: mpsc::UnboundedSender<()>,
@@ -58,6 +71,199 @@ impl CalendarHandle {
     pub fn refresh_now(&self) {
         let _ = self.refresh_tx.send(());
     }
+
+    /// Create an event directly in the user's primary Google Calendar via the
+    /// GNOME Online Accounts OAuth2 token, then refresh the agenda immediately.
+    /// Falls back to opening the pre-filled Google Calendar web composer if the
+    /// API request fails (e.g. offline or read-only token).
+    pub fn create_event(&self, rt: &tokio::runtime::Handle, ev: NewCalendarEvent) {
+        let refresh_tx = self.refresh_tx.clone();
+        rt.spawn(async move {
+            match create_goa_event(&ev).await {
+                Ok(()) => {
+                    tracing::info!("calendar: created event '{}' on {}", ev.summary, ev.date);
+                    let _ = refresh_tx.send(());
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        "calendar: direct API create failed ({err}), opening Google Calendar web"
+                    );
+                    open_google_calendar_create(&ev);
+                }
+            }
+        });
+    }
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn normalize_hhmm(raw: &str, fallback: &str) -> String {
+    let parts: Vec<&str> = raw.trim().split(':').collect();
+    if parts.len() == 2
+        && let (Ok(h), Ok(m)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>())
+        && h < 24
+        && m < 60
+    {
+        return format!("{h:02}:{m:02}");
+    }
+    fallback.to_string()
+}
+
+pub fn open_google_calendar_create(ev: &NewCalendarEvent) {
+    let base = NaiveDate::parse_from_str(&ev.date, "%Y-%m-%d")
+        .unwrap_or_else(|_| Local::now().date_naive());
+    let dates_param = if ev.all_day {
+        let next = base + ChronoDuration::days(1);
+        format!("{}/{}", base.format("%Y%m%d"), next.format("%Y%m%d"))
+    } else {
+        let st = normalize_hhmm(&ev.start_time, "09:00").replace(':', "");
+        let et = normalize_hhmm(&ev.end_time, "10:00").replace(':', "");
+        let d = base.format("%Y%m%d");
+        format!("{d}T{st}00/{d}T{et}00")
+    };
+
+    let mut url = format!(
+        "https://calendar.google.com/calendar/render?action=TEMPLATE&dates={dates_param}"
+    );
+    if !ev.summary.is_empty() {
+        url.push_str("&text=");
+        url.push_str(&url_encode(&ev.summary));
+    }
+    if !ev.location.is_empty() {
+        url.push_str("&location=");
+        url.push_str(&url_encode(&ev.location));
+    }
+
+    let _ = std::process::Command::new("xdg-open")
+        .arg(&url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+async fn get_goa_token() -> anyhow::Result<Option<(String, String)>> {
+    let conn = Connection::session().await?;
+    let om = Proxy::new(
+        &conn,
+        "org.gnome.OnlineAccounts",
+        "/org/gnome/OnlineAccounts",
+        "org.freedesktop.DBus.ObjectManager",
+    )
+    .await?;
+
+    let Ok(objects) = om.call::<_, _, ManagedObjects>("GetManagedObjects", &()).await else {
+        return Ok(None);
+    };
+
+    let mut target_path: Option<String> = None;
+    let mut email = String::new();
+
+    for (path, ifaces) in &objects {
+        if let Some(acct) = ifaces.get("org.gnome.OnlineAccounts.Account") {
+            let provider = acct
+                .get("ProviderType")
+                .and_then(|v| match &**v {
+                    Value::Str(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("");
+            let cal_disabled = acct
+                .get("CalendarDisabled")
+                .map(|v| matches!(&**v, Value::Bool(true)))
+                .unwrap_or(false);
+            if provider == "google"
+                && !cal_disabled
+                && ifaces.contains_key("org.gnome.OnlineAccounts.OAuth2Based")
+            {
+                target_path = Some(path.as_str().to_string());
+                email = acct
+                    .get("PresentationIdentity")
+                    .and_then(|v| match &**v {
+                        Value::Str(s) => Some(s.as_str().to_string()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                break;
+            }
+        }
+    }
+
+    let Some(acct_path) = target_path else {
+        return Ok(None);
+    };
+
+    let oauth = Proxy::new(
+        &conn,
+        "org.gnome.OnlineAccounts",
+        acct_path.as_str(),
+        "org.gnome.OnlineAccounts.OAuth2Based",
+    )
+    .await?;
+    let (token, _expires): (String, i32) = oauth.call("GetAccessToken", &()).await?;
+    Ok(Some((token, email)))
+}
+
+async fn create_goa_event(ev: &NewCalendarEvent) -> anyhow::Result<()> {
+    let Some((token, _email)) = get_goa_token().await? else {
+        anyhow::bail!("no Google Online Account configured");
+    };
+
+    let base = NaiveDate::parse_from_str(&ev.date, "%Y-%m-%d")?;
+    let mut body = serde_json::json!({
+        "summary": ev.summary,
+    });
+    if !ev.location.is_empty() {
+        body["location"] = serde_json::json!(ev.location);
+    }
+
+    if ev.all_day {
+        let next = base + ChronoDuration::days(1);
+        body["start"] = serde_json::json!({ "date": base.format("%Y-%m-%d").to_string() });
+        body["end"] = serde_json::json!({ "date": next.format("%Y-%m-%d").to_string() });
+    } else {
+        let start_hhmm = normalize_hhmm(&ev.start_time, "09:00");
+        let mut end_hhmm = normalize_hhmm(&ev.end_time, "10:00");
+        if end_hhmm <= start_hhmm {
+            let sh: u32 = start_hhmm[0..2].parse().unwrap_or(9);
+            let sm: u32 = start_hhmm[3..5].parse().unwrap_or(0);
+            let eh = (sh + 1).min(23);
+            let em = if sh == 23 { 59 } else { sm };
+            end_hhmm = format!("{eh:02}:{em:02}");
+        }
+        let offset = Local::now().offset().to_string();
+        let d = base.format("%Y-%m-%d");
+        body["start"] = serde_json::json!({ "dateTime": format!("{d}T{start_hhmm}:00{offset}") });
+        body["end"] = serde_json::json!({ "dateTime": format!("{d}T{end_hhmm}:00{offset}") });
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()?;
+    let resp = client
+        .post("https://www.googleapis.com/calendar/v3/calendars/primary/events")
+        .bearer_auth(&token)
+        .json(&body)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        anyhow::bail!("HTTP {status}: {text}");
+    }
+    Ok(())
 }
 
 fn cache_path() -> PathBuf {

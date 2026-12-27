@@ -1527,6 +1527,101 @@ pub extern "C" fn es_core_dispatch(
 
         // Calendar
         "calendar.refresh" => core.calendar.refresh_now(),
+        "calendar.createEvent" => {
+            let summary = payload
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let date = payload
+                .get("date")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let all_day = payload
+                .get("allDay")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let start_time = payload
+                .get("startTime")
+                .and_then(Value::as_str)
+                .unwrap_or("09:00")
+                .trim()
+                .to_string();
+            let end_time = payload
+                .get("endTime")
+                .and_then(Value::as_str)
+                .unwrap_or("10:00")
+                .trim()
+                .to_string();
+            let location = payload
+                .get("location")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !summary.is_empty() && !date.is_empty() {
+                core.calendar.create_event(
+                    h,
+                    expressive_core::calendar::NewCalendarEvent {
+                        summary,
+                        date,
+                        all_day,
+                        start_time,
+                        end_time,
+                        location,
+                    },
+                );
+            }
+        }
+        "calendar.openCreate" => {
+            let summary = payload
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let date = payload
+                .get("date")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let all_day = payload
+                .get("allDay")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let start_time = payload
+                .get("startTime")
+                .and_then(Value::as_str)
+                .unwrap_or("09:00")
+                .trim()
+                .to_string();
+            let end_time = payload
+                .get("endTime")
+                .and_then(Value::as_str)
+                .unwrap_or("10:00")
+                .trim()
+                .to_string();
+            let location = payload
+                .get("location")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            expressive_core::calendar::open_google_calendar_create(
+                &expressive_core::calendar::NewCalendarEvent {
+                    summary,
+                    date,
+                    all_day,
+                    start_time,
+                    end_time,
+                    location,
+                },
+            );
+        }
 
         // Theme
         "theme.toggleDark" => {
