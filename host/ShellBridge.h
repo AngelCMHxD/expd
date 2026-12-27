@@ -40,6 +40,7 @@ class ShellBridge : public QObject
     Q_PROPERTY(QVariantMap emojiResults READ emojiResults NOTIFY emojiResultsChanged)
     Q_PROPERTY(QVariantMap lockState READ lockState NOTIFY lockStateChanged)
     Q_PROPERTY(QVariantMap plugins READ plugins NOTIFY pluginsChanged)
+    Q_PROPERTY(QVariantMap sounds READ sounds NOTIFY soundsChanged)
 
 public:
     explicit ShellBridge(bool sideBySide, QObject *parent = nullptr);
@@ -76,8 +77,10 @@ public:
     QVariantMap emojiResults() const { return m_emojiResults; }
     QVariantMap lockState() const { return m_lockState; }
     QVariantMap plugins() const { return m_plugins; }
+    QVariantMap sounds() const { return m_sounds; }
 
     Q_INVOKABLE void dispatch(const QString &action, const QVariantMap &payload = {});
+    Q_INVOKABLE void playSound(const QString &event, double value = 0.0) const;
     Q_INVOKABLE QString resolveIcon(const QString &appId) const;
     Q_INVOKABLE void copyToClipboard(const QString &text) const;
     Q_INVOKABLE bool captureFreeze(const QString &tmpPath);
@@ -121,6 +124,7 @@ signals:
     void emojiResultsChanged();
     void lockStateChanged();
     void pluginsChanged();
+    void soundsChanged();
 
     void ipcCommand(const QString &command);
     void pluginIpcEvent(const QString &pluginId, const QString &command, const QStringList &args);
@@ -170,6 +174,7 @@ private:
     QVariantMap m_emojiResults;
     QVariantMap m_lockState;
     QVariantMap m_plugins;
+    QVariantMap m_sounds;
     QImage m_frozenFrame;
     QRect m_virtualBounds;
 };

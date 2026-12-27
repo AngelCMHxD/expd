@@ -35,6 +35,9 @@ EsCore *es_core_start(EsEventCallback cb, void *user_data);
 /// Dispatch a QML action + JSON payload to the Rust backend.
 void es_core_dispatch(EsCore *core, const char *action, const char *payload_json);
 
+/// Fast-path UI sound trigger (zero JSON allocation overhead for sliders & clicks).
+void es_core_play_sound(EsCore *core, const char *event, double value);
+
 /// Fetch raw RGBA8 pixel buffer for `tray/<key>` or `notif/<id>`.
 /// Returns 0 if found (caller MUST release `out->rgba_ptr` via `es_free_bytes`).
 int es_core_get_image(EsCore *core, const char *key, EsImageOut *out);

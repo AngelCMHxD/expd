@@ -161,6 +161,9 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "plugins") {
         m_plugins = doc.object().toVariantMap();
         emit pluginsChanged();
+    } else if (topic == "sounds") {
+        m_sounds = doc.object().toVariantMap();
+        emit soundsChanged();
     } else if (topic == "toast") {
         emit toastEvent(doc.object().toVariantMap());
     } else if (topic == "trayMenu") {
@@ -197,6 +200,15 @@ void ShellBridge::dispatch(const QString &action, const QVariantMap &payload)
     const QByteArray jsonBytes =
         QJsonDocument(QJsonObject::fromVariantMap(payload)).toJson(QJsonDocument::Compact);
     es_core_dispatch(m_core, actBytes.constData(), jsonBytes.constData());
+}
+
+void ShellBridge::playSound(const QString &event, double value) const
+{
+    if (!m_core || event.isEmpty()) {
+        return;
+    }
+    const QByteArray evBytes = event.toUtf8();
+    es_core_play_sound(m_core, evBytes.constData(), value);
 }
 
 QString ShellBridge::resolveIcon(const QString &appId) const

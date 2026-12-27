@@ -1,0 +1,2079 @@
+use crate::config::{SoundEventsConfig, SoundsConfig};
+use pipewire as pw;
+use pw::properties::properties;
+use pw::spa;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+use tokio::sync::watch;
+use tracing::{info, warn};
+
+pub const SAMPLE_RATE: u32 = 48_000;
+const SR_F: f32 = SAMPLE_RATE as f32;
+const CHANNELS: usize = 2;
+const MAX_VOICES: usize = 24;
+const TRIGGER_RING_CAP: usize = 64;
+const MAX_CUSTOM_SAMPLE_FRAMES: usize = (SAMPLE_RATE as usize) * 3; // cap custom clips at 3s
+const SLIDER_RATE_LIMIT_MS: u64 = 30;
+
+pub const BUILTIN_PROFILES: &[&str] = &["tactile", "expressive", "minimal", "mechanical"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SoundProfile {
+    Tactile = 0,
+    Expressive = 1,
+    Minimal = 2,
+    Mechanical = 3,
+}
+
+impl SoundProfile {
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "expressive" | "glass" | "m3e" => Self::Expressive,
+            "minimal" | "soft" => Self::Minimal,
+            "mechanical" | "mech" => Self::Mechanical,
+            _ => Self::Tactile,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Expressive,
+            2 => Self::Minimal,
+            3 => Self::Mechanical,
+            _ => Self::Tactile,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CustomSlot {
+    MouseClick,
+    KeyPress,
+    PanelOpen,
+    PanelClose,
+    TileClick,
+    SliderTick,
+    ToggleOn,
+    ToggleOff,
+    Button,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyKind {
+    Normal,
+    SpaceEnter,
+    BackEsc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SoundTrigger {
+    MouseClick { down: bool },
+    KeyPress { kind: KeyKind },
+    PanelExpand,
+    PanelCollapse,
+    TileClick,
+    SliderDrag { value: f32 },
+    ToggleSwitch { on: bool },
+    SettingsButton,
+}
+
+impl SoundTrigger {
+    fn custom_slot(self) -> Option<CustomSlot> {
+        match self {
+            Self::MouseClick { down: true } => Some(CustomSlot::MouseClick),
+            Self::MouseClick { down: false } => None,
+            Self::KeyPress { .. } => Some(CustomSlot::KeyPress),
+            Self::PanelExpand => Some(CustomSlot::PanelOpen),
+            Self::PanelCollapse => Some(CustomSlot::PanelClose),
+            Self::TileClick => Some(CustomSlot::TileClick),
+            Self::SliderDrag { .. } => Some(CustomSlot::SliderTick),
+            Self::ToggleSwitch { on: true } => Some(CustomSlot::ToggleOn),
+            Self::ToggleSwitch { on: false } => Some(CustomSlot::ToggleOff),
+            Self::SettingsButton => Some(CustomSlot::Button),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SoundsStatus {
+    pub evdev_available: bool,
+    pub evdev_permission_denied: bool,
+    pub evdev_device_count: usize,
+    pub custom_packs: Vec<String>,
+    pub stream_running: bool,
+    pub muted_by_fullscreen: bool,
+    pub muted_by_dnd: bool,
+}
+
+/// Decoded stereo PCM sample buffer cached in memory (48 kHz stereo f32).
+#[derive(Debug)]
+pub struct DecodedSample {
+    pub frames: Vec<[f32; 2]>,
+}
+
+#[derive(Debug, Default)]
+pub struct CustomPackCache {
+    pub clips: HashMap<CustomSlot, Arc<DecodedSample>>,
+}
+
+/// Shared lock-free / try-lock RT state bridged between control/evdev threads and PipeWire callback.
+pub(crate) struct RtShared {
+    volume_bits: AtomicU32,
+    effective_muted: AtomicBool,
+    profile_id: AtomicU8,
+    mouse_move_enabled: AtomicBool,
+    /// Mouse velocity accumulator in tenths of a count (lock-free between evdev and RT callback).
+    mouse_dx_tenths: AtomicI32,
+    mouse_dy_tenths: AtomicI32,
+    triggers: Mutex<TriggerRing>,
+    pack_gen: AtomicU64,
+    pack_slot: Mutex<Arc<CustomPackCache>>,
+    /// Old `Arc<CustomPackCache>` returned from RT callback so deallocation happens off-RT.
+    retired_packs: Mutex<Vec<Arc<CustomPackCache>>>,
+}
+
+struct TriggerRing {
+    buf: [Option<SoundTrigger>; TRIGGER_RING_CAP],
+    head: usize,
+    len: usize,
+}
+
+impl TriggerRing {
+    fn new() -> Self {
+        Self {
+            buf: [None; TRIGGER_RING_CAP],
+            head: 0,
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, item: SoundTrigger) {
+        if self.len == TRIGGER_RING_CAP {
+            self.head = (self.head + 1) % TRIGGER_RING_CAP;
+            self.len -= 1;
+        }
+        let tail = (self.head + self.len) % TRIGGER_RING_CAP;
+        self.buf[tail] = Some(item);
+        self.len += 1;
+    }
+
+    fn drain_into(&mut self, out: &mut [Option<SoundTrigger>; TRIGGER_RING_CAP]) -> usize {
+        let mut count = 0;
+        while self.len > 0 {
+            out[count] = self.buf[self.head].take();
+            self.head = (self.head + 1) % TRIGGER_RING_CAP;
+            self.len -= 1;
+            count += 1;
+        }
+        count
+    }
+}
+
+impl RtShared {
+    fn new(cfg: &SoundsConfig) -> Self {
+        Self {
+            volume_bits: AtomicU32::new((cfg.volume.clamp(0.0, 1.0) as f32).to_bits()),
+            effective_muted: AtomicBool::new(false),
+            profile_id: AtomicU8::new(SoundProfile::from_name(&cfg.profile) as u8),
+            mouse_move_enabled: AtomicBool::new(cfg.events.mouse_move),
+            mouse_dx_tenths: AtomicI32::new(0),
+            mouse_dy_tenths: AtomicI32::new(0),
+            triggers: Mutex::new(TriggerRing::new()),
+            pack_gen: AtomicU64::new(0),
+            pack_slot: Mutex::new(Arc::new(CustomPackCache::default())),
+            retired_packs: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn push_trigger(&self, trigger: SoundTrigger) {
+        if self.effective_muted.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Ok(mut ring) = self.triggers.lock() {
+            ring.push(trigger);
+        }
+    }
+
+    pub(crate) fn add_mouse_delta_tenths(&self, dx_tenths: i32, dy_tenths: i32) {
+        if !self.mouse_move_enabled.load(Ordering::Relaxed)
+            || self.effective_muted.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        if dx_tenths != 0 {
+            self.mouse_dx_tenths.fetch_add(dx_tenths, Ordering::Relaxed);
+        }
+        if dy_tenths != 0 {
+            self.mouse_dy_tenths.fetch_add(dy_tenths, Ordering::Relaxed);
+        }
+    }
+
+    fn set_pack(&self, cache: Arc<CustomPackCache>) {
+        if let Ok(mut slot) = self.pack_slot.lock() {
+            *slot = cache;
+            self.pack_gen.fetch_add(1, Ordering::Release);
+        }
+        if let Ok(mut trash) = self.retired_packs.lock() {
+            trash.clear();
+        }
+    }
+}
+
+// ============================================================================
+// Fast Lock-Free PRNG & DSP Primitives (Zero Allocations)
+// ============================================================================
+
+#[derive(Clone, Copy)]
+struct XorShift64(u64);
+
+impl XorShift64 {
+    fn new(seed: u64) -> Self {
+        Self(if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed })
+    }
+
+    #[inline]
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    /// Uniform float in `[-1.0, 1.0]`.
+    #[inline]
+    fn next_bipolar(&mut self) -> f32 {
+        let u = (self.next_u64() >> 40) as f32 / ((1u32 << 24) as f32);
+        u * 2.0 - 1.0
+    }
+
+    /// Multiplicative jitter `1.0 + [-pct, +pct]`.
+    #[inline]
+    fn jitter(&mut self, pct: f32) -> f32 {
+        1.0 + self.next_bipolar() * pct
+    }
+}
+
+/// Andrew Simper / Cytomic TPT 2-pole State Variable Filter — unconditionally stable under modulation.
+#[derive(Clone, Copy, Default)]
+struct Svf {
+    ic1eq: f32,
+    ic2eq: f32,
+    k: f32,
+    a1: f32,
+    a2: f32,
+    a3: f32,
+}
+
+impl Svf {
+    fn new(cutoff_hz: f32, q: f32) -> Self {
+        let mut s = Self::default();
+        s.set(cutoff_hz, q);
+        s
+    }
+
+    fn set(&mut self, cutoff_hz: f32, q: f32) {
+        let fc = cutoff_hz.clamp(25.0, SR_F * 0.43);
+        let g = (std::f32::consts::PI * fc / SR_F).tan();
+        let k = 1.0 / q.clamp(0.35, 16.0);
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        let a3 = g * a2;
+        self.k = k;
+        self.a1 = a1;
+        self.a2 = a2;
+        self.a3 = a3;
+    }
+
+    #[inline]
+    fn tick(&mut self, v0: f32) -> (f32, f32, f32) {
+        let v3 = v0 - self.ic2eq;
+        let v1 = self.a1 * self.ic1eq + self.a2 * v3;
+        let v2 = self.ic2eq + self.a2 * self.ic1eq + self.a3 * v3;
+        self.ic1eq = 2.0 * v1 - self.ic1eq;
+        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        let low = v2;
+        let band = v1;
+        let high = v0 - self.k * v1 - v2;
+        (low, band, high)
+    }
+
+    fn reset(&mut self) {
+        self.ic1eq = 0.0;
+        self.ic2eq = 0.0;
+    }
+}
+
+/// Paul Kellet 7-pole pink noise + leaky-integrator brown noise for warm organic spectra.
+#[derive(Clone, Copy, Default)]
+struct WarmNoise {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    b3: f32,
+    b4: f32,
+    b5: f32,
+    b6: f32,
+    brown: f32,
+}
+
+impl WarmNoise {
+    #[inline]
+    fn tick_pink(&mut self, white: f32) -> f32 {
+        self.b0 = 0.99886 * self.b0 + white * 0.0555179;
+        self.b1 = 0.99332 * self.b1 + white * 0.0750759;
+        self.b2 = 0.96900 * self.b2 + white * 0.1538520;
+        self.b3 = 0.86650 * self.b3 + white * 0.3104856;
+        self.b4 = 0.55000 * self.b4 + white * 0.5329522;
+        self.b5 = -0.7616 * self.b5 - white * 0.0168980;
+        let pink = self.b0 + self.b1 + self.b2 + self.b3 + self.b4 + self.b5 + self.b6 + white * 0.5362;
+        self.b6 = white * 0.115926;
+        pink * 0.11
+    }
+
+    #[inline]
+    fn tick_warm(&mut self, white: f32) -> f32 {
+        let pink = self.tick_pink(white);
+        self.brown = (self.brown * 0.991 + white * 0.085).clamp(-1.0, 1.0);
+        pink * 0.54 + self.brown * 0.46
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// First-order DC blocker (~18 Hz) to guarantee zero DC offset on the master bus.
+#[derive(Clone, Copy, Default)]
+struct DcBlocker {
+    x1: f32,
+    y1: f32,
+}
+
+impl DcBlocker {
+    #[inline]
+    fn tick(&mut self, x: f32) -> f32 {
+        let y = x - self.x1 + 0.9975 * self.y1;
+        self.x1 = x;
+        self.y1 = y;
+        y
+    }
+}
+
+// ============================================================================
+// Continuous Wood-Surface Cursor Glide Synthesizer (`mouseMove`)
+// ============================================================================
+
+struct WoodGlideSynth {
+    noise_l: WarmNoise,
+    noise_r: WarmNoise,
+    primary_l: Svf,
+    primary_r: Svf,
+    body_l: Svf,
+    body_r: Svf,
+    low_warmth: Svf,
+    satin_l: Svf,
+    satin_r: Svf,
+    post_lp_l: Svf,
+    post_lp_r: Svf,
+    vel_env: f32,
+    target_vel: f32,
+    grain_phase: f32,
+    active: bool,
+}
+
+impl WoodGlideSynth {
+    fn new() -> Self {
+        Self {
+            noise_l: WarmNoise::default(),
+            noise_r: WarmNoise::default(),
+            primary_l: Svf::new(420.0, 1.6),
+            primary_r: Svf::new(420.0, 1.6),
+            body_l: Svf::new(430.0, 2.3),
+            body_r: Svf::new(430.0, 2.3),
+            low_warmth: Svf::new(195.0, 1.3),
+            satin_l: Svf::new(2800.0, 1.1),
+            satin_r: Svf::new(2800.0, 1.1),
+            post_lp_l: Svf::new(3600.0, 0.707),
+            post_lp_r: Svf::new(3600.0, 0.707),
+            vel_env: 0.0,
+            target_vel: 0.0,
+            grain_phase: 0.0,
+            active: false,
+        }
+    }
+
+    fn update_block(&mut self, dx_tenths: i32, dy_tenths: i32, n_frames: usize, enabled: bool, profile: SoundProfile) {
+        let dt = (n_frames as f32 / SR_F).max(0.0005);
+        if !enabled {
+            self.target_vel = 0.0;
+        } else {
+            let dx = dx_tenths as f32 * 0.1;
+            let dy = dy_tenths as f32 * 0.1;
+            let dist = dx.hypot(dy);
+            let speed_cps = dist / dt;
+            // Deadzone suppresses sensor micro-jitter and idle desk vibrations.
+            const DEADZONE_CPS: f32 = 42.0;
+            if speed_cps <= DEADZONE_CPS {
+                self.target_vel = 0.0;
+            } else {
+                self.target_vel = ((speed_cps - DEADZONE_CPS) / 2200.0).clamp(0.0, 2.6);
+            }
+        }
+
+        if self.target_vel > 0.0 {
+            self.active = true;
+        }
+        if !self.active {
+            return;
+        }
+
+        // Advance subtle wood-grain modulation LFO only while moving.
+        self.grain_phase += dt * (2.6 + self.vel_env * 5.2);
+        if self.grain_phase > std::f32::consts::TAU {
+            self.grain_phase -= std::f32::consts::TAU;
+        }
+        let grain_mod = 1.0 + 0.032 * self.grain_phase.sin();
+
+        let v_comp = ((1.0f32 + 4.8 * self.vel_env).ln() / (1.0f32 + 4.8 * 1.9).ln()).clamp(0.0, 1.0);
+        let t = v_comp.powf(0.85);
+
+        let (p_lo, p_hi, p_q, body_hz, body_q, low_hz, satin_lo, satin_hi, lp_hz) = match profile {
+            SoundProfile::Tactile => (280.0, 1120.0, 1.65, 425.0, 2.35, 195.0, 2650.0, 3250.0, 3550.0),
+            SoundProfile::Expressive => (360.0, 1420.0, 1.75, 550.0, 2.45, 240.0, 3000.0, 3550.0, 4200.0),
+            SoundProfile::Minimal => (240.0, 780.0, 1.35, 345.0, 1.85, 175.0, 2200.0, 2550.0, 2600.0),
+            SoundProfile::Mechanical => (300.0, 1220.0, 1.55, 455.0, 2.15, 205.0, 2850.0, 3450.0, 3900.0),
+        };
+
+        let primary_hz = (p_lo + (p_hi - p_lo) * t) * grain_mod;
+        self.primary_l.set(primary_hz, p_q);
+        self.primary_r.set(primary_hz * 1.018, p_q);
+        self.body_l.set(body_hz, body_q);
+        self.body_r.set(body_hz * 0.985, body_q);
+        self.low_warmth.set(low_hz, 1.25);
+        let satin_hz = satin_lo + (satin_hi - satin_lo) * t;
+        self.satin_l.set(satin_hz, 1.1);
+        self.satin_r.set(satin_hz * 1.025, 1.1);
+        self.post_lp_l.set(lp_hz, 0.707);
+        self.post_lp_r.set(lp_hz, 0.707);
+    }
+
+    #[inline]
+    fn tick(&mut self, rng: &mut XorShift64, profile: SoundProfile) -> [f32; 2] {
+        if !self.active {
+            return [0.0, 0.0];
+        }
+
+        // Fast attack (~15 ms), silky exponential release (~105 ms).
+        let coeff = if self.target_vel > self.vel_env {
+            1.0 - (-1.0 / (0.015 * SR_F)).exp()
+        } else {
+            1.0 - (-1.0 / (0.105 * SR_F)).exp()
+        };
+        self.vel_env += (self.target_vel - self.vel_env) * coeff;
+
+        if self.target_vel <= 0.0 && self.vel_env < 0.0007 {
+            self.vel_env = 0.0;
+            self.active = false;
+            self.reset_filters();
+            return [0.0, 0.0];
+        }
+
+        // Logarithmic / compressive loudness curve — gentle and rich at low speed, never harsh at high speed.
+        let v_comp = ((1.0f32 + 4.8 * self.vel_env).ln() / (1.0f32 + 4.8 * 1.9).ln()).clamp(0.0, 1.0);
+        let smooth_gate = (self.vel_env * 28.0).clamp(0.0, 1.0);
+        let gain_curve = v_comp * smooth_gate;
+
+        let w1 = rng.next_bipolar();
+        let w2 = rng.next_bipolar();
+        let n_l = self.noise_l.tick_warm(w1);
+        let n_r = self.noise_r.tick_warm(w1 * 0.76 + w2 * 0.65);
+
+        let (_, bp_l, _) = self.primary_l.tick(n_l);
+        let (_, bp_r, _) = self.primary_r.tick(n_r);
+        let (_, bd_l, _) = self.body_l.tick(n_l);
+        let (_, bd_r, _) = self.body_r.tick(n_r);
+        let (_, lw_m, _) = self.low_warmth.tick((n_l + n_r) * 0.5);
+        let (_, sat_l, _) = self.satin_l.tick(w1 * 0.35);
+        let (_, sat_r, _) = self.satin_r.tick(w2 * 0.35);
+
+        let (body_mix, low_mix, satin_mix, trim) = match profile {
+            SoundProfile::Tactile => (0.42, 0.28, 0.065, 0.34),
+            SoundProfile::Expressive => (0.36, 0.18, 0.085, 0.28),
+            SoundProfile::Minimal => (0.30, 0.22, 0.025, 0.20),
+            SoundProfile::Mechanical => (0.38, 0.24, 0.095, 0.32),
+        };
+
+        let satin_amt = satin_mix * v_comp;
+        let raw_l = bp_l + bd_l * body_mix + lw_m * low_mix + sat_l * satin_amt;
+        let raw_r = bp_r + bd_r * body_mix + lw_m * low_mix + sat_r * satin_amt;
+
+        let (out_l, _, _) = self.post_lp_l.tick(raw_l);
+        let (out_r, _, _) = self.post_lp_r.tick(raw_r);
+
+        let g = gain_curve * trim;
+        [out_l * g, out_r * g]
+    }
+
+    fn reset_filters(&mut self) {
+        self.noise_l.reset();
+        self.noise_r.reset();
+        self.primary_l.reset();
+        self.primary_r.reset();
+        self.body_l.reset();
+        self.body_r.reset();
+        self.low_warmth.reset();
+        self.satin_l.reset();
+        self.satin_r.reset();
+        self.post_lp_l.reset();
+        self.post_lp_r.reset();
+    }
+}
+
+// ============================================================================
+// Polyphonic Voice Synthesizer (Zero Allocations in RT Callback)
+// ============================================================================
+
+enum VoiceKind {
+    Empty,
+    TransientTap {
+        t: f32,
+        duration: f32,
+        phase: f32,
+        phase2: f32,
+        f_start: f32,
+        f_end: f32,
+        pitch_tau: f32,
+        attack_s: f32,
+        body_tau: f32,
+        body_gain: f32,
+        harm2_ratio: f32,
+        harm2_amt: f32,
+        noise_gain: f32,
+        noise_tau: f32,
+        noise_svf: Svf,
+        post_lp: Svf,
+        double_delay_s: f32,
+        double_gain: f32,
+        warm: WarmNoise,
+    },
+    DoubleChime {
+        t: f32,
+        duration: f32,
+        gap_s: f32,
+        phase1: f32,
+        phase2: f32,
+        f1: f32,
+        f2: f32,
+        tau1: f32,
+        tau2: f32,
+        harm_amt: f32,
+        gain1: f32,
+        gain2: f32,
+        snap_gain: f32,
+        snap_svf: Svf,
+        post_lp: Svf,
+    },
+    PanelWhoosh {
+        t: f32,
+        duration: f32,
+        f_start: f32,
+        f_end: f32,
+        tone_start: f32,
+        tone_end: f32,
+        tone_gain: f32,
+        noise_gain: f32,
+        q: f32,
+        phase: f32,
+        phase2: f32,
+        svf: Svf,
+        warm: WarmNoise,
+    },
+    CustomSample {
+        clip: Arc<DecodedSample>,
+        pos: f32,
+        rate: f32,
+        gain: f32,
+    },
+}
+
+struct Voice {
+    kind: VoiceKind,
+    pan: f32,
+    age: u32,
+}
+
+impl Default for Voice {
+    fn default() -> Self {
+        Self {
+            kind: VoiceKind::Empty,
+            pan: 0.0,
+            age: 0,
+        }
+    }
+}
+
+impl Voice {
+    fn is_active(&self) -> bool {
+        !matches!(self.kind, VoiceKind::Empty)
+    }
+
+    #[inline]
+    fn tick(&mut self, rng: &mut XorShift64) -> [f32; 2] {
+        self.age = self.age.saturating_add(1);
+        let dt = 1.0 / SR_F;
+        let pan_l = (0.707 - self.pan * 0.35).clamp(0.25, 1.0);
+        let pan_r = (0.707 + self.pan * 0.35).clamp(0.25, 1.0);
+
+        match &mut self.kind {
+            VoiceKind::Empty => [0.0, 0.0],
+            VoiceKind::TransientTap {
+                t,
+                duration,
+                phase,
+                phase2,
+                f_start,
+                f_end,
+                pitch_tau,
+                attack_s,
+                body_tau,
+                body_gain,
+                harm2_ratio,
+                harm2_amt,
+                noise_gain,
+                noise_tau,
+                noise_svf,
+                post_lp,
+                double_delay_s,
+                double_gain,
+                warm,
+            } => {
+                if *t >= *duration {
+                    self.kind = VoiceKind::Empty;
+                    return [0.0, 0.0];
+                }
+                let ct = *t;
+                *t += dt;
+
+                let p_env = (-ct / (*pitch_tau).max(0.0005)).exp();
+                let freq = *f_end + (*f_start - *f_end) * p_env;
+                *phase += std::f32::consts::TAU * freq * dt;
+                *phase2 += std::f32::consts::TAU * (freq * *harm2_ratio) * dt;
+
+                let atk = if *attack_s > 0.0 {
+                    (ct / *attack_s).min(1.0)
+                } else {
+                    1.0
+                };
+                let b_env = atk * (-ct / (*body_tau).max(0.001)).exp();
+                let body = (phase.sin() + phase2.sin() * *harm2_amt * (-ct / (*body_tau * 0.55).max(0.001)).exp())
+                    * b_env
+                    * *body_gain;
+
+                let w = rng.next_bipolar();
+                let n_src = warm.tick_pink(w) * 0.65 + w * 0.35;
+                let (_, bp, _) = noise_svf.tick(n_src);
+                let mut n_env = (-ct / (*noise_tau).max(0.0006)).exp();
+                if *double_delay_s > 0.0 && ct >= *double_delay_s {
+                    let t2 = ct - *double_delay_s;
+                    n_env += *double_gain * (-t2 / (*noise_tau * 0.85).max(0.0006)).exp();
+                }
+                let trans = bp * n_env * *noise_gain;
+
+                let (filtered, _, _) = post_lp.tick(body + trans);
+                [filtered * pan_l, filtered * pan_r]
+            }
+            VoiceKind::DoubleChime {
+                t,
+                duration,
+                gap_s,
+                phase1,
+                phase2,
+                f1,
+                f2,
+                tau1,
+                tau2,
+                harm_amt,
+                gain1,
+                gain2,
+                snap_gain,
+                snap_svf,
+                post_lp,
+            } => {
+                if *t >= *duration {
+                    self.kind = VoiceKind::Empty;
+                    return [0.0, 0.0];
+                }
+                let ct = *t;
+                *t += dt;
+
+                let mut sum = 0.0f32;
+                // Note 1
+                *phase1 += std::f32::consts::TAU * *f1 * dt;
+                let atk1 = (ct / 0.0016).min(1.0);
+                let env1 = atk1 * (-ct / *tau1).exp();
+                let s1 = phase1.sin() + (*harm_amt) * (2.0 * *phase1).sin() * (-ct / (*tau1 * 0.5)).exp();
+                sum += s1 * env1 * *gain1;
+
+                // Optional crisp mechanical snap on note 1
+                if *snap_gain > 0.0 && ct < 0.012 {
+                    let (_, bp, _) = snap_svf.tick(rng.next_bipolar());
+                    sum += bp * (-ct / 0.0022).exp() * *snap_gain;
+                }
+
+                // Note 2
+                if ct >= *gap_s {
+                    let t2 = ct - *gap_s;
+                    *phase2 += std::f32::consts::TAU * *f2 * dt;
+                    let atk2 = (t2 / 0.0018).min(1.0);
+                    let env2 = atk2 * (-t2 / *tau2).exp();
+                    let s2 = phase2.sin() + (*harm_amt) * (2.0 * *phase2).sin() * (-t2 / (*tau2 * 0.5)).exp();
+                    sum += s2 * env2 * *gain2;
+                }
+
+                let (out, _, _) = post_lp.tick(sum);
+                [out * pan_l, out * pan_r]
+            }
+            VoiceKind::PanelWhoosh {
+                t,
+                duration,
+                f_start,
+                f_end,
+                tone_start,
+                tone_end,
+                tone_gain,
+                noise_gain,
+                q,
+                phase,
+                phase2,
+                svf,
+                warm,
+            } => {
+                if *t >= *duration {
+                    self.kind = VoiceKind::Empty;
+                    return [0.0, 0.0];
+                }
+                let ct = *t;
+                *t += dt;
+                let p = (ct / *duration).clamp(0.0, 1.0);
+                // Smooth asymmetric breath envelope (quick gentle swell, silky tail)
+                let env = (p * std::f32::consts::PI).sin().powf(1.35) * (1.0 - p * 0.35);
+
+                // Update SVF smoothly along exponential sweep
+                let sweep_hz = *f_start * (*f_end / *f_start).powf(p);
+                svf.set(sweep_hz, *q);
+
+                let n = warm.tick_warm(rng.next_bipolar());
+                let (_, bp, _) = svf.tick(n);
+
+                let tone_hz = *tone_start * (*tone_end / *tone_start).powf(p);
+                *phase += std::f32::consts::TAU * tone_hz * dt;
+                *phase2 += std::f32::consts::TAU * (tone_hz * 1.498) * dt; // soft fifth harmonic
+                let tone = (phase.sin() * 0.78 + phase2.sin() * 0.22) * env * *tone_gain;
+
+                let out = bp * env * *noise_gain + tone;
+                [out * pan_l, out * pan_r]
+            }
+            VoiceKind::CustomSample {
+                clip,
+                pos,
+                rate,
+                gain,
+            } => {
+                let len = clip.frames.len();
+                let idx = *pos as usize;
+                if len == 0 || idx >= len {
+                    self.kind = VoiceKind::Empty;
+                    return [0.0, 0.0];
+                }
+                let frac = *pos - (idx as f32);
+                let a = clip.frames[idx];
+                let b = if idx + 1 < len { clip.frames[idx + 1] } else { [0.0, 0.0] };
+                let mut l = a[0] + (b[0] - a[0]) * frac;
+                let mut r = a[1] + (b[1] - a[1]) * frac;
+
+                // Gentle 1ms fade-in/fade-out at clip edges
+                if idx < 48 {
+                    let fade = idx as f32 / 48.0;
+                    l *= fade;
+                    r *= fade;
+                } else if idx + 48 >= len {
+                    let fade = (len - idx) as f32 / 48.0;
+                    l *= fade;
+                    r *= fade;
+                }
+
+                let out = [l * *gain * pan_l * 1.35, r * *gain * pan_r * 1.35];
+                *pos += *rate;
+                if (*pos as usize) >= len {
+                    self.kind = VoiceKind::Empty;
+                }
+                out
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Master DSP Engine (runs inside PipeWire RT callback + unit testable directly)
+// ============================================================================
+
+pub(crate) struct DspEngine {
+    voices: [Voice; MAX_VOICES],
+    wood_glide: WoodGlideSynth,
+    rng: XorShift64,
+    dc_l: DcBlocker,
+    dc_r: DcBlocker,
+    smooth_vol: f32,
+    smooth_mute: f32,
+    pack_gen: u64,
+    pack: Arc<CustomPackCache>,
+    scratch_triggers: [Option<SoundTrigger>; TRIGGER_RING_CAP],
+}
+
+impl DspEngine {
+    pub(crate) fn new(seed: u64, initial_vol: f32, initial_pack: Arc<CustomPackCache>) -> Self {
+        Self {
+            voices: std::array::from_fn(|_| Voice::default()),
+            wood_glide: WoodGlideSynth::new(),
+            rng: XorShift64::new(seed),
+            dc_l: DcBlocker::default(),
+            dc_r: DcBlocker::default(),
+            smooth_vol: initial_vol.clamp(0.0, 1.0),
+            smooth_mute: 1.0,
+            pack_gen: 0,
+            pack: initial_pack,
+            scratch_triggers: [None; TRIGGER_RING_CAP],
+        }
+    }
+
+    fn alloc_voice_slot(&mut self) -> usize {
+        for (i, v) in self.voices.iter().enumerate() {
+            if !v.is_active() {
+                return i;
+            }
+        }
+        // Voice stealing: pick oldest active voice
+        let mut oldest_idx = 0;
+        let mut oldest_age = 0u32;
+        for (i, v) in self.voices.iter().enumerate() {
+            if v.age >= oldest_age {
+                oldest_age = v.age;
+                oldest_idx = i;
+            }
+        }
+        oldest_idx
+    }
+
+    pub(crate) fn spawn_trigger(&mut self, trigger: SoundTrigger, profile: SoundProfile) {
+        // Check custom pack override first (cached in memory, zero I/O)
+        if let Some(slot) = trigger.custom_slot()
+            && let Some(clip) = self.pack.clips.get(&slot).cloned()
+        {
+            let mut rate = self.rng.jitter(0.04);
+            let mut gain = self.rng.jitter(0.05) * 0.72;
+            match trigger {
+                SoundTrigger::SliderDrag { value } => {
+                    let v = value.clamp(0.0, 1.0);
+                    rate = 0.75 * 1.85f32.powf(v) * self.rng.jitter(0.02);
+                    gain *= 0.65;
+                }
+                SoundTrigger::KeyPress { kind } => match kind {
+                    KeyKind::SpaceEnter => {
+                        rate *= 0.86;
+                        gain *= 1.1;
+                    }
+                    KeyKind::BackEsc => {
+                        rate *= 0.94;
+                        gain *= 0.92;
+                    }
+                    KeyKind::Normal => {}
+                },
+                _ => {}
+            }
+            let pan = self.rng.next_bipolar() * 0.08;
+            let idx = self.alloc_voice_slot();
+            self.voices[idx] = Voice {
+                kind: VoiceKind::CustomSample {
+                    clip,
+                    pos: 0.0,
+                    rate,
+                    gain,
+                },
+                pan,
+                age: 0,
+            };
+            return;
+        }
+
+        // Organic per-trigger variations (±3–6% freq, ±8% cutoff, ±8% decay, ±6% gain, subtle pan)
+        let f_jit = self.rng.jitter(0.045);
+        let c_jit = self.rng.jitter(0.08);
+        let d_jit = self.rng.jitter(0.08);
+        let g_jit = self.rng.jitter(0.06);
+        let pan = self.rng.next_bipolar() * 0.08;
+
+        let kind = match trigger {
+            SoundTrigger::MouseClick { down } => {
+                let (f_s, f_e, n_hz, n_q, b_tau, n_tau, b_g, n_g, h2_r, h2_a, lp) = match profile {
+                    SoundProfile::Tactile => (310.0, 175.0, 1850.0, 1.8, 0.011, 0.0026, 0.34, 0.42, 2.0, 0.14, 4800.0),
+                    SoundProfile::Expressive => (680.0, 440.0, 2900.0, 2.1, 0.013, 0.0022, 0.30, 0.32, 2.0, 0.28, 6500.0),
+                    SoundProfile::Minimal => (250.0, 185.0, 1300.0, 1.2, 0.007, 0.0018, 0.20, 0.22, 2.0, 0.04, 2800.0),
+                    SoundProfile::Mechanical => (240.0, 125.0, 3400.0, 2.4, 0.012, 0.0022, 0.38, 0.55, 2.5, 0.18, 6200.0),
+                };
+                let (pitch_mul, gain_mul, decay_mul) = if down {
+                    (1.0, 1.0, 1.0)
+                } else {
+                    // Softer, slightly brighter micro-release
+                    (1.26, 0.32, 0.68)
+                };
+                let body_tau = b_tau * decay_mul * d_jit;
+                VoiceKind::TransientTap {
+                    t: 0.0,
+                    duration: (body_tau * 6.5).max(0.025),
+                    phase: 0.0,
+                    phase2: 0.0,
+                    f_start: f_s * pitch_mul * f_jit,
+                    f_end: f_e * pitch_mul * f_jit,
+                    pitch_tau: 0.0024,
+                    attack_s: 0.00045,
+                    body_tau,
+                    body_gain: b_g * gain_mul * g_jit,
+                    harm2_ratio: h2_r,
+                    harm2_amt: h2_a,
+                    noise_gain: n_g * gain_mul * g_jit,
+                    noise_tau: n_tau * decay_mul * d_jit,
+                    noise_svf: Svf::new(n_hz * pitch_mul * c_jit, n_q),
+                    post_lp: Svf::new(lp * c_jit, 0.707),
+                    double_delay_s: 0.0,
+                    double_gain: 0.0,
+                    warm: WarmNoise::default(),
+                }
+            }
+            SoundTrigger::KeyPress { kind } => {
+                let (k_freq, k_decay, k_gain, k_lp) = match kind {
+                    KeyKind::Normal => (1.0, 1.0, 1.0, 1.0),
+                    KeyKind::SpaceEnter => (0.74, 1.28, 1.16, 0.82),
+                    KeyKind::BackEsc => (0.90, 0.76, 0.94, 0.78),
+                };
+                let (f_s, f_e, n_hz, n_q, b_tau, n_tau, b_g, n_g, h2_r, h2_a, lp, dbl_d, dbl_g) =
+                    match profile {
+                        SoundProfile::Tactile => (
+                            320.0, 205.0, 1450.0, 1.7, 0.020, 0.0042, 0.36, 0.34, 2.0, 0.16, 3800.0, 0.0, 0.0,
+                        ),
+                        SoundProfile::Expressive => (
+                            520.0, 390.0, 2300.0, 2.0, 0.022, 0.0032, 0.28, 0.24, 2.0, 0.26, 5600.0, 0.0, 0.0,
+                        ),
+                        SoundProfile::Minimal => (
+                            230.0, 175.0, 1050.0, 1.1, 0.011, 0.0025, 0.22, 0.16, 2.0, 0.05, 2200.0, 0.0, 0.0,
+                        ),
+                        SoundProfile::Mechanical => (
+                            270.0, 155.0, 2750.0, 2.2, 0.025, 0.0038, 0.44, 0.48, 2.4, 0.20, 5200.0, 0.0026, 0.65,
+                        ),
+                    };
+                let body_tau = b_tau * k_decay * d_jit;
+                VoiceKind::TransientTap {
+                    t: 0.0,
+                    duration: (body_tau * 6.5).max(0.045),
+                    phase: 0.0,
+                    phase2: 0.0,
+                    f_start: f_s * k_freq * f_jit,
+                    f_end: f_e * k_freq * f_jit,
+                    pitch_tau: 0.0032,
+                    attack_s: 0.0006,
+                    body_tau,
+                    body_gain: b_g * k_gain * g_jit,
+                    harm2_ratio: h2_r,
+                    harm2_amt: h2_a,
+                    noise_gain: n_g * k_gain * g_jit,
+                    noise_tau: n_tau * k_decay * d_jit,
+                    noise_svf: Svf::new(n_hz * k_freq.sqrt() * c_jit, n_q),
+                    post_lp: Svf::new(lp * k_lp * c_jit, 0.707),
+                    double_delay_s: dbl_d,
+                    double_gain: dbl_g,
+                    warm: WarmNoise::default(),
+                }
+            }
+            SoundTrigger::PanelExpand | SoundTrigger::PanelCollapse => {
+                let expand = matches!(trigger, SoundTrigger::PanelExpand);
+                let (dur, f0, f1, t0, t1, t_g, n_g, q) = match profile {
+                    SoundProfile::Tactile => {
+                        if expand {
+                            (0.145, 320.0, 1180.0, 310.0, 465.0, 0.13, 0.34, 1.5)
+                        } else {
+                            (0.125, 1020.0, 280.0, 420.0, 280.0, 0.11, 0.30, 1.5)
+                        }
+                    }
+                    SoundProfile::Expressive => {
+                        if expand {
+                            (0.160, 440.0, 1650.0, 440.0, 660.0, 0.18, 0.28, 1.8)
+                        } else {
+                            (0.135, 1380.0, 380.0, 587.0, 392.0, 0.15, 0.25, 1.8)
+                        }
+                    }
+                    SoundProfile::Minimal => {
+                        if expand {
+                            (0.085, 300.0, 820.0, 290.0, 360.0, 0.06, 0.20, 1.1)
+                        } else {
+                            (0.075, 760.0, 260.0, 340.0, 260.0, 0.05, 0.18, 1.1)
+                        }
+                    }
+                    SoundProfile::Mechanical => {
+                        if expand {
+                            (0.105, 360.0, 1350.0, 260.0, 390.0, 0.10, 0.36, 1.9)
+                        } else {
+                            (0.095, 1200.0, 300.0, 350.0, 235.0, 0.09, 0.32, 1.9)
+                        }
+                    }
+                };
+                VoiceKind::PanelWhoosh {
+                    t: 0.0,
+                    duration: dur * d_jit,
+                    f_start: f0 * c_jit,
+                    f_end: f1 * c_jit,
+                    tone_start: t0 * f_jit,
+                    tone_end: t1 * f_jit,
+                    tone_gain: t_g * g_jit,
+                    noise_gain: n_g * g_jit,
+                    q,
+                    phase: 0.0,
+                    phase2: 0.0,
+                    svf: Svf::new(f0 * c_jit, q),
+                    warm: WarmNoise::default(),
+                }
+            }
+            SoundTrigger::TileClick => {
+                let (f_s, f_e, n_hz, b_tau, n_tau, b_g, n_g, h2_r, h2_a, lp) = match profile {
+                    SoundProfile::Tactile => (470.0, 340.0, 1750.0, 0.026, 0.0038, 0.38, 0.28, 2.0, 0.18, 4400.0),
+                    SoundProfile::Expressive => (780.0, 620.0, 2800.0, 0.032, 0.0030, 0.34, 0.20, 2.0, 0.32, 6800.0),
+                    SoundProfile::Minimal => (380.0, 310.0, 1200.0, 0.015, 0.0022, 0.24, 0.14, 2.0, 0.06, 2800.0),
+                    SoundProfile::Mechanical => (350.0, 220.0, 2900.0, 0.024, 0.0030, 0.42, 0.44, 2.4, 0.22, 5600.0),
+                };
+                let body_tau = b_tau * d_jit;
+                VoiceKind::TransientTap {
+                    t: 0.0,
+                    duration: (body_tau * 6.5).max(0.055),
+                    phase: 0.0,
+                    phase2: 0.0,
+                    f_start: f_s * f_jit,
+                    f_end: f_e * f_jit,
+                    pitch_tau: 0.0035,
+                    attack_s: 0.0007,
+                    body_tau,
+                    body_gain: b_g * g_jit,
+                    harm2_ratio: h2_r,
+                    harm2_amt: h2_a,
+                    noise_gain: n_g * g_jit,
+                    noise_tau: n_tau * d_jit,
+                    noise_svf: Svf::new(n_hz * c_jit, 1.8),
+                    post_lp: Svf::new(lp * c_jit, 0.707),
+                    double_delay_s: 0.0,
+                    double_gain: 0.0,
+                    warm: WarmNoise::default(),
+                }
+            }
+            SoundTrigger::SliderDrag { value } => {
+                let v = value.clamp(0.0, 1.0);
+                // Smooth musical pitch rise across ~1.45 octaves as slider goes 0..1
+                let pitch_scale = 2.0f32.powf(v * 1.45);
+                let (base_hz, n_hz, b_tau, b_g, n_g, h2_a, lp) = match profile {
+                    SoundProfile::Tactile => (340.0, 1900.0, 0.012, 0.24, 0.20, 0.14, 4600.0),
+                    SoundProfile::Expressive => (460.0, 2600.0, 0.015, 0.22, 0.14, 0.26, 6500.0),
+                    SoundProfile::Minimal => (310.0, 1300.0, 0.008, 0.16, 0.10, 0.05, 3000.0),
+                    SoundProfile::Mechanical => (290.0, 3200.0, 0.011, 0.26, 0.34, 0.16, 5800.0),
+                };
+                let f = base_hz * pitch_scale * self.rng.jitter(0.025);
+                let body_tau = b_tau * d_jit;
+                VoiceKind::TransientTap {
+                    t: 0.0,
+                    duration: (body_tau * 6.0).max(0.028),
+                    phase: 0.0,
+                    phase2: 0.0,
+                    f_start: f * 1.18,
+                    f_end: f,
+                    pitch_tau: 0.0020,
+                    attack_s: 0.0005,
+                    body_tau,
+                    body_gain: b_g * g_jit,
+                    harm2_ratio: 2.0,
+                    harm2_amt: h2_a,
+                    noise_gain: n_g * g_jit,
+                    noise_tau: 0.0020 * d_jit,
+                    noise_svf: Svf::new(n_hz * (0.85 + 0.35 * v) * c_jit, 2.0),
+                    post_lp: Svf::new(lp * c_jit, 0.707),
+                    double_delay_s: 0.0,
+                    double_gain: 0.0,
+                    warm: WarmNoise::default(),
+                }
+            }
+            SoundTrigger::ToggleSwitch { on } => {
+                let (f1, f2, gap, tau1, tau2, harm, g1, g2, snap, lp) = match profile {
+                    SoundProfile::Tactile => {
+                        if on {
+                            (440.0, 587.3, 0.036, 0.032, 0.052, 0.16, 0.28, 0.32, 0.12, 4600.0)
+                        } else {
+                            (523.3, 392.0, 0.036, 0.030, 0.048, 0.14, 0.26, 0.26, 0.10, 4000.0)
+                        }
+                    }
+                    SoundProfile::Expressive => {
+                        if on {
+                            (587.3, 880.0, 0.038, 0.036, 0.062, 0.28, 0.26, 0.30, 0.06, 6800.0)
+                        } else {
+                            (784.0, 523.3, 0.038, 0.034, 0.055, 0.24, 0.24, 0.25, 0.05, 5800.0)
+                        }
+                    }
+                    SoundProfile::Minimal => {
+                        if on {
+                            (380.0, 475.0, 0.030, 0.020, 0.032, 0.05, 0.18, 0.21, 0.04, 3000.0)
+                        } else {
+                            (440.0, 350.0, 0.030, 0.018, 0.028, 0.05, 0.17, 0.17, 0.04, 2700.0)
+                        }
+                    }
+                    SoundProfile::Mechanical => {
+                        if on {
+                            (370.0, 520.0, 0.032, 0.024, 0.040, 0.18, 0.30, 0.32, 0.38, 5400.0)
+                        } else {
+                            (460.0, 320.0, 0.032, 0.022, 0.036, 0.15, 0.28, 0.26, 0.34, 4800.0)
+                        }
+                    }
+                };
+                VoiceKind::DoubleChime {
+                    t: 0.0,
+                    duration: gap + tau2 * 6.0,
+                    gap_s: gap,
+                    phase1: 0.0,
+                    phase2: 0.0,
+                    f1: f1 * f_jit,
+                    f2: f2 * f_jit,
+                    tau1: tau1 * d_jit,
+                    tau2: tau2 * d_jit,
+                    harm_amt: harm,
+                    gain1: g1 * g_jit,
+                    gain2: g2 * g_jit,
+                    snap_gain: snap * g_jit,
+                    snap_svf: Svf::new(2800.0 * c_jit, 2.2),
+                    post_lp: Svf::new(lp * c_jit, 0.707),
+                }
+            }
+            SoundTrigger::SettingsButton => {
+                let (f_s, f_e, n_hz, b_tau, b_g, n_g, h2_a, lp) = match profile {
+                    SoundProfile::Tactile => (540.0, 410.0, 2000.0, 0.018, 0.30, 0.22, 0.14, 4600.0),
+                    SoundProfile::Expressive => (860.0, 720.0, 3100.0, 0.024, 0.28, 0.16, 0.28, 7000.0),
+                    SoundProfile::Minimal => (420.0, 360.0, 1350.0, 0.012, 0.19, 0.11, 0.05, 2900.0),
+                    SoundProfile::Mechanical => (400.0, 270.0, 3300.0, 0.016, 0.34, 0.38, 0.18, 5800.0),
+                };
+                let body_tau = b_tau * d_jit;
+                VoiceKind::TransientTap {
+                    t: 0.0,
+                    duration: (body_tau * 6.2).max(0.040),
+                    phase: 0.0,
+                    phase2: 0.0,
+                    f_start: f_s * f_jit,
+                    f_end: f_e * f_jit,
+                    pitch_tau: 0.0028,
+                    attack_s: 0.0006,
+                    body_tau,
+                    body_gain: b_g * g_jit,
+                    harm2_ratio: 2.0,
+                    harm2_amt: h2_a,
+                    noise_gain: n_g * g_jit,
+                    noise_tau: 0.0026 * d_jit,
+                    noise_svf: Svf::new(n_hz * c_jit, 1.9),
+                    post_lp: Svf::new(lp * c_jit, 0.707),
+                    double_delay_s: 0.0,
+                    double_gain: 0.0,
+                    warm: WarmNoise::default(),
+                }
+            }
+        };
+
+        let idx = self.alloc_voice_slot();
+        self.voices[idx] = Voice { kind, pan, age: 0 };
+    }
+
+    pub(crate) fn render_block(&mut self, shared: &RtShared, out_interleaved: &mut [f32]) {
+        let n_frames = out_interleaved.len() / CHANNELS;
+        if n_frames == 0 {
+            return;
+        }
+
+        // Check for hot-reloaded custom pack without blocking RT thread
+        let latest_gen = shared.pack_gen.load(Ordering::Acquire);
+        if latest_gen != self.pack_gen
+            && let Ok(slot) = shared.pack_slot.try_lock()
+        {
+            let old = std::mem::replace(&mut self.pack, Arc::clone(&slot));
+            self.pack_gen = latest_gen;
+            if let Ok(mut trash) = shared.retired_packs.try_lock() {
+                trash.push(old);
+            }
+        }
+
+        let profile = SoundProfile::from_u8(shared.profile_id.load(Ordering::Relaxed));
+        let target_vol = f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+        let muted = shared.effective_muted.load(Ordering::Relaxed);
+        let target_mute = if muted { 0.0 } else { 1.0 };
+        let move_enabled = !muted && shared.mouse_move_enabled.load(Ordering::Relaxed);
+
+        // Drain pending triggers without blocking
+        let mut trigger_count = 0;
+        if let Ok(mut ring) = shared.triggers.try_lock() {
+            trigger_count = ring.drain_into(&mut self.scratch_triggers);
+        }
+        for i in 0..trigger_count {
+            if let Some(trig) = self.scratch_triggers[i].take()
+                && !muted
+            {
+                self.spawn_trigger(trig, profile);
+            }
+        }
+
+        // Atomically consume accumulated cursor motion for continuous wood-surface glide
+        let dx = shared.mouse_dx_tenths.swap(0, Ordering::Relaxed);
+        let dy = shared.mouse_dy_tenths.swap(0, Ordering::Relaxed);
+        self.wood_glide
+            .update_block(dx, dy, n_frames, move_enabled, profile);
+
+        // Fast silence path when no voices active and cursor stationary
+        let any_voice = self.voices.iter().any(Voice::is_active);
+        if !any_voice && !self.wood_glide.active {
+            self.smooth_vol = target_vol;
+            self.smooth_mute = target_mute;
+            out_interleaved.fill(0.0);
+            return;
+        }
+
+        let smooth_c = 1.0 - (-1.0 / (0.012 * SR_F)).exp();
+        for frame in 0..n_frames {
+            self.smooth_vol += (target_vol - self.smooth_vol) * smooth_c;
+            self.smooth_mute += (target_mute - self.smooth_mute) * smooth_c;
+
+            // Perceptual volume taper so 0.45 feels warm & subtle and 1.0 is crisp
+            let master = self.smooth_vol.powf(1.55) * self.smooth_mute;
+
+            let mut sum_l = 0.0f32;
+            let mut sum_r = 0.0f32;
+
+            for v in &mut self.voices {
+                if v.is_active() {
+                    let [vl, vr] = v.tick(&mut self.rng);
+                    sum_l += vl;
+                    sum_r += vr;
+                }
+            }
+
+            let [gl, gr] = self.wood_glide.tick(&mut self.rng, profile);
+            sum_l += gl;
+            sum_r += gr;
+
+            // DC blocker + soft limiter so simultaneous triggers never clip
+            let l = soft_limit(self.dc_l.tick(sum_l * master));
+            let r = soft_limit(self.dc_r.tick(sum_r * master));
+
+            out_interleaved[frame * 2] = l;
+            out_interleaved[frame * 2 + 1] = r;
+        }
+    }
+}
+
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let ax = x.abs();
+    if ax <= 0.78 {
+        x
+    } else {
+        let excess = ax - 0.78;
+        let shaped = 0.78 + 0.20 * (excess / (0.20 + excess));
+        shaped.copysign(x)
+    }
+}
+
+// ============================================================================
+// Custom Sound Pack Scanner & In-Memory Decoder (`~/.config/expd/sounds/<pack>/`)
+// ============================================================================
+
+pub fn sounds_packs_dir() -> PathBuf {
+    crate::config::ShellConfig::config_dir().join("sounds")
+}
+
+/// Lists custom pack subdirectories under `~/.config/expd/sounds/` (excluding built-in names).
+pub fn list_custom_packs() -> Vec<String> {
+    let dir = sounds_packs_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut packs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || name.trim().is_empty() {
+            continue;
+        }
+        if BUILTIN_PROFILES.iter().any(|b| b.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        packs.push(name.to_string());
+    }
+    packs.sort();
+    packs
+}
+
+fn slot_filenames(slot: CustomSlot) -> &'static [&'static str] {
+    match slot {
+        CustomSlot::MouseClick => &["click", "mouse_click"],
+        CustomSlot::KeyPress => &["key", "key_press"],
+        CustomSlot::PanelOpen => &["panel_open", "panel_expand"],
+        CustomSlot::PanelClose => &["panel_close", "panel_collapse"],
+        CustomSlot::TileClick => &["tile_click", "tile"],
+        CustomSlot::SliderTick => &["slider_tick", "slider"],
+        CustomSlot::ToggleOn => &["toggle_on"],
+        CustomSlot::ToggleOff => &["toggle_off"],
+        CustomSlot::Button => &["button", "settings_button"],
+    }
+}
+
+const ALL_SLOTS: [CustomSlot; 9] = [
+    CustomSlot::MouseClick,
+    CustomSlot::KeyPress,
+    CustomSlot::PanelOpen,
+    CustomSlot::PanelClose,
+    CustomSlot::TileClick,
+    CustomSlot::SliderTick,
+    CustomSlot::ToggleOn,
+    CustomSlot::ToggleOff,
+    CustomSlot::Button,
+];
+
+/// Load and decode all available custom clips for `profile` into RAM (zero I/O in RT thread).
+pub fn load_custom_pack(profile: &str) -> CustomPackCache {
+    let mut cache = CustomPackCache::default();
+    let clean = profile.trim();
+    if clean.is_empty() || clean.contains('/') || clean.contains('\\') || clean.contains("..") {
+        return cache;
+    }
+    let dir = sounds_packs_dir().join(clean);
+    if !dir.is_dir() {
+        return cache;
+    }
+
+    for slot in ALL_SLOTS {
+        'stem: for stem in slot_filenames(slot) {
+            for ext in ["wav", "ogg", "WAV", "OGG"] {
+                let candidate = dir.join(format!("{stem}.{ext}"));
+                if candidate.is_file() {
+                    match decode_audio_file(&candidate) {
+                        Ok(sample) => {
+                            cache.clips.insert(slot, Arc::new(sample));
+                            break 'stem;
+                        }
+                        Err(err) => {
+                            warn!("sounds: failed to decode {}: {err}", candidate.display());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !cache.clips.is_empty() {
+        info!(
+            "sounds: loaded {} custom clip(s) from pack '{}'",
+            cache.clips.len(),
+            clean
+        );
+    }
+    cache
+}
+
+/// Decode a `.wav` or `.ogg` file into 48 kHz stereo `f32` frames using pure-Rust `symphonia`.
+pub fn decode_audio_file(path: &Path) -> anyhow::Result<DecodedSample> {
+    let file = std::fs::File::open(path)?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+        hint.with_extension(&ext.to_ascii_lowercase());
+    }
+
+    let probed = symphonia::default::get_probe().format(
+        &hint,
+        mss,
+        &FormatOptions::default(),
+        &MetadataOptions::default(),
+    )?;
+    let mut format = probed.format;
+    let track = format
+        .default_track()
+        .ok_or_else(|| anyhow::anyhow!("no audio track found"))?;
+    let track_id = track.id;
+    let mut decoder =
+        symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
+
+    let mut src_rate = track.codec_params.sample_rate.unwrap_or(SAMPLE_RATE);
+    let mut stereo_raw: Vec<[f32; 2]> = Vec::new();
+    let max_src_frames = (src_rate as usize).saturating_mul(4).max(SAMPLE_RATE as usize * 3);
+
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(symphonia::core::errors::Error::IoError(e))
+                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break;
+            }
+            Err(symphonia::core::errors::Error::ResetRequired) => break,
+            Err(e) => return Err(e.into()),
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(d) => d,
+            Err(symphonia::core::errors::Error::DecodeError(_)) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let spec = *decoded.spec();
+        src_rate = spec.rate;
+        let ch = spec.channels.count().max(1);
+        let mut sbuf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+        sbuf.copy_interleaved_ref(decoded);
+        let samples = sbuf.samples();
+        for frame in samples.chunks_exact(ch) {
+            let l = frame[0];
+            let r = if ch >= 2 { frame[1] } else { frame[0] };
+            stereo_raw.push([l, r]);
+            if stereo_raw.len() >= max_src_frames {
+                break;
+            }
+        }
+        if stereo_raw.len() >= max_src_frames {
+            break;
+        }
+    }
+
+    if stereo_raw.is_empty() {
+        anyhow::bail!("decoded audio clip is empty");
+    }
+
+    let frames = if src_rate == SAMPLE_RATE || src_rate == 0 {
+        stereo_raw.truncate(MAX_CUSTOM_SAMPLE_FRAMES);
+        stereo_raw
+    } else {
+        resample_linear(&stereo_raw, src_rate, SAMPLE_RATE, MAX_CUSTOM_SAMPLE_FRAMES)
+    };
+
+    Ok(DecodedSample { frames })
+}
+
+fn resample_linear(input: &[[f32; 2]], src_rate: u32, dst_rate: u32, max_frames: usize) -> Vec<[f32; 2]> {
+    if input.is_empty() || src_rate == 0 || dst_rate == 0 {
+        return Vec::new();
+    }
+    let ratio = src_rate as f64 / dst_rate as f64;
+    let out_len = (((input.len() as f64) / ratio).ceil() as usize).min(max_frames);
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 * ratio;
+        let idx = pos as usize;
+        if idx >= input.len() {
+            break;
+        }
+        let frac = (pos - idx as f64) as f32;
+        let a = input[idx];
+        let b = if idx + 1 < input.len() { input[idx + 1] } else { a };
+        out.push([a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac]);
+    }
+    out
+}
+
+// ============================================================================
+// PipeWire Persistent Low-Latency Playback Stream
+// ============================================================================
+
+struct StreamSession {
+    quit_tx: pw::channel::Sender<()>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StreamSession {
+    fn start(shared: Arc<RtShared>, status_cb: impl Fn(bool) + Send + 'static) -> Self {
+        let (quit_tx, quit_rx) = pw::channel::channel::<()>();
+        let join = std::thread::Builder::new()
+            .name("pw-ui-sounds".into())
+            .spawn(move || {
+                if let Err(err) = run_pipewire_playback(shared, quit_rx, &status_cb) {
+                    warn!("sounds: PipeWire playback stream exited: {err}");
+                }
+                status_cb(false);
+            })
+            .ok();
+        Self { quit_tx, join }
+    }
+
+    fn stop(&mut self) {
+        let _ = self.quit_tx.send(());
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+impl Drop for StreamSession {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn run_pipewire_playback(
+    shared: Arc<RtShared>,
+    quit_rx: pw::channel::Receiver<()>,
+    status_cb: &dyn Fn(bool),
+) -> anyhow::Result<()> {
+    pw::init();
+
+    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
+    let context = pw::context::ContextRc::new(&mainloop, None)?;
+    let core = context.connect_rc(None)?;
+
+    let mainloop_quit = mainloop.clone();
+    let _quit_guard = quit_rx.attach(mainloop.loop_(), move |_| {
+        mainloop_quit.quit();
+    });
+
+    let props = properties! {
+        *pw::keys::MEDIA_TYPE => "Audio",
+        *pw::keys::MEDIA_CATEGORY => "Playback",
+        *pw::keys::APP_NAME => "expd-sounds",
+        *pw::keys::NODE_NAME => "expd-sounds",
+        *pw::keys::NODE_DESCRIPTION => "Expressive Shell Sounds",
+        *pw::keys::NODE_LATENCY => "256/48000",
+        *pw::keys::AUDIO_CHANNELS => "2",
+    };
+
+    let stream = pw::stream::StreamBox::new(&core, "expd-sounds", props)?;
+
+    let initial_vol = f32::from_bits(shared.volume_bits.load(Ordering::Relaxed));
+    let initial_pack = shared
+        .pack_slot
+        .lock()
+        .map(|g| Arc::clone(&g))
+        .unwrap_or_else(|_| Arc::new(CustomPackCache::default()));
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x5EED_CAFE_BABE_1234);
+
+    let mut engine = DspEngine::new(seed, initial_vol, initial_pack);
+    engine.pack_gen = shared.pack_gen.load(Ordering::Acquire);
+
+    let shared_rt = Arc::clone(&shared);
+    // Pre-allocated RT scratch buffer (up to 4096 stereo frames = 32 KiB) so callback does zero allocation.
+    let scratch = vec![0.0f32; 4096 * CHANNELS];
+
+    let _listener = stream
+        .add_local_listener_with_user_data((engine, scratch))
+        .process(move |stream, (engine, scratch)| {
+            let Some(mut buffer) = stream.dequeue_buffer() else {
+                return;
+            };
+            let requested = buffer.requested() as usize;
+            let datas = buffer.datas_mut();
+            if datas.is_empty() {
+                return;
+            }
+            let data = &mut datas[0];
+            let stride = std::mem::size_of::<f32>() * CHANNELS;
+            let n_frames = if let Some(slice) = data.data() {
+                let cap_frames = slice.len() / stride;
+                let max_scratch = scratch.len() / CHANNELS;
+                let desired = if requested > 0 {
+                    requested.min(cap_frames)
+                } else {
+                    cap_frames.min(256)
+                };
+                let n = desired.min(max_scratch);
+                if n > 0 {
+                    engine.render_block(&shared_rt, &mut scratch[..n * CHANNELS]);
+                    let out_bytes = &mut slice[..n * stride];
+                    for (dst, &sample) in out_bytes.chunks_exact_mut(4).zip(&scratch[..n * CHANNELS]) {
+                        dst.copy_from_slice(&sample.to_le_bytes());
+                    }
+                }
+                n
+            } else {
+                0
+            };
+            let chunk = data.chunk_mut();
+            *chunk.offset_mut() = 0;
+            *chunk.stride_mut() = stride as _;
+            *chunk.size_mut() = (n_frames * stride) as _;
+        })
+        .register()?;
+
+    let mut audio_info = spa::param::audio::AudioInfoRaw::new();
+    audio_info.set_format(spa::param::audio::AudioFormat::F32LE);
+    audio_info.set_rate(SAMPLE_RATE);
+    audio_info.set_channels(CHANNELS as u32);
+    let mut position = [0; spa::param::audio::MAX_CHANNELS];
+    position[0] = spa::sys::SPA_AUDIO_CHANNEL_FL;
+    position[1] = spa::sys::SPA_AUDIO_CHANNEL_FR;
+    audio_info.set_position(position);
+
+    let obj = spa::pod::Object {
+        type_: spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
+        id: spa::param::ParamType::EnumFormat.as_raw(),
+        properties: audio_info.into(),
+    };
+    let values: Vec<u8> = spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &spa::pod::Value::Object(obj),
+    )?
+    .0
+    .into_inner();
+
+    let mut params = [spa::pod::Pod::from_bytes(&values)
+        .ok_or_else(|| anyhow::anyhow!("Failed to build PipeWire SPA audio format pod"))?];
+
+    stream.connect(
+        spa::utils::Direction::Output,
+        None,
+        pw::stream::StreamFlags::AUTOCONNECT
+            | pw::stream::StreamFlags::MAP_BUFFERS
+            | pw::stream::StreamFlags::RT_PROCESS,
+        &mut params,
+    )?;
+
+    status_cb(true);
+    info!("sounds: PipeWire RT DSP playback stream connected (48 kHz stereo, 256-frame quantum)");
+    mainloop.run();
+    Ok(())
+}
+
+// ============================================================================
+// Public SoundsHandle Controller
+// ============================================================================
+
+struct ControllerState {
+    cfg: SoundsConfig,
+    loaded_profile: String,
+    is_fullscreen: bool,
+    is_dnd: bool,
+    stream: Option<StreamSession>,
+    last_slider_tick: Option<(Instant, f32)>,
+}
+
+pub struct SoundsHandle {
+    shared: Arc<RtShared>,
+    state: Mutex<ControllerState>,
+    status_tx: watch::Sender<SoundsStatus>,
+    status_rx: watch::Receiver<SoundsStatus>,
+    status_cache: Mutex<SoundsStatus>,
+}
+
+impl SoundsHandle {
+    pub fn spawn(initial: SoundsConfig) -> Arc<Self> {
+        let shared = Arc::new(RtShared::new(&initial));
+        let custom_packs = list_custom_packs();
+        let init_status = SoundsStatus {
+            custom_packs,
+            ..SoundsStatus::default()
+        };
+        let (status_tx, status_rx) = watch::channel(init_status.clone());
+
+        let handle = Arc::new(Self {
+            shared,
+            state: Mutex::new(ControllerState {
+                cfg: initial.clone(),
+                loaded_profile: String::new(),
+                is_fullscreen: false,
+                is_dnd: false,
+                stream: None,
+                last_slider_tick: None,
+            }),
+            status_tx,
+            status_rx,
+            status_cache: Mutex::new(init_status),
+        });
+
+        if initial.enabled {
+            handle.apply_config(initial);
+        }
+
+        handle
+    }
+
+    pub fn status_rx(&self) -> watch::Receiver<SoundsStatus> {
+        self.status_rx.clone()
+    }
+
+    pub fn status_snapshot(&self) -> SoundsStatus {
+        self.status_rx.borrow().clone()
+    }
+
+    pub(crate) fn update_status(&self, f: impl FnOnce(&mut SoundsStatus)) {
+        if let Ok(mut st) = self.status_cache.lock() {
+            f(&mut st);
+            let _ = self.status_tx.send(st.clone());
+        }
+    }
+
+    fn sync_effective_mute(&self, st: &ControllerState) {
+        let by_fs = st.cfg.mute_in_fullscreen && st.is_fullscreen;
+        let by_dnd = st.cfg.mute_in_dnd && st.is_dnd;
+        let muted = by_fs || by_dnd;
+        self.shared.effective_muted.store(muted, Ordering::Relaxed);
+        self.update_status(|s| {
+            s.muted_by_fullscreen = by_fs;
+            s.muted_by_dnd = by_dnd;
+        });
+    }
+
+    pub fn apply_config(self: &Arc<Self>, cfg: SoundsConfig) {
+        let mut st = match self.state.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+
+        let profile_changed = st.loaded_profile != cfg.profile;
+        st.cfg = cfg.clone();
+
+        self.shared
+            .volume_bits
+            .store((cfg.volume.clamp(0.0, 1.0) as f32).to_bits(), Ordering::Relaxed);
+        self.shared
+            .profile_id
+            .store(SoundProfile::from_name(&cfg.profile) as u8, Ordering::Relaxed);
+        self.shared
+            .mouse_move_enabled
+            .store(cfg.events.mouse_move, Ordering::Relaxed);
+        self.sync_effective_mute(&st);
+
+        if cfg.enabled {
+            if profile_changed {
+                let pack = Arc::new(load_custom_pack(&cfg.profile));
+                self.shared.set_pack(pack);
+                st.loaded_profile = cfg.profile.clone();
+            }
+            if st.stream.is_none() {
+                let me = Arc::clone(self);
+                let session = StreamSession::start(Arc::clone(&self.shared), move |running| {
+                    me.update_status(|s| s.stream_running = running);
+                });
+                st.stream = Some(session);
+            }
+        } else if let Some(mut session) = st.stream.take() {
+            // Release lock before joining PipeWire thread to avoid blocking UI callbacks.
+            drop(st);
+            session.stop();
+            self.update_status(|s| s.stream_running = false);
+        }
+    }
+
+    pub fn set_fullscreen(&self, active: bool) {
+        if let Ok(mut st) = self.state.lock()
+            && st.is_fullscreen != active
+        {
+            st.is_fullscreen = active;
+            self.sync_effective_mute(&st);
+        }
+    }
+
+    pub fn set_dnd(&self, active: bool) {
+        if let Ok(mut st) = self.state.lock()
+            && st.is_dnd != active
+        {
+            st.is_dnd = active;
+            self.sync_effective_mute(&st);
+        }
+    }
+
+    pub fn refresh_packs(&self) {
+        let packs = list_custom_packs();
+        let active_profile = self
+            .state
+            .lock()
+            .ok()
+            .filter(|s| s.cfg.enabled)
+            .map(|s| s.cfg.profile.clone());
+        if let Some(prof) = active_profile {
+            let pack = Arc::new(load_custom_pack(&prof));
+            self.shared.set_pack(pack);
+        }
+        self.update_status(|s| s.custom_packs = packs);
+    }
+
+    /// Trigger a UI or preview sound event by name (`panelExpand`, `tileClick`, `sliderDrag`, etc.).
+    pub fn play_event(&self, event: &str, value: f64) {
+        let mut st = match self.state.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if !st.cfg.enabled {
+            return;
+        }
+        let ev = &st.cfg.events;
+        let trigger = match event {
+            "panelExpand" | "panelOpen" => {
+                if !ev.panels {
+                    return;
+                }
+                SoundTrigger::PanelExpand
+            }
+            "panelCollapse" | "panelClose" => {
+                if !ev.panels {
+                    return;
+                }
+                SoundTrigger::PanelCollapse
+            }
+            "tileClick" | "tile" => {
+                if !ev.tiles {
+                    return;
+                }
+                SoundTrigger::TileClick
+            }
+            "sliderDrag" | "sliderTick" => {
+                if !ev.sliders {
+                    return;
+                }
+                let v = value.clamp(0.0, 1.0) as f32;
+                let now = Instant::now();
+                if let Some((last_t, last_v)) = st.last_slider_tick
+                    && (now.duration_since(last_t) < Duration::from_millis(SLIDER_RATE_LIMIT_MS)
+                        || (v - last_v).abs() < 0.004)
+                {
+                    return;
+                }
+                st.last_slider_tick = Some((now, v));
+                SoundTrigger::SliderDrag { value: v }
+            }
+            "toggleSwitch" | "toggle" => {
+                if !ev.toggles {
+                    return;
+                }
+                SoundTrigger::ToggleSwitch { on: value >= 0.5 }
+            }
+            "settingsButton" | "button" => {
+                if !ev.settings_buttons {
+                    return;
+                }
+                SoundTrigger::SettingsButton
+            }
+            "mouseClick" => {
+                if !ev.mouse_click {
+                    return;
+                }
+                SoundTrigger::MouseClick { down: value >= 0.5 }
+            }
+            "keyPress" => {
+                if !ev.key_press {
+                    return;
+                }
+                let kind = if value >= 1.5 {
+                    KeyKind::BackEsc
+                } else if value >= 0.5 {
+                    KeyKind::SpaceEnter
+                } else {
+                    KeyKind::Normal
+                };
+                SoundTrigger::KeyPress { kind }
+            }
+            _ => return,
+        };
+        drop(st);
+        self.shared.push_trigger(trigger);
+    }
+
+    pub(crate) fn shared(&self) -> &Arc<RtShared> {
+        &self.shared
+    }
+
+    pub(crate) fn events_snapshot(&self) -> Option<SoundEventsConfig> {
+        self.state.lock().ok().filter(|s| s.cfg.enabled).map(|s| s.cfg.events.clone())
+    }
+}
+
+impl Drop for SoundsHandle {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.state.lock()
+            && let Some(mut session) = st.stream.take()
+        {
+            drop(st);
+            session.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dsp_engine_is_exact_silence_when_idle() {
+        let cfg = SoundsConfig {
+            enabled: true,
+            volume: 0.5,
+            ..SoundsConfig::default()
+        };
+        let shared = RtShared::new(&cfg);
+        let mut engine = DspEngine::new(42, 0.5, Arc::new(CustomPackCache::default()));
+        let mut buf = vec![0.0f32; 256 * CHANNELS];
+        engine.render_block(&shared, &mut buf);
+        assert!(buf.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn dsp_all_events_and_profiles_produce_finite_bounded_audio() {
+        let triggers = [
+            SoundTrigger::MouseClick { down: true },
+            SoundTrigger::MouseClick { down: false },
+            SoundTrigger::KeyPress { kind: KeyKind::Normal },
+            SoundTrigger::KeyPress { kind: KeyKind::SpaceEnter },
+            SoundTrigger::KeyPress { kind: KeyKind::BackEsc },
+            SoundTrigger::PanelExpand,
+            SoundTrigger::PanelCollapse,
+            SoundTrigger::TileClick,
+            SoundTrigger::SliderDrag { value: 0.1 },
+            SoundTrigger::SliderDrag { value: 0.9 },
+            SoundTrigger::ToggleSwitch { on: true },
+            SoundTrigger::ToggleSwitch { on: false },
+            SoundTrigger::SettingsButton,
+        ];
+        let profiles = [
+            SoundProfile::Tactile,
+            SoundProfile::Expressive,
+            SoundProfile::Minimal,
+            SoundProfile::Mechanical,
+        ];
+
+        for profile in profiles {
+            for trigger in triggers {
+                let cfg = SoundsConfig {
+                    enabled: true,
+                    volume: 0.85,
+                    ..SoundsConfig::default()
+                };
+                let shared = RtShared::new(&cfg);
+                shared.profile_id.store(profile as u8, Ordering::Relaxed);
+                shared.push_trigger(trigger);
+
+                let mut engine = DspEngine::new(1337, 0.85, Arc::new(CustomPackCache::default()));
+                let mut buf = vec![0.0f32; 256 * CHANNELS];
+                let mut peak = 0.0f32;
+                for _ in 0..8 {
+                    engine.render_block(&shared, &mut buf);
+                    for &s in &buf {
+                        assert!(s.is_finite(), "non-finite sample for {profile:?} / {trigger:?}");
+                        assert!(s.abs() <= 1.0, "clipped sample {s} for {profile:?} / {trigger:?}");
+                        peak = peak.max(s.abs());
+                    }
+                }
+                assert!(
+                    peak > 0.005,
+                    "expected audible output for {profile:?} / {trigger:?}, peak={peak}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wood_glide_respects_deadzone_and_decays_to_exact_silence() {
+        let cfg = SoundsConfig {
+            enabled: true,
+            volume: 0.6,
+            ..SoundsConfig::default()
+        };
+        let shared = RtShared::new(&cfg);
+        let mut engine = DspEngine::new(99, 0.6, Arc::new(CustomPackCache::default()));
+        let mut buf = vec![0.0f32; 256 * CHANNELS];
+
+        // Sub-deadzone micro-jitter (1 tenth of a count) must stay silent
+        shared.add_mouse_delta_tenths(1, 0);
+        engine.render_block(&shared, &mut buf);
+        assert!(buf.iter().all(|&s| s == 0.0), "deadzone should stay silent");
+
+        // Sustained smooth cursor motion should produce warm finite glide
+        let mut peak = 0.0f32;
+        for _ in 0..10 {
+            shared.add_mouse_delta_tenths(120, 40);
+            engine.render_block(&shared, &mut buf);
+            for &s in &buf {
+                assert!(s.is_finite() && s.abs() <= 1.0);
+                peak = peak.max(s.abs());
+            }
+        }
+        assert!(peak > 0.004, "expected audible wood glide, got peak={peak}");
+
+        // Stopping motion must smoothly decay back to exact 0.0
+        for _ in 0..200 {
+            engine.render_block(&shared, &mut buf);
+        }
+        assert!(
+            buf.iter().all(|&s| s == 0.0),
+            "wood glide must decay to absolute silence when cursor stops"
+        );
+    }
+
+    #[test]
+    fn custom_wav_decoding_and_resampling_works() {
+        // Generate a tiny 22050 Hz mono 16-bit PCM WAV in temp dir and decode it to 48 kHz stereo
+        let dir = std::env::temp_dir().join("expd-sound-wav-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let wav_path = dir.join("click.wav");
+
+        let sr = 22050u32;
+        let num_samples = 441u32;
+        let data_bytes = num_samples * 2;
+        let mut raw = Vec::with_capacity(44 + data_bytes as usize);
+        raw.extend_from_slice(b"RIFF");
+        raw.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        raw.extend_from_slice(b"WAVE");
+        raw.extend_from_slice(b"fmt ");
+        raw.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+        raw.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+        raw.extend_from_slice(&1u16.to_le_bytes()); // mono
+        raw.extend_from_slice(&sr.to_le_bytes());
+        raw.extend_from_slice(&(sr * 2).to_le_bytes()); // byte rate
+        raw.extend_from_slice(&2u16.to_le_bytes()); // block align
+        raw.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        raw.extend_from_slice(b"data");
+        raw.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..num_samples {
+            let phase = 2.0 * std::f32::consts::PI * 440.0 * (i as f32) / (sr as f32);
+            let s = (phase.sin() * 16000.0) as i16;
+            raw.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(&wav_path, &raw).expect("write test wav");
+
+        let decoded = decode_audio_file(&wav_path).expect("decode wav");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 441 samples at 22050 Hz ≈ 960 samples at 48000 Hz
+        assert!(
+            (decoded.frames.len() as isize - 960).abs() <= 4,
+            "unexpected resampled len {}",
+            decoded.frames.len()
+        );
+        let max_amp = decoded
+            .frames
+            .iter()
+            .fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
+        assert!(max_amp > 0.35 && max_amp < 0.65);
+    }
+}

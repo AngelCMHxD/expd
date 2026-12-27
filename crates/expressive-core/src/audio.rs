@@ -333,11 +333,15 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
     let ab = Rc::clone(&apps_buf);
     introspect.get_sink_input_info_list(move |res| match res {
         ListResult::Item(info) => {
+            let node_name = info.proplist.get_str("node.name");
             let app_name = info
                 .proplist
                 .get_str(pulse::proplist::properties::APPLICATION_NAME)
                 .or_else(|| info.name.as_ref().map(|c| c.to_string()))
                 .unwrap_or_else(|| format!("Stream #{}", info.index));
+            if app_name == "expd-sounds" || node_name.as_deref() == Some("expd-sounds") {
+                return;
+            }
             sh_apps
                 .borrow_mut()
                 .app_channels

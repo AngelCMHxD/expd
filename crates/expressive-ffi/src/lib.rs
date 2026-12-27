@@ -1,4 +1,4 @@
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 
 use expressive_core::audio::{self, AudioHandle};
 use expressive_core::audio_viz::{self, AudioVizHandle};
@@ -92,6 +92,7 @@ pub struct EsCore {
     emoji: Arc<expressive_core::emoji::EmojiHandle>,
     idle: Arc<expressive_core::idle::IdleHandle>,
     nightlight: Arc<expressive_core::nightlight::NightLightHandle>,
+    sounds: Arc<expressive_core::sounds::SoundsHandle>,
     plugins: Arc<PluginManager>,
     session_locking: Arc<AtomicBool>,
     lock: Arc<expressive_core::lock::LockHandle>,
@@ -209,7 +210,38 @@ fn config_json(c: &ShellConfig) -> Value {
         "idleSuspendSec": c.power.idle_suspend_sec,
         "experimentalLock": c.power.experimental_lock,
         "secondaryLockDisplay": c.power.secondary_lock_display,
+        "soundsEnabled": c.sounds.enabled,
+        "soundsVolume": c.sounds.volume,
+        "soundsProfile": c.sounds.profile,
+        "soundsMuteFullscreen": c.sounds.mute_in_fullscreen,
+        "soundsMuteDnd": c.sounds.mute_in_dnd,
+        "soundsEvents": sounds_events_json(&c.sounds.events),
         "plugins": plugins::plugins_config_json(&c.plugins),
+    })
+}
+
+fn sounds_events_json(e: &expressive_core::config::SoundEventsConfig) -> Value {
+    json!({
+        "mouseClick": e.mouse_click,
+        "keyPress": e.key_press,
+        "mouseMove": e.mouse_move,
+        "panels": e.panels,
+        "tiles": e.tiles,
+        "sliders": e.sliders,
+        "toggles": e.toggles,
+        "settingsButtons": e.settings_buttons,
+    })
+}
+
+fn sounds_status_json(st: &expressive_core::sounds::SoundsStatus) -> Value {
+    json!({
+        "evdevAvailable": st.evdev_available,
+        "evdevPermissionDenied": st.evdev_permission_denied,
+        "evdevDeviceCount": st.evdev_device_count,
+        "customPacks": st.custom_packs,
+        "streamRunning": st.stream_running,
+        "mutedByFullscreen": st.muted_by_fullscreen,
+        "mutedByDnd": st.muted_by_dnd,
     })
 }
 
@@ -513,6 +545,14 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         if side_by_side { false } else { cfg.night_light.enabled },
         cfg.night_light.temperature_k,
     );
+    let sounds_handle = expressive_core::sounds::SoundsHandle::spawn(if side_by_side {
+        expressive_core::config::SoundsConfig {
+            enabled: false,
+            ..cfg.sounds.clone()
+        }
+    } else {
+        cfg.sounds.clone()
+    });
     let lock_handle = {
         let s = sink;
         expressive_core::lock::LockHandle::spawn(&h, !side_by_side, move |st| {
@@ -547,6 +587,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     }
     sink.emit("apps", &apps_json(&initial_catalog));
     sink.emit("plugins", &plugins_mgr.snapshot());
+    sink.emit("sounds", &sounds_status_json(&sounds_handle.status_snapshot()));
     if let Ok(v) = serde_json::to_value(lock_handle.snapshot()) {
         sink.emit("lock", &v);
     }
@@ -667,6 +708,18 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                 let arr = *rx.borrow();
                 let vals: Vec<f32> = arr.to_vec();
                 s.emit("spectrum", &json!(vals));
+            }
+        });
+    }
+
+    // Procedural UI Sounds status
+    {
+        let mut rx = sounds_handle.status_rx();
+        let s = sink;
+        h.spawn(async move {
+            while rx.changed().await.is_ok() {
+                let st = rx.borrow().clone();
+                s.emit("sounds", &sounds_status_json(&st));
             }
         });
     }
@@ -1207,6 +1260,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         emoji: emoji_handle,
         idle: idle_handle,
         nightlight: nightlight_handle,
+        sounds: sounds_handle,
         plugins: plugins_mgr,
         session_locking,
         lock: lock_handle,
@@ -1582,6 +1636,22 @@ pub extern "C" fn es_core_dispatch(
                 "notifications",
                 &json!({ "dnd": next, "count": list.len(), "items": list }),
             );
+        }
+        "notifications.setDnd" => {
+            if let Some(next) = payload.get("dnd").and_then(Value::as_bool) {
+                core.notifications.set_dnd(next);
+                let list: Vec<Value> = core
+                    .notifications
+                    .history_rx
+                    .borrow()
+                    .iter()
+                    .map(notif_json)
+                    .collect();
+                core.sink.emit(
+                    "notifications",
+                    &json!({ "dnd": next, "count": list.len(), "items": list }),
+                );
+            }
         }
         "notifications.dismiss" => {
             if let Some(id) = payload.get("id").and_then(Value::as_u64) {
@@ -2536,6 +2606,124 @@ pub extern "C" fn es_core_dispatch(
             };
             core.nightlight.apply(enabled, temp);
         }
+
+        // Procedural UI Sounds (DSP + custom packs + evdev)
+        "sound.setEnabled" => {
+            let enabled = payload
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let next_cfg = core.cfg.lock().ok().map(|mut c| {
+                c.sounds.enabled = enabled;
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+                c.sounds.clone()
+            });
+            if let Some(sc) = next_cfg {
+                core.sounds.apply_config(sc);
+            }
+        }
+        "sound.setVolume" => {
+            let vol = payload
+                .get("volume")
+                .or_else(|| payload.get("value"))
+                .and_then(Value::as_f64);
+            if let Some(v) = vol {
+                let next_cfg = core.cfg.lock().ok().map(|mut c| {
+                    c.sounds.volume = v.clamp(0.0, 1.0);
+                    let _ = c.save();
+                    core.sink.emit("config", &config_json(&c));
+                    c.sounds.clone()
+                });
+                if let Some(sc) = next_cfg {
+                    core.sounds.apply_config(sc);
+                }
+            }
+        }
+        "sound.setProfile" => {
+            if let Some(raw) = payload.get("profile").and_then(Value::as_str) {
+                let clean = raw.trim();
+                if !clean.is_empty()
+                    && !clean.contains('/')
+                    && !clean.contains('\\')
+                    && !clean.contains("..")
+                {
+                    let next_cfg = core.cfg.lock().ok().map(|mut c| {
+                        c.sounds.profile = clean.to_string();
+                        let _ = c.save();
+                        core.sink.emit("config", &config_json(&c));
+                        c.sounds.clone()
+                    });
+                    if let Some(sc) = next_cfg {
+                        core.sounds.apply_config(sc);
+                    }
+                }
+            }
+        }
+        "sound.setEventEnabled" => {
+            if let (Some(ev), Some(enabled)) = (
+                payload.get("event").and_then(Value::as_str),
+                payload.get("enabled").and_then(Value::as_bool),
+            ) {
+                let next_cfg = core.cfg.lock().ok().and_then(|mut c| {
+                    match ev {
+                        "mouseClick" | "mouse_click" => c.sounds.events.mouse_click = enabled,
+                        "keyPress" | "key_press" => c.sounds.events.key_press = enabled,
+                        "mouseMove" | "mouse_move" => c.sounds.events.mouse_move = enabled,
+                        "panels" => c.sounds.events.panels = enabled,
+                        "tiles" => c.sounds.events.tiles = enabled,
+                        "sliders" => c.sounds.events.sliders = enabled,
+                        "toggles" => c.sounds.events.toggles = enabled,
+                        "settingsButtons" | "settings_buttons" => {
+                            c.sounds.events.settings_buttons = enabled
+                        }
+                        _ => return None,
+                    }
+                    let _ = c.save();
+                    core.sink.emit("config", &config_json(&c));
+                    Some(c.sounds.clone())
+                });
+                if let Some(sc) = next_cfg {
+                    core.sounds.apply_config(sc);
+                }
+            }
+        }
+        "sound.setMuteOptions" => {
+            let next_cfg = core.cfg.lock().ok().map(|mut c| {
+                if let Some(v) = payload
+                    .get("muteInFullscreen")
+                    .or_else(|| payload.get("mute_in_fullscreen"))
+                    .and_then(Value::as_bool)
+                {
+                    c.sounds.mute_in_fullscreen = v;
+                }
+                if let Some(v) = payload
+                    .get("muteInDnd")
+                    .or_else(|| payload.get("mute_in_dnd"))
+                    .and_then(Value::as_bool)
+                {
+                    c.sounds.mute_in_dnd = v;
+                }
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+                c.sounds.clone()
+            });
+            if let Some(sc) = next_cfg {
+                core.sounds.apply_config(sc);
+            }
+        }
+        "sound.refreshPacks" => {
+            core.sounds.refresh_packs();
+        }
+        "sound.play" => {
+            if let Some(ev) = payload.get("event").and_then(Value::as_str) {
+                let val = payload
+                    .get("value")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                core.sounds.play_event(ev, val);
+            }
+        }
         "theme.regenerate" => {
             let cur = core.wallpaper.snapshot().current;
             let dark = core.dark_mode.load(Ordering::Relaxed);
@@ -2868,7 +3056,7 @@ pub extern "C" fn es_core_dispatch(
             }
         }
         "qs.saveLayout" => {
-            const KNOWN: [&str; 9] = [
+            const KNOWN: [&str; 10] = [
                 "wifi",
                 "bluetooth",
                 "mic",
@@ -2878,6 +3066,7 @@ pub extern "C" fn es_core_dispatch(
                 "ppd",
                 "audio",
                 "visualizer",
+                "sounds",
             ];
             if let Ok(mut c) = core.cfg.lock() {
                 if let Some(arr) = payload.get("tiles").and_then(Value::as_array) {
@@ -3192,6 +3381,17 @@ pub extern "C" fn es_plugin_validate(
         }
     }
     code
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_core_play_sound(core: *mut EsCore, event: *const c_char, value: f64) {
+    if core.is_null() || event.is_null() {
+        return;
+    }
+    let core = unsafe { &*core };
+    if let Ok(ev) = unsafe { CStr::from_ptr(event) }.to_str() {
+        core.sounds.play_event(ev, value);
+    }
 }
 
 #[unsafe(no_mangle)]

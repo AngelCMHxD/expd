@@ -18,6 +18,7 @@ pub struct ShellConfig {
     pub power: PowerConfig,
     pub desktop: DesktopConfig,
     pub plugins: PluginsConfig,
+    pub sounds: SoundsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +285,58 @@ pub struct MediaConfig {
     pub visualizer_enabled: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SoundEventsConfig {
+    pub mouse_click: bool,
+    pub key_press: bool,
+    pub mouse_move: bool,
+    pub panels: bool,
+    pub tiles: bool,
+    pub sliders: bool,
+    pub toggles: bool,
+    pub settings_buttons: bool,
+}
+
+impl Default for SoundEventsConfig {
+    fn default() -> Self {
+        Self {
+            mouse_click: true,
+            key_press: true,
+            mouse_move: true,
+            panels: true,
+            tiles: true,
+            sliders: true,
+            toggles: true,
+            settings_buttons: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SoundsConfig {
+    pub enabled: bool,
+    pub volume: f64,
+    pub profile: String,
+    pub mute_in_fullscreen: bool,
+    pub mute_in_dnd: bool,
+    pub events: SoundEventsConfig,
+}
+
+impl Default for SoundsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            volume: 0.45,
+            profile: "tactile".to_string(),
+            mute_in_fullscreen: true,
+            mute_in_dnd: true,
+            events: SoundEventsConfig::default(),
+        }
+    }
+}
+
 impl Default for ShellConfig {
     fn default() -> Self {
         Self {
@@ -299,6 +352,7 @@ impl Default for ShellConfig {
             power: PowerConfig::default(),
             desktop: DesktopConfig::default(),
             plugins: PluginsConfig::default(),
+            sounds: SoundsConfig::default(),
         }
     }
 }
@@ -625,5 +679,31 @@ top_bar_items = ["media", "tray", "keyboard", "notifications", "status"]
         assert_eq!(bar.top_bar_left, vec!["clock", "plugin:weather:current"]);
         assert!(bar.top_bar_center.is_empty());
         assert_eq!(bar.top_bar_right, vec!["plugin:foo-1:bar_2"]);
+    }
+
+    #[test]
+    fn sounds_config_defaults_disabled_on_upgrade() {
+        let old = r#"
+[appearance]
+dark_mode = true
+"#;
+        let cfg: ShellConfig = toml::from_str(old).expect("parse config without sounds");
+        assert!(!cfg.sounds.enabled);
+        assert!((cfg.sounds.volume - 0.45).abs() < 1e-6);
+        assert_eq!(cfg.sounds.profile, "tactile");
+        assert!(cfg.sounds.mute_in_fullscreen);
+        assert!(cfg.sounds.mute_in_dnd);
+        assert!(cfg.sounds.events.mouse_click);
+        assert!(cfg.sounds.events.key_press);
+        assert!(cfg.sounds.events.mouse_move);
+        assert!(cfg.sounds.events.panels);
+        assert!(cfg.sounds.events.tiles);
+        assert!(cfg.sounds.events.sliders);
+        assert!(cfg.sounds.events.toggles);
+        assert!(cfg.sounds.events.settings_buttons);
+
+        let serialized = toml::to_string_pretty(&cfg).expect("serialize config");
+        let roundtrip: ShellConfig = toml::from_str(&serialized).expect("roundtrip config");
+        assert_eq!(roundtrip.sounds, cfg.sounds);
     }
 }
