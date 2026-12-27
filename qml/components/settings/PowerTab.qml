@@ -97,37 +97,180 @@ ColumnLayout {
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
 
         RowLayout {
+            id: lockRow
             Layout.fillWidth: true
             spacing: 6
+            readonly property var presets: [{ l: "Off", v: 0 }, { l: "2m", v: 120 }, { l: "5m", v: 300 }, { l: "10m", v: 600 }, { l: "15m", v: 900 }]
+            readonly property bool isCustom: root.lockSec > 0 && presets.every(p => p.v !== root.lockSec)
+
             Text { text: "Auto-lock after"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12 }
             Item { Layout.fillWidth: true }
             Repeater {
-                model: [{ l: "Off", v: 0 }, { l: "2m", v: 120 }, { l: "5m", v: 300 }, { l: "10m", v: 600 }, { l: "15m", v: 900 }]
+                model: lockRow.presets
                 delegate: Rectangle {
                     required property var modelData
                     readonly property bool sel: root.lockSec === modelData.v
                     Layout.preferredHeight: 26; Layout.preferredWidth: lt.implicitWidth + 14; radius: 13
                     color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
                     Text { id: lt; anchors.centerIn: parent; text: modelData.l; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 10; font.weight: sel ? Font.DemiBold : Font.Medium }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { idleLockSec: modelData.v }) }
+                }
+            }
+            Rectangle {
+                Layout.preferredWidth: 50
+                Layout.preferredHeight: 26
+                radius: 13
+                color: lockRow.isCustom ? Theme.primaryContainer : (lockCustomEdit.activeFocus ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                border.width: (lockCustomEdit.activeFocus || lockRow.isCustom) ? 1.5 : 1
+                border.color: (lockCustomEdit.activeFocus || lockRow.isCustom) ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.45)
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 1
+                    TextInput {
+                        id: lockCustomEdit
+                        width: 24
+                        horizontalAlignment: TextInput.AlignRight
+                        text: root.lockSec > 0 ? String(Math.round(root.lockSec / 60)) : ""
+                        color: lockRow.isCustom ? Theme.fgPrimaryContainer : Theme.fgSurface
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        maximumLength: 3
+                        selectByMouse: true
+                        validator: IntValidator { bottom: 1; top: 240 }
+                        onEditingFinished: {
+                            const n = parseInt(text, 10);
+                            if (!isNaN(n) && n >= 1 && n <= 240) {
+                                Core.dispatch("config.set", { idleLockSec: n * 60 });
+                            }
+                        }
+                        Keys.onReturnPressed: { focus = false; editingFinished(); }
+                    }
+                    Text {
+                        text: "m"
+                        color: lockRow.isCustom ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                    }
                 }
             }
         }
 
         RowLayout {
+            id: suspendRow
             Layout.fillWidth: true
             spacing: 6
+            readonly property var presets: [{ l: "Off", v: 0 }, { l: "5m", v: 300 }, { l: "15m", v: 900 }, { l: "30m", v: 1800 }, { l: "1h", v: 3600 }]
+            readonly property bool isCustom: root.suspendSec > 0 && presets.every(p => p.v !== root.suspendSec)
+
             Text { text: "Auto-suspend after"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12 }
             Item { Layout.fillWidth: true }
             Repeater {
-                model: [{ l: "Off", v: 0 }, { l: "5m", v: 300 }, { l: "15m", v: 900 }, { l: "30m", v: 1800 }, { l: "1h", v: 3600 }]
+                model: suspendRow.presets
                 delegate: Rectangle {
                     required property var modelData
                     readonly property bool sel: root.suspendSec === modelData.v
                     Layout.preferredHeight: 26; Layout.preferredWidth: st.implicitWidth + 14; radius: 13
                     color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
                     Text { id: st; anchors.centerIn: parent; text: modelData.l; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 10; font.weight: sel ? Font.DemiBold : Font.Medium }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { idleSuspendSec: modelData.v }) }
+                }
+            }
+            Rectangle {
+                Layout.preferredWidth: 50
+                Layout.preferredHeight: 26
+                radius: 13
+                color: suspendRow.isCustom ? Theme.primaryContainer : (suspendCustomEdit.activeFocus ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                border.width: (suspendCustomEdit.activeFocus || suspendRow.isCustom) ? 1.5 : 1
+                border.color: (suspendCustomEdit.activeFocus || suspendRow.isCustom) ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.45)
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 1
+                    TextInput {
+                        id: suspendCustomEdit
+                        width: 24
+                        horizontalAlignment: TextInput.AlignRight
+                        text: root.suspendSec > 0 ? String(Math.round(root.suspendSec / 60)) : ""
+                        color: suspendRow.isCustom ? Theme.fgPrimaryContainer : Theme.fgSurface
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        maximumLength: 3
+                        selectByMouse: true
+                        validator: IntValidator { bottom: 1; top: 240 }
+                        onEditingFinished: {
+                            const n = parseInt(text, 10);
+                            if (!isNaN(n) && n >= 1 && n <= 240) {
+                                Core.dispatch("config.set", { idleSuspendSec: n * 60 });
+                            }
+                        }
+                        Keys.onReturnPressed: { focus = false; editingFinished(); }
+                    }
+                    Text {
+                        text: "m"
+                        color: suspendRow.isCustom ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                    }
+                }
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text {
+                    text: "Secondary monitors on lock"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: "What to show on secondary screens while locked"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+            }
+            Repeater {
+                model: [
+                    { l: "Clock", v: "clock" },
+                    { l: "Wallpaper", v: "wallpaper" },
+                    { l: "Full", v: "mirror" },
+                    { l: "Black", v: "black" }
+                ]
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool sel: root.secondaryLockDisplay === modelData.v
+                    Layout.preferredHeight: 26; Layout.preferredWidth: sldTxt.implicitWidth + 14; radius: 13
+                    color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    Text {
+                        id: sldTxt
+                        anchors.centerIn: parent
+                        text: modelData.l
+                        color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 10
+                        font.weight: sel ? Font.DemiBold : Font.Medium
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Core.dispatch("config.set", { secondaryLockDisplay: modelData.v })
+                    }
                 }
             }
         }
