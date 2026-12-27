@@ -50,7 +50,43 @@ QtObject {
     property var barTipWin: null
     property var bottomWin: null
     property var settingsWin: null
-    property var captureWin: null
+    property var captureWins: []
+    property QtObject captureSession: QtObject {
+        property string mode: "screenshot"
+        property bool ready: false
+        property bool errorState: false
+        property int freezeSeq: 0
+        property real virtualX: 0
+        property real virtualY: 0
+        property real virtualW: 1920
+        property real virtualH: 1080
+        property bool selecting: false
+        property bool hasSelection: false
+        property real startX: 0
+        property real startY: 0
+        property real selX: 0
+        property real selY: 0
+        property real selW: 0
+        property real selH: 0
+        property bool springEnabled: true
+        property string activeTool: "select"
+        property string prevToolBeforeEyedrop: "pen"
+        property string activeColor: "#FF4D4F"
+        property real strokeWidth: 4
+        property int nextStampNum: 1
+        property var annotations: []
+        property var redoStack: []
+        property var currentStroke: null
+        property bool shapeSpringEnabled: true
+        property real visShapeX2: 0
+        property real visShapeY2: 0
+        property int annoTick: 0
+        property string activeScreenName: ""
+    }
+    property Timer captureFreezeTimer: Timer {
+        repeat: false
+        onTriggered: shellRoot.executeCaptureFreeze()
+    }
     property var recPillWin: null
     property var polkitWin: null
     property var clipWin: null
@@ -113,23 +149,129 @@ QtObject {
     property var toastWin: null
     property var menuWin: null
 
+    function findPrimaryScreenIndex(screens) {
+        if (!screens || screens.length <= 1) return 0;
+        for (let j = 0; j < screens.length; j++) {
+            if (screens[j] && screens[j].virtualX === 0 && screens[j].virtualY === 0) return j;
+        }
+        if (shellRoot.topBar && shellRoot.topBar.screen) {
+            const tbName = String(shellRoot.topBar.screen.name || "");
+            for (let j = 0; j < screens.length; j++) {
+                if (screens[j] && String(screens[j].name || "") === tbName) return j;
+            }
+        }
+        return 0;
+    }
+
+    function closeAllCapture() {
+        captureFreezeTimer.stop();
+        const wins = captureWins || [];
+        captureWins = [];
+        for (let i = 0; i < wins.length; i++) {
+            if (wins[i]) wins[i].destroy();
+        }
+        captureSession.ready = false;
+        captureSession.errorState = false;
+        Core.clearFrozenFrame();
+        Core.trimHeap();
+    }
+
+    function retakeAllCapture(delayMs) {
+        captureFreezeTimer.stop();
+        captureSession.ready = false;
+        captureSession.errorState = false;
+        captureSession.hasSelection = false;
+        captureSession.selecting = false;
+        captureSession.selW = 0;
+        captureSession.selH = 0;
+        for (let i = 0; i < captureWins.length; i++) {
+            if (captureWins[i]) captureWins[i].layerVisible = false;
+        }
+        captureFreezeTimer.interval = Math.max(80, delayMs || 80);
+        captureFreezeTimer.restart();
+    }
+
+    function executeCaptureFreeze() {
+        const ok = Core.captureFreezeDesktop("/tmp/expressive-capture-frame");
+        const vb = Core.captureVirtualBounds();
+        if (ok && vb && vb.width > 0 && vb.height > 0) {
+            captureSession.virtualX = Number(vb.x || 0);
+            captureSession.virtualY = Number(vb.y || 0);
+            captureSession.virtualW = Number(vb.width || 1920);
+            captureSession.virtualH = Number(vb.height || 1080);
+            captureSession.freezeSeq = captureSession.freezeSeq + 1;
+            captureSession.ready = true;
+            captureSession.errorState = false;
+        } else {
+            captureSession.ready = false;
+            captureSession.errorState = true;
+        }
+        for (let i = 0; i < captureWins.length; i++) {
+            if (captureWins[i]) {
+                captureWins[i].layerVisible = true;
+                captureWins[i].onFreezeUpdated();
+            }
+        }
+    }
+
     function openCapture(mode) {
         closeOverlay();
         if (menuWin) menuWin.closeMenu();
-        if (captureWin) {
-            const old = captureWin;
-            captureWin = null;
-            old.destroy();
+        if (captureWins && captureWins.length > 0) {
+            closeAllCapture();
         }
-        const obj = createLazy("components/CaptureOverlay.qml", { mode: mode || "screenshot" });
-        if (obj) {
-            obj.closedDone.connect(() => {
-                if (shellRoot.captureWin === obj) shellRoot.captureWin = null;
-                obj.destroy();
-                Core.trimHeap();
+        const m = mode || "screenshot";
+        const screens = Qt.application.screens;
+        const count = (screens && screens.length > 0) ? screens.length : 1;
+        const primaryIdx = findPrimaryScreenIndex(screens);
+        const primaryName = (screens && primaryIdx < screens.length && screens[primaryIdx]) ? String(screens[primaryIdx].name || "") : "";
+
+        captureSession.mode = m;
+        captureSession.ready = false;
+        captureSession.errorState = false;
+        captureSession.selecting = false;
+        captureSession.hasSelection = false;
+        captureSession.startX = 0;
+        captureSession.startY = 0;
+        captureSession.selX = 0;
+        captureSession.selY = 0;
+        captureSession.selW = 0;
+        captureSession.selH = 0;
+        captureSession.springEnabled = true;
+        captureSession.activeTool = "select";
+        captureSession.prevToolBeforeEyedrop = "pen";
+        captureSession.activeColor = "#FF4D4F";
+        captureSession.strokeWidth = 4;
+        captureSession.nextStampNum = 1;
+        captureSession.annotations = [];
+        captureSession.redoStack = [];
+        captureSession.currentStroke = null;
+        captureSession.annoTick = 0;
+        captureSession.activeScreenName = primaryName;
+
+        const created = [];
+        for (let i = 0; i < count; i++) {
+            const scr = (screens && i < screens.length) ? screens[i] : null;
+            const scrName = scr ? String(scr.name || "") : "";
+            const obj = createLazy("components/CaptureOverlay.qml", {
+                mode: m,
+                targetScreenName: scrName,
+                screenX: scr ? Number(scr.virtualX || 0) : 0,
+                screenY: scr ? Number(scr.virtualY || 0) : 0,
+                isPrimaryCapture: i === primaryIdx,
+                session: shellRoot.captureSession,
+                layerVisible: false
             });
-            captureWin = obj;
+            if (obj) {
+                obj.closedDone.connect(() => shellRoot.closeAllCapture());
+                obj.retakeRequested.connect(ms => shellRoot.retakeAllCapture(ms));
+                created.push(obj);
+            }
         }
+        captureWins = created;
+        const delaySec = Number((Core.config && Core.config.screenshotDelaySec) || 0);
+        captureFreezeTimer.interval = Math.max(16, m === "screenshot" ? (delaySec * 1000) : 16);
+        captureFreezeTimer.restart();
     }
 
     function openSettings(tab) {
@@ -705,7 +847,7 @@ QtObject {
             if (cmd === "close") {
                 shellRoot.closeOverlay();
                 if (shellRoot.menuWin) shellRoot.menuWin.closeMenu();
-                if (shellRoot.captureWin) shellRoot.captureWin.closeClean();
+                if (shellRoot.captureWins && shellRoot.captureWins.length > 0) shellRoot.closeAllCapture();
             } else if (cmd === "screenshot" || cmd === "toggle screenshot") {
                 shellRoot.openCapture("screenshot");
             } else if (cmd === "record" || cmd === "toggle record") {

@@ -2842,13 +2842,23 @@ pub extern "C" fn es_free_bytes(ptr: *mut u8, len: usize) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn es_capture_screen_png(path: *const c_char) -> i32 {
+    es_capture_output_png(path, std::ptr::null())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_capture_output_png(path: *const c_char, output_name: *const c_char) -> i32 {
     if path.is_null() {
         return -1;
     }
     let Ok(p) = unsafe { CStr::from_ptr(path) }.to_str() else {
         return -1;
     };
-    match expressive_core::screencopy::capture_screen_to_png(std::path::Path::new(p)) {
+    let out_name = if output_name.is_null() {
+        None
+    } else {
+        unsafe { CStr::from_ptr(output_name) }.to_str().ok().filter(|s| !s.is_empty())
+    };
+    match expressive_core::screencopy::capture_output_to_png(out_name, std::path::Path::new(p)) {
         Ok(()) => 0,
         Err(err) => {
             tracing::warn!("screencopy failed: {err:#}");

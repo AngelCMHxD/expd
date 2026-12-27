@@ -49,6 +49,7 @@ void es_free_bytes(uint8_t *ptr, size_t len);
 /// Capture the primary Wayland output to a PNG file via native `wlr-screencopy-unstable-v1`.
 /// Returns 0 on success, non-zero on error.
 int es_capture_screen_png(const char *path);
+int es_capture_output_png(const char *path, const char *output_name);
 
 /// Validate a plugin directory (`manifest.json`, IDs, paths, API version).
 /// Returns 0 if valid, non-zero on error.

@@ -81,6 +81,8 @@ public:
     Q_INVOKABLE QString resolveIcon(const QString &appId) const;
     Q_INVOKABLE void copyToClipboard(const QString &text) const;
     Q_INVOKABLE bool captureFreeze(const QString &tmpPath);
+    Q_INVOKABLE bool captureFreezeDesktop(const QString &basePath);
+    Q_INVOKABLE QVariantMap captureVirtualBounds() const;
     Q_INVOKABLE QString saveCapturedRegion(int x, int y, int w, int h, int viewW, int viewH, const QString &dir, const QString &format, bool copyClip, const QVariantList &annotations = {});
     Q_INVOKABLE QString samplePixelHex(int x, int y, int viewW, int viewH) const;
     Q_INVOKABLE QVariantMap samplePixelInfo(int x, int y, int viewW, int viewH, int radius = 5) const;
@@ -168,4 +170,5 @@ private:
     QVariantMap m_lockState;
     QVariantMap m_plugins;
     QImage m_frozenFrame;
+    QRect m_virtualBounds;
 };

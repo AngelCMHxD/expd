@@ -14,11 +14,40 @@ LayerWindow {
     id: capWin
 
     property string mode: "screenshot" // "screenshot" | "record" | "colorpicker"
+    property var session: null
+    property real screenX: 0
+    property real screenY: 0
+    property bool isPrimaryCapture: true
+    readonly property real offX: session ? (screenX - session.virtualX) : 0
+    readonly property real offY: session ? (screenY - session.virtualY) : 0
+    readonly property real virtualW: session ? session.virtualW : Math.max(1, root.width)
+    readonly property real virtualH: session ? session.virtualH : Math.max(1, root.height)
+    readonly property string safeScreenName: {
+        const n = String(targetScreenName || "").replace(/[^A-Za-z0-9_-]/g, "_");
+        return n.length > 0 ? n : "default";
+    }
+    readonly property bool isToolbarHost: {
+        if (!session) return true;
+        if (hasSelection && selW >= 4 && selH >= 4) {
+            const cx = selX + selW * 0.5;
+            const cy = selY + selH * 0.5;
+            const inThis = cx >= offX && cx < (offX + root.width) && cy >= offY && cy < (offY + root.height);
+            if (inThis) return true;
+            // Fallback to primary if center falls in a gap between mismatched monitors
+            const anyMatch = false;
+            return isPrimaryCapture && (cx < 0 || cy < 0 || cx >= virtualW || cy >= virtualH);
+        }
+        if (session.activeScreenName && session.activeScreenName.length > 0) {
+            return session.activeScreenName === targetScreenName;
+        }
+        return isPrimaryCapture;
+    }
     readonly property string colorFormat: String((Core.config && Core.config.colorPickerFormat) || "hex")
     readonly property var recentColors: (Core.config && Core.config.recentColors) || []
     signal closedDone()
+    signal retakeRequested(int delayMs)
 
-    readonly property string tmpPath: "/tmp/expressive-capture-frame.png"
+    readonly property string tmpPath: "/tmp/expressive-capture-frame-" + safeScreenName + ".png"
     readonly property var cfg: Core.config || ({})
     readonly property string saveDir: String(cfg.screenshotDir || "~/Pictures/Screenshots")
     readonly property string saveFmt: String(cfg.screenshotFormat || "png")
@@ -28,23 +57,25 @@ LayerWindow {
     readonly property int delaySec: Number(cfg.screenshotDelaySec || 0)
     readonly property string moveKey: String(cfg.screenshotMoveKey || "shift")
 
-    property bool ready: false
-    property bool errorState: false
-    property string frozenUrl: ""
+    readonly property bool ready: session ? Boolean(session.ready) : false
+    readonly property bool errorState: session ? Boolean(session.errorState) : false
+    readonly property string frozenUrl: (session && session.ready)
+        ? ("file://" + tmpPath + "?s=" + session.freezeSeq)
+        : ""
 
     // One-shot toolbar retake delay state
     property bool delayPopupOpen: false
     property real retakeDelay: delaySec > 0 ? delaySec : 3.0
 
-    // Selection rect in overlay coordinates
-    property bool selecting: false
-    property bool hasSelection: false
-    property real startX: 0
-    property real startY: 0
-    property real selX: 0
-    property real selY: 0
-    property real selW: 0
-    property real selH: 0
+    // Global virtual-desktop selection rect (shared across all monitor overlays)
+    readonly property bool selecting: session ? session.selecting : false
+    readonly property bool hasSelection: session ? session.hasSelection : false
+    readonly property real startX: session ? session.startX : 0
+    readonly property real startY: session ? session.startY : 0
+    readonly property real selX: session ? session.selX : 0
+    readonly property real selY: session ? session.selY : 0
+    readonly property real selW: session ? session.selW : 0
+    readonly property real selH: session ? session.selH : 0
 
     // Window snapping hover state
     property var hoveredWindow: null
@@ -70,18 +101,22 @@ LayerWindow {
         let best = null;
         let bestScore = -1;
 
+        const gx = mx + offX;
+        const gy = my + offY;
+        const vx = session ? session.virtualX : 0;
+        const vy = session ? session.virtualY : 0;
         for (let i = 0; i < wins.length; i++) {
             const w = wins[i];
             if (!w || !w.visible || w.minimized || w.tab_hidden) continue;
             if (!w.w || !w.h) continue;
-            const lx = Math.max(0, Number(w.x || 0));
-            const ly = Math.max(0, Number(w.y || 0));
-            const rx = Math.min(root.width, Number(w.x || 0) + Number(w.w));
-            const by = Math.min(root.height, Number(w.y || 0) + Number(w.h));
+            const lx = Math.max(0, Number(w.x || 0) - vx);
+            const ly = Math.max(0, Number(w.y || 0) - vy);
+            const rx = Math.min(virtualW, Number(w.x || 0) - vx + Number(w.w));
+            const by = Math.min(virtualH, Number(w.y || 0) - vy + Number(w.h));
             const lw = rx - lx;
             const lh = by - ly;
             if (lw < 4 || lh < 4) continue;
-            if (mx >= lx && mx <= rx && my >= ly && my <= by) {
+            if (gx >= lx && gx <= rx && gy >= ly && gy <= by) {
                 const score = (w.focused || w.active ? 2 : 0) + (w.floating ? 1 : 0);
                 if (score > bestScore) {
                     bestScore = score;
@@ -96,35 +131,38 @@ LayerWindow {
         }
     }
 
-    // Expressive jiggly spring-smoothed visual coordinates for the cutout & border
-    property bool springEnabled: true
-    property real visX: selX
-    property real visY: selY
+    // Expressive jiggly spring-smoothed visual coordinates in THIS monitor's local space
+    readonly property bool springEnabled: session ? session.springEnabled : true
+    property real visX: selX - offX
+    property real visY: selY - offY
     property real visW: selW
     property real visH: selH
+    readonly property real clipX1: Math.max(0, Math.min(root.width, visX))
+    readonly property real clipY1: Math.max(0, Math.min(root.height, visY))
+    readonly property real clipX2: Math.max(0, Math.min(root.width, visX + visW))
+    readonly property real clipY2: Math.max(0, Math.min(root.height, visY + visH))
+    readonly property bool selIntersectsScreen: (clipX2 > clipX1) && (clipY2 > clipY1)
 
     Behavior on visX { enabled: capWin.springEnabled; SpringAnimation { spring: 10.8; damping: 0.37; epsilon: 0.45 } }
     Behavior on visY { enabled: capWin.springEnabled; SpringAnimation { spring: 10.8; damping: 0.37; epsilon: 0.45 } }
     Behavior on visW { enabled: capWin.springEnabled; SpringAnimation { spring: 10.8; damping: 0.37; epsilon: 0.45 } }
     Behavior on visH { enabled: capWin.springEnabled; SpringAnimation { spring: 10.8; damping: 0.37; epsilon: 0.45 } }
 
-    // Annotation state
-    property string activeTool: "select" // select | pen | highlighter | line | arrow | rect | ellipse | text | number | eraser | eyedrop
-    property string prevToolBeforeEyedrop: "pen"
-    property string activeColor: "#FF4D4F"
-    property real strokeWidth: 4
+    // Shared annotation state (proxied to session so edits span monitors cleanly)
+    property string activeTool: session ? session.activeTool : "select"
+    onActiveToolChanged: if (session && session.activeTool !== activeTool) session.activeTool = activeTool
+    property string prevToolBeforeEyedrop: session ? session.prevToolBeforeEyedrop : "pen"
+    onPrevToolBeforeEyedropChanged: if (session && session.prevToolBeforeEyedrop !== prevToolBeforeEyedrop) session.prevToolBeforeEyedrop = prevToolBeforeEyedrop
+    property string activeColor: session ? session.activeColor : "#FF4D4F"
+    onActiveColorChanged: if (session && session.activeColor !== activeColor) session.activeColor = activeColor
+    property real strokeWidth: session ? session.strokeWidth : 4
+    onStrokeWidthChanged: if (session && session.strokeWidth !== strokeWidth) session.strokeWidth = strokeWidth
     property bool colorPickerOpen: false
-    property int nextStampNum: 1
-    property var annotations: []
-    property var redoStack: []
-    property var currentStroke: null
-    property bool shapeSpringEnabled: true
-    property real visShapeX2: 0
-    property real visShapeY2: 0
-    Behavior on visShapeX2 { enabled: capWin.shapeSpringEnabled; SpringAnimation { spring: 10.8; damping: 0.37; epsilon: 0.45 } }
-    Behavior on visShapeY2 { enabled: capWin.shapeSpringEnabled; SpringAnimation { spring: 10.8; damping: 0.37; epsilon: 0.45 } }
-    onVisShapeX2Changed: if (currentStroke && !currentStroke.points) annoCanvas.requestPaint()
-    onVisShapeY2Changed: if (currentStroke && !currentStroke.points) annoCanvas.requestPaint()
+    readonly property var annotations: session ? session.annotations : []
+    readonly property var redoStack: session ? session.redoStack : []
+    readonly property var currentStroke: session ? session.currentStroke : null
+    readonly property real visShapeX2: session ? session.visShapeX2 : 0
+    readonly property real visShapeY2: session ? session.visShapeY2 : 0
 
     readonly property var paletteColors: ["#FF4D4F", "#FAAD14", "#52C41A", "#1890FF", "#9254DE", "#FFFFFF", "#111827"]
 
@@ -146,7 +184,7 @@ LayerWindow {
     property int loupeSize: 9
     property var loupeGrid: []
     readonly property bool showLoupe: ready && (mode === "colorpicker" || activeTool === "eyedrop")
-    readonly property bool bottomBarNear: hasSelection && (selY + selH > root.height - 96)
+    readonly property bool bottomBarNear: hasSelection && selIntersectsScreen && (clipY2 > root.height - 96)
 
     layerVisible: true
     anchorTop: true
@@ -155,7 +193,7 @@ LayerWindow {
     anchorRight: true
     exclusiveZone: -1
     layer: "overlay"
-    keyboardFocus: "exclusive"
+    keyboardFocus: isPrimaryCapture ? "exclusive" : "ondemand"
     scope: "expressive-capture"
 
     function contrastColor(hex) {
@@ -220,7 +258,7 @@ LayerWindow {
         const cy = Math.max(0, Math.min(Math.max(0, root.height - 1), my));
         hoverX = cx;
         hoverY = cy;
-        const info = Core.samplePixelInfo(Math.round(cx), Math.round(cy), Math.round(root.width), Math.round(root.height), 4);
+        const info = Core.samplePixelInfo(Math.round(cx + offX), Math.round(cy + offY), Math.round(virtualW), Math.round(virtualH), 4);
         if (info && info.hex) {
             pickedHex = String(info.hex);
             pickedR = Number(info.r || 0);
@@ -233,74 +271,80 @@ LayerWindow {
         }
     }
 
+    function bumpAnno() {
+        if (session) session.annoTick = session.annoTick + 1;
+        else annoCanvas.requestPaint();
+    }
+
     function undoAnnotation() {
-        if (annotations.length === 0) return;
-        const copy = annotations.slice();
+        if (!session || session.annotations.length === 0) return;
+        const copy = session.annotations.slice();
         const popped = copy.pop();
-        annotations = copy;
-        const rcopy = redoStack.slice();
+        session.annotations = copy;
+        const rcopy = session.redoStack.slice();
         rcopy.push(popped);
-        redoStack = rcopy;
-        annoCanvas.requestPaint();
+        session.redoStack = rcopy;
+        bumpAnno();
     }
 
     function redoAnnotation() {
-        if (redoStack.length === 0) return;
-        const rcopy = redoStack.slice();
+        if (!session || session.redoStack.length === 0) return;
+        const rcopy = session.redoStack.slice();
         const popped = rcopy.pop();
-        redoStack = rcopy;
-        const copy = annotations.slice();
+        session.redoStack = rcopy;
+        const copy = session.annotations.slice();
         copy.push(popped);
-        annotations = copy;
-        annoCanvas.requestPaint();
+        session.annotations = copy;
+        bumpAnno();
     }
 
-    function eraseNear(px, py) {
+    function eraseNear(gx, gy) {
+        if (!session) return;
         const thresh = 20;
         const next = [];
         const removed = [];
-        for (let i = 0; i < annotations.length; i++) {
-            const s = annotations[i];
+        for (let i = 0; i < session.annotations.length; i++) {
+            const s = session.annotations[i];
             let hit = false;
             if (s.points) {
                 for (let j = 0; j < s.points.length; j++) {
-                    if (Math.hypot(s.points[j][0] - px, s.points[j][1] - py) < thresh) { hit = true; break; }
+                    if (Math.hypot(s.points[j][0] - gx, s.points[j][1] - gy) < thresh) { hit = true; break; }
                 }
             } else if (s.x !== undefined && s.y !== undefined) {
-                hit = Math.hypot(s.x - px, s.y - py) < thresh + 10;
+                hit = Math.hypot(s.x - gx, s.y - gy) < thresh + 10;
             } else {
                 const mx = (s.x1 + s.x2) / 2;
                 const my = (s.y1 + s.y2) / 2;
-                hit = Math.hypot(mx - px, my - py) < thresh + 12
-                    || Math.hypot(s.x1 - px, s.y1 - py) < thresh
-                    || Math.hypot(s.x2 - px, s.y2 - py) < thresh;
+                hit = Math.hypot(mx - gx, my - gy) < thresh + 12
+                    || Math.hypot(s.x1 - gx, s.y1 - gy) < thresh
+                    || Math.hypot(s.x2 - gx, s.y2 - gy) < thresh;
             }
             if (hit) removed.push(s);
             else next.push(s);
         }
         if (removed.length > 0) {
-            annotations = next;
-            redoStack = redoStack.concat(removed);
-            annoCanvas.requestPaint();
+            session.annotations = next;
+            session.redoStack = session.redoStack.concat(removed);
+            bumpAnno();
         }
     }
 
     function commitTextInput() {
         const t = inlineTextInput.text.trim();
-        if (t.length > 0) {
-            const next = annotations.slice();
+        if (t.length > 0 && session) {
+            const next = session.annotations.slice();
             next.push({
                 tool: "text",
                 color: activeColor,
                 width: strokeWidth,
                 size: strokeWidth <= 3 ? 18 : (strokeWidth <= 6 ? 24 : 32),
-                x: textInputX,
-                y: textInputY,
+                x: textInputX + offX,
+                y: textInputY + offY,
                 text: t
             });
-            annotations = next;
-            redoStack = [];
-            annoCanvas.requestPaint();
+            session.annotations = next;
+            session.redoStack = [];
+            bumpAnno();
         }
         inlineTextInput.text = "";
         textInputActive = false;
@@ -308,14 +352,11 @@ LayerWindow {
     }
 
     function closeClean() {
-        freezeTimer.stop();
-        retakeDelayTimer.stop();
         delayPopupOpen = false;
         if (mode === "colorpicker" && root.opacity > 0.05 && !fadeOut.running) {
             fadeOut.restart();
             return;
         }
-        Core.clearFrozenFrame();
         closedDone();
     }
 
@@ -324,38 +365,27 @@ LayerWindow {
         colorPickerOpen = false;
         if (textInputActive) commitTextInput();
         const ms = Math.max(80, Math.round(Math.max(0, secs) * 1000));
-        ready = false;
-        errorState = false;
-        hasSelection = false;
-        selecting = false;
-        layerVisible = false;
-        retakeDelayTimer.interval = ms;
-        retakeDelayTimer.restart();
+        retakeRequested(ms);
     }
 
-    Timer {
-        id: retakeDelayTimer
-        repeat: false
-        onTriggered: {
-            const ok = Core.captureFreeze(capWin.tmpPath);
-            capWin.layerVisible = true;
-            if (ok) {
-                capWin.frozenUrl = "file://" + capWin.tmpPath + "?t=" + Date.now();
-                capWin.ready = true;
-                capWin.updateLoupe(root.width / 2, root.height / 2);
-                root.forceActiveFocus();
-            } else {
-                capWin.errorState = true;
+    function onFreezeUpdated() {
+        if (ready) {
+            updateLoupe(root.width / 2, root.height / 2);
+            if (mode === "colorpicker") {
+                root.opacity = 0.0;
+                fadeIn.restart();
             }
+            if (isPrimaryCapture) root.forceActiveFocus();
         }
     }
 
     function selectFullScreen() {
-        selX = 0;
-        selY = 0;
-        selW = root.width;
-        selH = root.height;
-        hasSelection = true;
+        if (!session) return;
+        session.selX = offX;
+        session.selY = offY;
+        session.selW = root.width;
+        session.selH = root.height;
+        session.hasSelection = true;
     }
 
     function commitScreenshot(doSave, doCopy) {
@@ -366,8 +396,8 @@ LayerWindow {
             Math.round(selY),
             Math.round(selW),
             Math.round(selH),
-            Math.round(root.width),
-            Math.round(root.height),
+            Math.round(virtualW),
+            Math.round(virtualH),
             doSave ? saveDir : "",
             saveFmt,
             doCopy,
@@ -383,7 +413,9 @@ LayerWindow {
     function commitRecord() {
         let geom = "";
         if (hasSelection && selW >= 8 && selH >= 8) {
-            geom = Math.round(selX) + "," + Math.round(selY) + " " + Math.round(selW) + "x" + Math.round(selH);
+            const vx = session ? session.virtualX : 0;
+            const vy = session ? session.virtualY : 0;
+            geom = Math.round(selX + vx) + "," + Math.round(selY + vy) + " " + Math.round(selW) + "x" + Math.round(selH);
         }
         Core.dispatch("capture.startRecord", { geometry: geom, dir: saveDir });
         closeClean();
@@ -433,27 +465,9 @@ LayerWindow {
         onTriggered: capWin.copiedBadge = ""
     }
 
-    Timer {
-        id: freezeTimer
-        interval: Math.max(16, capWin.mode === "screenshot" ? (capWin.delaySec * 1000) : 16)
-        repeat: false
-        onTriggered: {
-            const ok = Core.captureFreeze(capWin.tmpPath);
-            if (ok) {
-                capWin.frozenUrl = "file://" + capWin.tmpPath + "?t=" + Date.now();
-                capWin.ready = true;
-                capWin.updateLoupe(root.width / 2, root.height / 2);
-                if (capWin.mode === "colorpicker") {
-                    root.opacity = 0.0;
-                    fadeIn.restart();
-                }
-            } else {
-                capWin.errorState = true;
-            }
-        }
+    Component.onCompleted: {
+        if (ready) onFreezeUpdated();
     }
-
-    Component.onCompleted: freezeTimer.start()
 
     Item {
         id: root
@@ -599,14 +613,23 @@ LayerWindow {
         Item {
             visible: capWin.ready && capWin.mode !== "colorpicker" && capWin.hasSelection
             anchors.fill: parent
+            clip: true
 
-            Rectangle { x: 0; y: 0; width: parent.width; height: Math.max(0, capWin.visY); color: Qt.rgba(0, 0, 0, root.scrimAlpha) }
-            Rectangle { x: 0; y: Math.max(0, capWin.visY) + Math.max(0, capWin.visH); width: parent.width; height: Math.max(0, parent.height - y); color: Qt.rgba(0, 0, 0, root.scrimAlpha) }
-            Rectangle { x: 0; y: Math.max(0, capWin.visY); width: Math.max(0, capWin.visX); height: Math.max(0, capWin.visH); color: Qt.rgba(0, 0, 0, root.scrimAlpha) }
-            Rectangle { x: Math.max(0, capWin.visX) + Math.max(0, capWin.visW); y: Math.max(0, capWin.visY); width: Math.max(0, parent.width - x); height: Math.max(0, capWin.visH); color: Qt.rgba(0, 0, 0, root.scrimAlpha) }
+            // Full scrim when selection is entirely on another monitor
+            Rectangle {
+                anchors.fill: parent
+                visible: !capWin.selIntersectsScreen
+                color: Qt.rgba(0, 0, 0, root.scrimAlpha)
+            }
+
+            Rectangle { visible: capWin.selIntersectsScreen; x: 0; y: 0; width: parent.width; height: capWin.clipY1; color: Qt.rgba(0, 0, 0, root.scrimAlpha) }
+            Rectangle { visible: capWin.selIntersectsScreen; x: 0; y: capWin.clipY2; width: parent.width; height: Math.max(0, parent.height - capWin.clipY2); color: Qt.rgba(0, 0, 0, root.scrimAlpha) }
+            Rectangle { visible: capWin.selIntersectsScreen; x: 0; y: capWin.clipY1; width: capWin.clipX1; height: Math.max(0, capWin.clipY2 - capWin.clipY1); color: Qt.rgba(0, 0, 0, root.scrimAlpha) }
+            Rectangle { visible: capWin.selIntersectsScreen; x: capWin.clipX2; y: capWin.clipY1; width: Math.max(0, parent.width - capWin.clipX2); height: Math.max(0, capWin.clipY2 - capWin.clipY1); color: Qt.rgba(0, 0, 0, root.scrimAlpha) }
 
             Rectangle {
-                x: Math.max(0, capWin.visX); y: Math.max(0, capWin.visY); width: Math.max(0, capWin.visW); height: Math.max(0, capWin.visH)
+                visible: capWin.selIntersectsScreen
+                x: capWin.visX; y: capWin.visY; width: Math.max(0, capWin.visW); height: Math.max(0, capWin.visH)
                 color: "transparent"
                 border.width: 2
                 border.color: capWin.mode === "record" ? "#FF5C5C" : Theme.primary
@@ -648,8 +671,8 @@ LayerWindow {
         Rectangle {
             id: windowSnapGuide
             visible: capWin.ready && capWin.windowSnap && capWin.mode !== "colorpicker" && (capWin.mode === "record" || capWin.activeTool === "select") && !capWin.hasSelection && capWin.hoveredWindow !== null
-            x: (capWin.hoveredWindow ? capWin.hoveredWindow.x : 0) - capWin.snapGuidePad
-            y: (capWin.hoveredWindow ? capWin.hoveredWindow.y : 0) - capWin.snapGuidePad
+            x: (capWin.hoveredWindow ? (capWin.hoveredWindow.x - capWin.offX) : 0) - capWin.snapGuidePad
+            y: (capWin.hoveredWindow ? (capWin.hoveredWindow.y - capWin.offY) : 0) - capWin.snapGuidePad
             width: (capWin.hoveredWindow ? capWin.hoveredWindow.w : 0) + capWin.snapGuidePad * 2
             height: (capWin.hoveredWindow ? capWin.hoveredWindow.h : 0) + capWin.snapGuidePad * 2
             color: Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.08)
@@ -681,6 +704,9 @@ LayerWindow {
             onExited: capWin.hoveredWindow = null
 
             onEntered: {
+                if (capWin.session && capWin.targetScreenName.length > 0) {
+                    capWin.session.activeScreenName = capWin.targetScreenName;
+                }
                 root.forceActiveFocus();
                 if (capWin.showLoupe && (mouseX > 0 || mouseY > 0)) {
                     capWin.hasPointerPos = true;
@@ -696,10 +722,13 @@ LayerWindow {
             }
 
             onPressed: mouse => {
+                if (!capWin.session) return;
+                const gx = mouse.x + capWin.offX;
+                const gy = mouse.y + capWin.offY;
                 capWin.hoverX = mouse.x;
                 capWin.hoverY = mouse.y;
-                lastMouseX = mouse.x;
-                lastMouseY = mouse.y;
+                lastMouseX = gx;
+                lastMouseY = gy;
                 if (capWin.colorPickerOpen) capWin.colorPickerOpen = false;
                 if (capWin.delayPopupOpen) capWin.delayPopupOpen = false;
                 if (capWin.textInputActive) { capWin.commitTextInput(); return; }
@@ -715,17 +744,17 @@ LayerWindow {
                 if (mouse.button === Qt.RightButton) {
                     if (mouse.buttons & Qt.LeftButton) {
                         cancelledByRightClick = true;
-                        if (capWin.currentStroke) {
-                            capWin.currentStroke = null;
-                            annoCanvas.requestPaint();
+                        if (capWin.session.currentStroke) {
+                            capWin.session.currentStroke = null;
+                            capWin.bumpAnno();
                         } else if (capWin.selecting || movingSelection || snappedOnPress) {
-                            capWin.selecting = false;
+                            capWin.session.selecting = false;
                             movingSelection = false;
                             snappedOnPress = false;
                             pendingSnapWindow = null;
-                            capWin.hasSelection = false;
-                            capWin.selW = 0;
-                            capWin.selH = 0;
+                            capWin.session.hasSelection = false;
+                            capWin.session.selW = 0;
+                            capWin.session.selH = 0;
                         }
                         return;
                     }
@@ -739,59 +768,60 @@ LayerWindow {
                 const t = capWin.mode === "record" ? "select" : capWin.activeTool;
                 if (t === "select") {
                     if (capWin.hasSelection
-                        && mouse.x >= capWin.selX && mouse.x <= capWin.selX + capWin.selW
-                        && mouse.y >= capWin.selY && mouse.y <= capWin.selY + capWin.selH) {
+                        && gx >= capWin.selX && gx <= capWin.selX + capWin.selW
+                        && gy >= capWin.selY && gy <= capWin.selY + capWin.selH) {
                         movingSelection = true;
                         snappedOnPress = false;
-                        moveOffX = mouse.x - capWin.selX;
-                        moveOffY = mouse.y - capWin.selY;
+                        moveOffX = gx - capWin.selX;
+                        moveOffY = gy - capWin.selY;
                     } else if (!capWin.hasSelection && capWin.windowSnap && capWin.hoveredWindow) {
                         movingSelection = false;
                         snappedOnPress = true;
                         pendingSnapWindow = capWin.hoveredWindow;
-                        capWin.startX = mouse.x;
-                        capWin.startY = mouse.y;
+                        capWin.session.startX = gx;
+                        capWin.session.startY = gy;
                     } else {
                         movingSelection = false;
                         snappedOnPress = false;
-                        capWin.springEnabled = false;
-                        capWin.selecting = true;
-                        capWin.hasSelection = true;
-                        capWin.startX = mouse.x;
-                        capWin.startY = mouse.y;
-                        capWin.selX = mouse.x;
-                        capWin.selY = mouse.y;
-                        capWin.selW = 0;
-                        capWin.selH = 0;
-                        capWin.springEnabled = true;
+                        capWin.session.springEnabled = false;
+                        capWin.session.selecting = true;
+                        capWin.session.hasSelection = true;
+                        capWin.session.startX = gx;
+                        capWin.session.startY = gy;
+                        capWin.session.selX = gx;
+                        capWin.session.selY = gy;
+                        capWin.session.selW = 0;
+                        capWin.session.selH = 0;
+                        capWin.session.springEnabled = true;
                     }
                 } else if (t === "eraser") {
-                    capWin.eraseNear(mouse.x, mouse.y);
+                    capWin.eraseNear(gx, gy);
                 } else if (t === "text") {
                     capWin.textInputX = mouse.x;
                     capWin.textInputY = mouse.y;
                     capWin.textInputActive = true;
                     Qt.callLater(() => inlineTextInput.forceActiveFocus());
                 } else if (t === "number") {
-                    const next = capWin.annotations.slice();
-                    next.push({ tool: "number", color: capWin.activeColor, width: capWin.strokeWidth, radius: 14, x: mouse.x, y: mouse.y, num: capWin.nextStampNum++ });
-                    capWin.annotations = next;
-                    capWin.redoStack = [];
-                    annoCanvas.requestPaint();
+                    const next = capWin.session.annotations.slice();
+                    next.push({ tool: "number", color: capWin.activeColor, width: capWin.strokeWidth, radius: 14, x: gx, y: gy, num: capWin.session.nextStampNum++ });
+                    capWin.session.annotations = next;
+                    capWin.session.redoStack = [];
+                    capWin.bumpAnno();
                 } else if (t === "pen" || t === "highlighter") {
-                    capWin.currentStroke = { tool: t, color: capWin.activeColor, width: t === "highlighter" ? capWin.strokeWidth * 3.2 : capWin.strokeWidth, points: [[mouse.x, mouse.y]] };
-                    annoCanvas.requestPaint();
+                    capWin.session.currentStroke = { tool: t, color: capWin.activeColor, width: t === "highlighter" ? capWin.strokeWidth * 3.2 : capWin.strokeWidth, points: [[gx, gy]] };
+                    capWin.bumpAnno();
                 } else {
-                    capWin.shapeSpringEnabled = false;
-                    capWin.visShapeX2 = mouse.x;
-                    capWin.visShapeY2 = mouse.y;
-                    capWin.shapeSpringEnabled = true;
-                    capWin.currentStroke = { tool: t, color: capWin.activeColor, width: capWin.strokeWidth, x1: mouse.x, y1: mouse.y, x2: mouse.x, y2: mouse.y };
-                    annoCanvas.requestPaint();
+                    capWin.session.visShapeX2 = gx;
+                    capWin.session.visShapeY2 = gy;
+                    capWin.session.currentStroke = { tool: t, color: capWin.activeColor, width: capWin.strokeWidth, x1: gx, y1: gy, x2: gx, y2: gy };
+                    capWin.bumpAnno();
                 }
             }
 
             onPositionChanged: mouse => {
+                if (!capWin.session) return;
+                const gx = Math.max(0, Math.min(capWin.virtualW, mouse.x + capWin.offX));
+                const gy = Math.max(0, Math.min(capWin.virtualH, mouse.y + capWin.offY));
                 capWin.hoverX = mouse.x;
                 capWin.hoverY = mouse.y;
                 if (capWin.showLoupe) {
@@ -801,88 +831,89 @@ LayerWindow {
                 }
                 if (!pressed) {
                     capWin.updateHoveredWindow(mouse.x, mouse.y);
-                    lastMouseX = mouse.x;
-                    lastMouseY = mouse.y;
+                    lastMouseX = gx;
+                    lastMouseY = gy;
                     return;
                 }
                 if (cancelledByRightClick) {
-                    lastMouseX = mouse.x;
-                    lastMouseY = mouse.y;
+                    lastMouseX = gx;
+                    lastMouseY = gy;
                     return;
                 }
                 if (snappedOnPress) {
-                    if (Math.hypot(mouse.x - capWin.startX, mouse.y - capWin.startY) <= 6) return;
+                    if (Math.hypot(gx - capWin.startX, gy - capWin.startY) <= 6) return;
                     snappedOnPress = false;
                     pendingSnapWindow = null;
                     capWin.hoveredWindow = null;
-                    capWin.springEnabled = false;
-                    capWin.selecting = true;
-                    capWin.hasSelection = true;
-                    capWin.selX = capWin.startX;
-                    capWin.selY = capWin.startY;
-                    capWin.selW = 0;
-                    capWin.selH = 0;
-                    capWin.springEnabled = true;
+                    capWin.session.springEnabled = false;
+                    capWin.session.selecting = true;
+                    capWin.session.hasSelection = true;
+                    capWin.session.selX = capWin.startX;
+                    capWin.session.selY = capWin.startY;
+                    capWin.session.selW = 0;
+                    capWin.session.selH = 0;
+                    capWin.session.springEnabled = true;
                 }
                 if (movingSelection) {
-                    capWin.selX = Math.max(0, Math.min(root.width - capWin.selW, mouse.x - moveOffX));
-                    capWin.selY = Math.max(0, Math.min(root.height - capWin.selH, mouse.y - moveOffY));
-                    lastMouseX = mouse.x;
-                    lastMouseY = mouse.y;
+                    capWin.session.selX = Math.max(0, Math.min(capWin.virtualW - capWin.selW, gx - moveOffX));
+                    capWin.session.selY = Math.max(0, Math.min(capWin.virtualH - capWin.selH, gy - moveOffY));
+                    lastMouseX = gx;
+                    lastMouseY = gy;
                     return;
                 }
                 if (capWin.selecting) {
-                    const stepX = mouse.x - lastMouseX;
-                    const stepY = mouse.y - lastMouseY;
-                    lastMouseX = mouse.x;
-                    lastMouseY = mouse.y;
+                    const stepX = gx - lastMouseX;
+                    const stepY = gy - lastMouseY;
+                    lastMouseX = gx;
+                    lastMouseY = gy;
                     const moveMod = capWin.moveKey === "ctrl"
                         ? ((mouse.modifiers & Qt.ControlModifier) !== 0)
                         : ((mouse.modifiers & Qt.ShiftModifier) !== 0);
                     if (moveMod) {
-                        const newSelX = Math.max(0, Math.min(root.width - capWin.selW, capWin.selX + stepX));
-                        const newSelY = Math.max(0, Math.min(root.height - capWin.selH, capWin.selY + stepY));
-                        capWin.startX += (newSelX - capWin.selX);
-                        capWin.startY += (newSelY - capWin.selY);
-                        capWin.selX = newSelX;
-                        capWin.selY = newSelY;
+                        const newSelX = Math.max(0, Math.min(capWin.virtualW - capWin.selW, capWin.selX + stepX));
+                        const newSelY = Math.max(0, Math.min(capWin.virtualH - capWin.selH, capWin.selY + stepY));
+                        capWin.session.startX += (newSelX - capWin.selX);
+                        capWin.session.startY += (newSelY - capWin.selY);
+                        capWin.session.selX = newSelX;
+                        capWin.session.selY = newSelY;
                         return;
                     }
                     const squareMod = capWin.moveKey === "ctrl"
                         ? ((mouse.modifiers & Qt.ShiftModifier) !== 0)
                         : ((mouse.modifiers & Qt.ControlModifier) !== 0);
-                    let dx = mouse.x - capWin.startX;
-                    let dy = mouse.y - capWin.startY;
+                    let dx = gx - capWin.startX;
+                    let dy = gy - capWin.startY;
                     if (squareMod) {
                         const side = Math.max(Math.abs(dx), Math.abs(dy));
                         dx = (dx < 0 ? -1 : 1) * side;
                         dy = (dy < 0 ? -1 : 1) * side;
                     }
-                    capWin.selX = Math.min(capWin.startX, capWin.startX + dx);
-                    capWin.selY = Math.min(capWin.startY, capWin.startY + dy);
-                    capWin.selW = Math.abs(dx);
-                    capWin.selH = Math.abs(dy);
+                    capWin.session.selX = Math.min(capWin.startX, capWin.startX + dx);
+                    capWin.session.selY = Math.min(capWin.startY, capWin.startY + dy);
+                    capWin.session.selW = Math.abs(dx);
+                    capWin.session.selH = Math.abs(dy);
                     return;
                 }
-                lastMouseX = mouse.x;
-                lastMouseY = mouse.y;
+                lastMouseX = gx;
+                lastMouseY = gy;
                 if (!(mouse.buttons & Qt.LeftButton)) return;
                 if (capWin.activeTool === "eraser") {
-                    capWin.eraseNear(mouse.x, mouse.y);
-                } else if (capWin.currentStroke) {
-                    if (capWin.currentStroke.points) {
-                        capWin.currentStroke.points.push([mouse.x, mouse.y]);
+                    capWin.eraseNear(gx, gy);
+                } else if (capWin.session.currentStroke) {
+                    if (capWin.session.currentStroke.points) {
+                        capWin.session.currentStroke.points.push([gx, gy]);
                     } else {
-                        capWin.currentStroke.x2 = mouse.x;
-                        capWin.currentStroke.y2 = mouse.y;
-                        capWin.visShapeX2 = mouse.x;
-                        capWin.visShapeY2 = mouse.y;
+                        capWin.session.currentStroke.x2 = gx;
+                        capWin.session.currentStroke.y2 = gy;
+                        capWin.session.visShapeX2 = gx;
+                        capWin.session.visShapeY2 = gy;
                     }
-                    annoCanvas.requestPaint();
+                    capWin.bumpAnno();
                 }
             }
 
             onReleased: mouse => {
+                if (!capWin.session) return;
                 const snapWin = snappedOnPress ? pendingSnapWindow : null;
                 snappedOnPress = false;
                 pendingSnapWindow = null;
@@ -891,14 +922,14 @@ LayerWindow {
                     return;
                 }
                 if (snapWin && (capWin.mode === "record" || capWin.activeTool === "select")) {
-                    capWin.springEnabled = false;
-                    capWin.selX = snapWin.x;
-                    capWin.selY = snapWin.y;
-                    capWin.selW = snapWin.w;
-                    capWin.selH = snapWin.h;
-                    capWin.hasSelection = true;
+                    capWin.session.springEnabled = false;
+                    capWin.session.selX = snapWin.x;
+                    capWin.session.selY = snapWin.y;
+                    capWin.session.selW = snapWin.w;
+                    capWin.session.selH = snapWin.h;
+                    capWin.session.hasSelection = true;
                     capWin.hoveredWindow = null;
-                    capWin.springEnabled = true;
+                    capWin.session.springEnabled = true;
                     if (capWin.mode === "screenshot" && capWin.instantShot) {
                         capWin.commitScreenshot(true, capWin.autoCopy);
                     }
@@ -909,21 +940,21 @@ LayerWindow {
                     return;
                 }
                 if (capWin.selecting) {
-                    capWin.selecting = false;
+                    capWin.session.selecting = false;
                     if (capWin.selW < 4 || capWin.selH < 4) {
-                        capWin.hasSelection = false;
+                        capWin.session.hasSelection = false;
                     } else if (capWin.mode === "screenshot" && capWin.instantShot) {
                         capWin.commitScreenshot(true, capWin.autoCopy);
                         return;
                     }
                 }
-                if (capWin.currentStroke) {
-                    const next = capWin.annotations.slice();
-                    next.push(capWin.currentStroke);
-                    capWin.annotations = next;
-                    capWin.redoStack = [];
-                    capWin.currentStroke = null;
-                    annoCanvas.requestPaint();
+                if (capWin.session.currentStroke) {
+                    const next = capWin.session.annotations.slice();
+                    next.push(capWin.session.currentStroke);
+                    capWin.session.annotations = next;
+                    capWin.session.redoStack = [];
+                    capWin.session.currentStroke = null;
+                    capWin.bumpAnno();
                 }
             }
         }
@@ -964,7 +995,7 @@ LayerWindow {
         ColorPickerDock {
             id: colorPickerDock
             shot: capWin
-            visible: capWin.ready && capWin.mode === "colorpicker"
+            visible: capWin.ready && capWin.mode === "colorpicker" && capWin.isToolbarHost
             transform: Translate {
                 y: colorPickerDock.visible ? 0 : 28
                 Behavior on y { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping } }
@@ -975,7 +1006,7 @@ LayerWindow {
         AnnotationToolbar {
             id: annoToolbar
             shot: capWin
-            visible: capWin.ready && capWin.mode === "screenshot"
+            visible: capWin.ready && capWin.mode === "screenshot" && capWin.isToolbarHost
             opacity: visible ? 1.0 : 0.0
             transform: Translate {
                 y: annoToolbar.visible ? 0 : -24
@@ -1003,7 +1034,7 @@ LayerWindow {
         ScreenshotActionToolbar {
             id: bottomBar
             shot: capWin
-            visible: capWin.ready && capWin.mode !== "colorpicker"
+            visible: capWin.ready && capWin.mode !== "colorpicker" && capWin.isToolbarHost
             transform: Translate {
                 y: bottomBar.visible ? 0 : 28
                 Behavior on y { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping } }

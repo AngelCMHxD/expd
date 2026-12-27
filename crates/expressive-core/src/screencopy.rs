@@ -31,7 +31,7 @@ enum CaptureStatus {
 struct ScreencopyState {
     manager: Option<ZwlrScreencopyManagerV1>,
     shm: Option<WlShm>,
-    output: Option<WlOutput>,
+    outputs: Vec<(WlOutput, Option<String>)>,
     buffer_info: Option<BufferInfo>,
     flags: FrameFlags,
     status: CaptureStatus,
@@ -61,8 +61,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ScreencopyState {
                 ));
             } else if interface == "wl_shm" {
                 state.shm = Some(registry.bind::<WlShm, _, _>(name, version.min(1), qh, ()));
-            } else if interface == "wl_output" && state.output.is_none() {
-                state.output = Some(registry.bind::<WlOutput, _, _>(name, version.min(4), qh, ()));
+            } else if interface == "wl_output" {
+                let idx = state.outputs.len();
+                let out = registry.bind::<WlOutput, usize, _>(name, version.min(4), qh, idx);
+                state.outputs.push((out, None));
             }
         }
     }
@@ -92,15 +94,20 @@ impl Dispatch<WlShm, ()> for ScreencopyState {
     }
 }
 
-impl Dispatch<WlOutput, ()> for ScreencopyState {
+impl Dispatch<WlOutput, usize> for ScreencopyState {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         _: &WlOutput,
-        _: <WlOutput as wayland_client::Proxy>::Event,
-        _: &(),
+        event: <WlOutput as wayland_client::Proxy>::Event,
+        idx: &usize,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let wayland_client::protocol::wl_output::Event::Name { name } = event
+            && let Some(entry) = state.outputs.get_mut(*idx)
+        {
+            entry.1 = Some(name);
+        }
     }
 }
 
@@ -183,15 +190,20 @@ fn create_shm_memfd(size: usize) -> Result<OwnedFd> {
 
 /// Capture the primary Wayland output via `wlr-screencopy-unstable-v1` and return `(width, height, bgra)`.
 pub fn capture_screen_bgra() -> Result<(u32, u32, Vec<u8>)> {
-    capture_screen_raw(true)
+    capture_output_raw(None, true, false)
 }
 
 /// Capture the primary Wayland output via `wlr-screencopy-unstable-v1` and return `(width, height, rgba)`.
 pub fn capture_screen_rgba() -> Result<(u32, u32, Vec<u8>)> {
-    capture_screen_raw(false)
+    capture_output_raw(None, false, true)
 }
 
-fn capture_screen_raw(want_bgra: bool) -> Result<(u32, u32, Vec<u8>)> {
+/// Capture a specific Wayland output by name (or first output if `None`) and return `(width, height, rgba)`.
+pub fn capture_output_rgba(output_name: Option<&str>) -> Result<(u32, u32, Vec<u8>)> {
+    capture_output_raw(output_name, false, true)
+}
+
+fn capture_output_raw(output_name: Option<&str>, want_bgra: bool, overlay_cursor: bool) -> Result<(u32, u32, Vec<u8>)> {
     let conn = Connection::connect_to_env().context("failed to connect to Wayland")?;
     let mut eq = conn.new_event_queue::<ScreencopyState>();
     let qh = eq.handle();
@@ -200,7 +212,7 @@ fn capture_screen_raw(want_bgra: bool) -> Result<(u32, u32, Vec<u8>)> {
     let mut state = ScreencopyState {
         manager: None,
         shm: None,
-        output: None,
+        outputs: Vec::new(),
         buffer_info: None,
         flags: FrameFlags::empty(),
         status: CaptureStatus::Pending,
@@ -208,6 +220,9 @@ fn capture_screen_raw(want_bgra: bool) -> Result<(u32, u32, Vec<u8>)> {
 
     eq.roundtrip(&mut state)
         .context("Wayland registry roundtrip failed")?;
+    // Second roundtrip delivers wl_output::Event::Name for every bound output
+    eq.roundtrip(&mut state)
+        .context("Wayland output info roundtrip failed")?;
 
     let manager = state
         .manager
@@ -217,12 +232,20 @@ fn capture_screen_raw(want_bgra: bool) -> Result<(u32, u32, Vec<u8>)> {
         .shm
         .clone()
         .ok_or_else(|| anyhow!("compositor does not expose wl_shm"))?;
-    let output = state
-        .output
-        .clone()
-        .ok_or_else(|| anyhow!("no wl_output available"))?;
+    let target = output_name.filter(|s| !s.is_empty());
+    let output = if let Some(want) = target {
+        state
+            .outputs
+            .iter()
+            .find(|(_, name)| name.as_deref() == Some(want))
+            .or_else(|| state.outputs.first())
+            .map(|(o, _)| o.clone())
+    } else {
+        state.outputs.first().map(|(o, _)| o.clone())
+    }
+    .ok_or_else(|| anyhow!("no wl_output available"))?;
 
-    let frame = manager.capture_output(0, &output, &qh, ());
+    let frame = manager.capture_output(i32::from(overlay_cursor), &output, &qh, ());
     eq.roundtrip(&mut state)
         .context("screencopy buffer negotiation failed")?;
 
@@ -319,13 +342,18 @@ fn capture_screen_raw(want_bgra: bool) -> Result<(u32, u32, Vec<u8>)> {
     Ok((info.width, info.height, rgba))
 }
 
-/// Capture the primary Wayland output via `wlr-screencopy-unstable-v1` and write a PNG file.
-pub fn capture_screen_to_png(output_path: &Path) -> Result<()> {
-    let (width, height, rgba) = capture_screen_rgba()?;
+/// Capture a specific Wayland output by name (or first output if `None`) and write a PNG file.
+pub fn capture_output_to_png(output_name: Option<&str>, output_path: &Path) -> Result<()> {
+    let (width, height, rgba) = capture_output_rgba(output_name)?;
     if let Some(parent) = output_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     image::save_buffer(output_path, &rgba, width, height, image::ColorType::Rgba8)
         .with_context(|| format!("failed to save PNG {}", output_path.display()))?;
     Ok(())
+}
+
+/// Capture the primary Wayland output via `wlr-screencopy-unstable-v1` and write a PNG file.
+pub fn capture_screen_to_png(output_path: &Path) -> Result<()> {
+    capture_output_to_png(None, output_path)
 }

@@ -80,9 +80,16 @@ Canvas {
         ctx.restore();
     }
 
+    Connections {
+        target: annoCanvas.shot.session
+        function onAnnoTickChanged() { annoCanvas.requestPaint(); }
+    }
+
     onPaint: {
         const ctx = getContext("2d");
         ctx.clearRect(0, 0, width, height);
+        ctx.save();
+        ctx.translate(-annoCanvas.shot.offX, -annoCanvas.shot.offY);
         const list = annoCanvas.shot.annotations || [];
         for (let i = 0; i < list.length; i++) {
             drawStroke(ctx, list[i]);
@@ -102,5 +109,6 @@ Canvas {
                 drawStroke(ctx, annoCanvas.shot.currentStroke);
             }
         }
+        ctx.restore();
     }
 }

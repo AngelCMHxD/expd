@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QScreen>
 #include <QPainter>
 #include <QPainterPath>
 #include <QProcess>
@@ -218,6 +219,20 @@ void ShellBridge::copyToClipboard(const QString &text) const
     }
 }
 
+static QString sanitizeScreenName(const QString &name)
+{
+    QString out;
+    out.reserve(name.size());
+    for (const QChar &ch : name) {
+        if (ch.isLetterOrNumber() || ch == QLatin1Char('-') || ch == QLatin1Char('_')) {
+            out.append(ch);
+        } else {
+            out.append(QLatin1Char('_'));
+        }
+    }
+    return out.isEmpty() ? QStringLiteral("default") : out;
+}
+
 bool ShellBridge::captureFreeze(const QString &tmpPath)
 {
     QFile::remove(tmpPath);
@@ -225,15 +240,78 @@ bool ShellBridge::captureFreeze(const QString &tmpPath)
     const int rc = es_capture_screen_png(pathBytes.constData());
     if (rc != 0) {
         m_frozenFrame = QImage();
+        m_virtualBounds = QRect();
         return false;
     }
     QImage img(tmpPath);
     if (img.isNull()) {
         m_frozenFrame = QImage();
+        m_virtualBounds = QRect();
         return false;
     }
     m_frozenFrame = img;
+    m_virtualBounds = QRect(0, 0, img.width(), img.height());
     return true;
+}
+
+bool ShellBridge::captureFreezeDesktop(const QString &basePath)
+{
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    if (screens.isEmpty()) {
+        return captureFreeze(basePath + QStringLiteral(".png"));
+    }
+
+    QRect bounds;
+    for (QScreen *s : screens) {
+        if (!s) continue;
+        bounds = bounds.isNull() ? s->geometry() : bounds.united(s->geometry());
+    }
+    if (bounds.isEmpty()) {
+        return captureFreeze(basePath + QStringLiteral(".png"));
+    }
+
+    QImage composite(bounds.size(), QImage::Format_ARGB32_Premultiplied);
+    composite.fill(Qt::black);
+    QPainter painter(&composite);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    bool anyOk = false;
+    for (QScreen *s : screens) {
+        if (!s) continue;
+        const QString sName = s->name();
+        const QString perPath = basePath + QLatin1Char('-') + sanitizeScreenName(sName) + QStringLiteral(".png");
+        QFile::remove(perPath);
+        const QByteArray pathBytes = perPath.toUtf8();
+        const QByteArray nameBytes = sName.toUtf8();
+        if (es_capture_output_png(pathBytes.constData(), nameBytes.constData()) == 0) {
+            QImage shot(perPath);
+            if (!shot.isNull()) {
+                const QRect dst = s->geometry().translated(-bounds.topLeft());
+                painter.drawImage(dst, shot);
+                anyOk = true;
+            }
+        }
+    }
+    painter.end();
+
+    if (!anyOk) {
+        m_frozenFrame = QImage();
+        m_virtualBounds = QRect();
+        return false;
+    }
+    m_frozenFrame = composite;
+    m_virtualBounds = bounds;
+    return true;
+}
+
+QVariantMap ShellBridge::captureVirtualBounds() const
+{
+    QVariantMap m;
+    m.insert(QStringLiteral("x"), m_virtualBounds.x());
+    m.insert(QStringLiteral("y"), m_virtualBounds.y());
+    m.insert(QStringLiteral("width"), m_virtualBounds.width());
+    m.insert(QStringLiteral("height"), m_virtualBounds.height());
+    return m;
 }
 
 static void paintAnnotationsOnImage(QImage &img, const QVariantList &annotations, const QRect &cropRect, double sx, double sy)
@@ -453,6 +531,7 @@ QString ShellBridge::samplePixelHex(int x, int y, int viewW, int viewH) const
 void ShellBridge::clearFrozenFrame()
 {
     m_frozenFrame = QImage();
+    m_virtualBounds = QRect();
 }
 
 void ShellBridge::clearQmlCache()
