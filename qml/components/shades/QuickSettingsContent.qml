@@ -54,6 +54,8 @@ Item {
     }
 
     readonly property bool isDark: Boolean(Core.config && Core.config.darkMode)
+    readonly property bool nightLightOn: Boolean(Core.config && Core.config.nightLightEnabled)
+    readonly property int nightLightTemp: Number((Core.config && Core.config.nightLightTemp) || 4000)
     readonly property bool isDnd: Boolean(Core.notifications && Core.notifications.dnd)
     readonly property bool vizOn: Boolean(Core.config && Core.config.visualizerEnabled)
     readonly property string dockMode: (Core.config && Core.config.dockMode) ? Core.config.dockMode : "popup"
@@ -526,6 +528,7 @@ Item {
                         if (modelData === "bluetooth") return "bluetooth";
                         if (modelData === "mic") return "mic";
                         if (modelData === "theme") return "themeSwitch";
+                        if (modelData === "nightlight") return "moon";
                         if (modelData === "dnd") return "bell";
                         if (modelData === "ppd") return "powerProfile";
                         if (modelData === "audio") return "volume";
@@ -536,6 +539,7 @@ Item {
                         if (modelData === "bluetooth") return qsRoot.btPowered;
                         if (modelData === "mic") return !qsRoot.micMuted;
                         if (modelData === "theme") return qsRoot.isDark;
+                        if (modelData === "nightlight") return qsRoot.nightLightOn;
                         if (modelData === "dnd") return qsRoot.isDnd;
                         if (modelData === "ppd") return qsRoot.powerProfile !== "balanced";
                         if (modelData === "audio") return !qsRoot.muted;
@@ -546,6 +550,7 @@ Item {
                         if (modelData === "bluetooth") return "Bluetooth";
                         if (modelData === "mic") return "Microphone";
                         if (modelData === "theme") return qsRoot.isDark ? "Dark theme" : "Light theme";
+                        if (modelData === "nightlight") return "Night Light";
                         if (modelData === "dnd") return "Do Not Disturb";
                         if (modelData === "ppd") return "Power";
                         if (modelData === "audio") return "Sound";
@@ -555,19 +560,21 @@ Item {
                         if (modelData === "wifi") return qsRoot.hasWifi ? (qsRoot.wifiConnected ? qsRoot.activeSsid : (qsRoot.wifiEnabled ? "Networks available" : "Off")) : (qsRoot.ethConnected ? ((qsRoot.primaryEthernet && qsRoot.primaryEthernet.connection) ? qsRoot.primaryEthernet.connection : "Connected") : "Disconnected");
                         if (modelData === "bluetooth") return !qsRoot.btAvailable ? "Unavailable" : (qsRoot.btPowered ? (qsRoot.btConnectedName || "On") : "Off");
                         if (modelData === "mic") return qsRoot.micMuted ? "Muted" : "Active";
+                        if (modelData === "nightlight") return qsRoot.nightLightOn ? (qsRoot.nightLightTemp + "K") : "Off";
                         if (modelData === "dnd") return qsRoot.isDnd ? "Notifications muted" : "Notifications on";
                         if (modelData === "ppd") return qsRoot.powerProfileLabel;
                         if (modelData === "audio") return qsRoot.muted ? "Muted" : (Math.round(qsRoot.volume * 100) + "%");
                         if (modelData === "visualizer") return qsRoot.vizOn ? "Top bar bars" : "Off";
                         return "";
                     }
-                    readonly property bool isSplit: modelData === "wifi" || modelData === "bluetooth" || modelData === "audio"
+                    readonly property bool isSplit: modelData === "wifi" || modelData === "bluetooth" || modelData === "audio" || modelData === "nightlight"
 
                     function triggerToggle() {
                         if (modelData === "wifi") { if (qsRoot.hasWifi) Core.dispatch("network.toggleWifi", {}); else if (qsRoot.primaryEthernet) Core.dispatch("network.toggleEthernet", { device: qsRoot.primaryEthernet.device, connected: Boolean(qsRoot.primaryEthernet.connected) }); }
                         else if (modelData === "bluetooth") Core.dispatch("bluetooth.togglePower", {});
                         else if (modelData === "mic") Core.dispatch("audio.toggleMicMute", {});
                         else if (modelData === "theme") Core.dispatch("theme.toggleDark", {});
+                        else if (modelData === "nightlight") Core.dispatch("nightlight.apply", { enabled: !qsRoot.nightLightOn, temp: qsRoot.nightLightTemp });
                         else if (modelData === "dnd") Core.dispatch("notifications.toggleDnd", {});
                         else if (modelData === "ppd") Core.dispatch("power.cycle", {});
                         else if (modelData === "audio") Core.dispatch("audio.toggleMute", {});
@@ -753,7 +760,8 @@ Item {
                 text: qsRoot.activePage === "wifi"
                     ? (qsRoot.hasWifi ? "Wi-Fi" : "Ethernet")
                     : (qsRoot.activePage === "bluetooth" ? "Bluetooth"
-                        : (qsRoot.activePage === "sysmon" ? "System" : "Sound & Mixer"))
+                        : (qsRoot.activePage === "nightlight" ? "Night Light"
+                            : (qsRoot.activePage === "sysmon" ? "System" : "Sound & Mixer")))
                 color: qsRoot.activePage === "sysmon" ? Theme.primary : Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 15
@@ -843,11 +851,14 @@ Item {
                 }
             }
 
-            // Power toggle pill for Wi-Fi / Bluetooth
+            // Power toggle pill for Wi-Fi / Bluetooth / Night Light
             Rectangle {
                 visible: (qsRoot.activePage === "wifi" && qsRoot.hasWifi)
                     || (qsRoot.activePage === "bluetooth" && qsRoot.btAvailable)
-                readonly property bool isOn: qsRoot.activePage === "wifi" ? qsRoot.wifiEnabled : qsRoot.btPowered
+                    || qsRoot.activePage === "nightlight"
+                readonly property bool isOn: qsRoot.activePage === "wifi"
+                    ? qsRoot.wifiEnabled
+                    : (qsRoot.activePage === "nightlight" ? qsRoot.nightLightOn : qsRoot.btPowered)
                 Layout.preferredWidth: 46
                 Layout.preferredHeight: 26
                 radius: 13
@@ -869,6 +880,7 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         if (qsRoot.activePage === "wifi") Core.dispatch("network.toggleWifi", {});
+                        else if (qsRoot.activePage === "nightlight") Core.dispatch("nightlight.apply", { enabled: !qsRoot.nightLightOn, temp: qsRoot.nightLightTemp });
                         else Core.dispatch("bluetooth.togglePower", {});
                     }
                 }
@@ -2086,6 +2098,88 @@ Item {
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: Core.dispatch("audio.toggleAppMute", { index: appRow.streamIndex })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Night Light Subpage ──
+        ColumnLayout {
+            visible: qsRoot.activePage === "nightlight"
+            Layout.fillWidth: true
+            spacing: 10
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: nlCardCol.implicitHeight + 24
+                radius: 20
+                color: Theme.surfaceContainerHigh
+
+                ColumnLayout {
+                    id: nlCardCol
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 10
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Color temperature"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Text {
+                            text: qsRoot.nightLightTemp + "K"
+                            color: qsRoot.nightLightOn ? Theme.primary : Theme.fgSurfaceVariant
+                            font.family: Theme.fontMono
+                            font.pixelSize: 12
+                            font.weight: Font.Bold
+                        }
+                    }
+
+                    A17Slider {
+                        Layout.fillWidth: true
+                        iconName: "moon"
+                        value: Math.max(0.0, Math.min(1.0, (qsRoot.nightLightTemp - 2000) / 4500.0))
+                        onValueEdited: v => {
+                            const k = Math.round((2000 + v * 4500) / 100) * 100;
+                            Core.dispatch("nightlight.apply", { enabled: qsRoot.nightLightOn, temp: k });
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {
+                            model: [2700, 3500, 4000, 4500, 5500]
+                            delegate: Rectangle {
+                                required property int modelData
+                                readonly property bool sel: Math.abs(qsRoot.nightLightTemp - modelData) <= 100
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 28
+                                radius: 14
+                                color: sel ? Theme.primary : Theme.surfaceContainerHighest
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData + "K"
+                                    color: sel ? Theme.fgPrimary : Theme.fgSurface
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: Core.dispatch("nightlight.apply", { enabled: true, temp: modelData })
                                 }
                             }
                         }

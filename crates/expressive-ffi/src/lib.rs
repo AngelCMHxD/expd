@@ -2573,8 +2573,16 @@ pub extern "C" fn es_core_dispatch(
             }
         }
         "qs.saveLayout" => {
-            const KNOWN: [&str; 8] = [
-                "wifi", "bluetooth", "mic", "theme", "dnd", "ppd", "audio", "visualizer",
+            const KNOWN: [&str; 9] = [
+                "wifi",
+                "bluetooth",
+                "mic",
+                "theme",
+                "nightlight",
+                "dnd",
+                "ppd",
+                "audio",
+                "visualizer",
             ];
             if let Ok(mut c) = core.cfg.lock() {
                 if let Some(arr) = payload.get("tiles").and_then(Value::as_array) {
