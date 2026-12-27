@@ -103,6 +103,9 @@ LayerWindow {
         if (!isLocked && !unlocking) {
             submitting = false;
             pwInput.text = "";
+            powerRow.pendingAction = "";
+            powerRow.confirmFocused = false;
+            powerRow.focusedIndex = -1;
             unlocking = true;
             activeView = false;
             revealFallbackTimer.stop();
@@ -607,6 +610,14 @@ LayerWindow {
 
                                     Keys.onReturnPressed: lockWin.submitPassword()
                                     Keys.onEnterPressed: lockWin.submitPassword()
+                                    Keys.onTabPressed: event => {
+                                        event.accepted = true;
+                                        powerRow.handleTab();
+                                    }
+                                    Keys.onBacktabPressed: event => {
+                                        event.accepted = true;
+                                        powerRow.handleBacktab();
+                                    }
                                     Keys.onEscapePressed: {
                                         text = "";
                                         lockWin.localErrorCleared = true;
@@ -853,6 +864,97 @@ LayerWindow {
                 else if (action === "poweroff") Core.dispatch("session.poweroff", {});
             }
 
+            function handleTab() {
+                if (powerRow.pendingAction !== "") {
+                    if (!powerRow.confirmFocused) {
+                        powerRow.confirmFocused = true;
+                        confirmDismissTimer.restart();
+                        return;
+                    }
+                    powerRow.pendingAction = "";
+                    powerRow.confirmFocused = false;
+                }
+                if (powerRow.focusedIndex < 2) {
+                    powerRow.focusedIndex += 1;
+                } else {
+                    powerRow.focusedIndex = -1;
+                }
+                if (powerRow.focusedIndex === -1) {
+                    pwInput.forceActiveFocus();
+                } else {
+                    powerRow.forceActiveFocus();
+                }
+            }
+
+            function handleBacktab() {
+                if (powerRow.pendingAction !== "") {
+                    if (powerRow.confirmFocused) {
+                        powerRow.confirmFocused = false;
+                        confirmDismissTimer.restart();
+                        return;
+                    }
+                    powerRow.pendingAction = "";
+                    powerRow.confirmFocused = false;
+                }
+                if (powerRow.focusedIndex === -1) {
+                    powerRow.focusedIndex = 2;
+                } else if (powerRow.focusedIndex > 0) {
+                    powerRow.focusedIndex -= 1;
+                } else {
+                    powerRow.focusedIndex = -1;
+                }
+                if (powerRow.focusedIndex === -1) {
+                    pwInput.forceActiveFocus();
+                } else {
+                    powerRow.forceActiveFocus();
+                }
+            }
+
+            function handleEnter() {
+                if (powerRow.focusedIndex < 0 || powerRow.focusedIndex >= 3) return;
+                const actions = ["suspend", "reboot", "poweroff"];
+                const action = actions[powerRow.focusedIndex];
+                if (powerRow.pendingAction === action) {
+                    if (powerRow.confirmFocused) {
+                        powerRow.runAction(action);
+                    } else {
+                        confirmDismissTimer.restart();
+                    }
+                } else {
+                    powerRow.pendingAction = action;
+                    powerRow.confirmFocused = false;
+                    confirmDismissTimer.restart();
+                }
+            }
+
+            Keys.onTabPressed: event => {
+                event.accepted = true;
+                powerRow.handleTab();
+            }
+            Keys.onBacktabPressed: event => {
+                event.accepted = true;
+                powerRow.handleBacktab();
+            }
+            Keys.onReturnPressed: event => {
+                event.accepted = true;
+                powerRow.handleEnter();
+            }
+            Keys.onEnterPressed: event => {
+                event.accepted = true;
+                powerRow.handleEnter();
+            }
+            Keys.onSpacePressed: event => {
+                event.accepted = true;
+                powerRow.handleEnter();
+            }
+            Keys.onEscapePressed: event => {
+                event.accepted = true;
+                powerRow.pendingAction = "";
+                powerRow.confirmFocused = false;
+                powerRow.focusedIndex = -1;
+                pwInput.forceActiveFocus();
+            }
+
             Timer {
                 id: confirmDismissTimer
                 interval: 5000
@@ -950,6 +1052,7 @@ LayerWindow {
                             }
 
                             Rectangle {
+                                readonly property bool isConfirmFocused: powerPill.confirming && powerRow.confirmFocused
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.preferredHeight: 34
                                 Layout.preferredWidth: confirmRow.implicitWidth + 28
@@ -957,6 +1060,10 @@ LayerWindow {
                                 color: powerPill.isDanger
                                     ? (confirmM.containsMouse ? Qt.lighter(Theme.error, 1.12) : Theme.error)
                                     : (confirmM.containsMouse ? Qt.lighter(Theme.primary, 1.12) : Theme.primary)
+                                border.width: isConfirmFocused ? 2 : 0
+                                border.color: Theme.fgSurface
+                                scale: isConfirmFocused ? 1.04 : 1.0
+                                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                                 Behavior on radius { NumberAnimation { duration: Motion.fast } }
 
