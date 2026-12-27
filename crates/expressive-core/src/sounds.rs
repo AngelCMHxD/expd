@@ -1,4 +1,5 @@
-use crate::config::{SoundEventsConfig, SoundsConfig};
+use crate::config::SoundsConfig;
+use crate::sounds_evdev::{self, EvdevProbeResult, EvdevSession};
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
@@ -131,6 +132,8 @@ pub(crate) struct RtShared {
     volume_bits: AtomicU32,
     effective_muted: AtomicBool,
     profile_id: AtomicU8,
+    mouse_click_enabled: AtomicBool,
+    key_press_enabled: AtomicBool,
     mouse_move_enabled: AtomicBool,
     /// Mouse velocity accumulator in tenths of a count (lock-free between evdev and RT callback).
     mouse_dx_tenths: AtomicI32,
@@ -185,6 +188,8 @@ impl RtShared {
             volume_bits: AtomicU32::new((cfg.volume.clamp(0.0, 1.0) as f32).to_bits()),
             effective_muted: AtomicBool::new(false),
             profile_id: AtomicU8::new(SoundProfile::from_name(&cfg.profile) as u8),
+            mouse_click_enabled: AtomicBool::new(cfg.events.mouse_click),
+            key_press_enabled: AtomicBool::new(cfg.events.key_press),
             mouse_move_enabled: AtomicBool::new(cfg.events.mouse_move),
             mouse_dx_tenths: AtomicI32::new(0),
             mouse_dy_tenths: AtomicI32::new(0),
@@ -193,6 +198,18 @@ impl RtShared {
             pack_slot: Mutex::new(Arc::new(CustomPackCache::default())),
             retired_packs: Mutex::new(Vec::new()),
         }
+    }
+
+    pub(crate) fn mouse_click_enabled(&self) -> bool {
+        self.mouse_click_enabled.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn key_press_enabled(&self) -> bool {
+        self.key_press_enabled.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn mouse_move_enabled(&self) -> bool {
+        self.mouse_move_enabled.load(Ordering::Relaxed)
     }
 
     pub(crate) fn push_trigger(&self, trigger: SoundTrigger) {
@@ -1676,6 +1693,7 @@ struct ControllerState {
     is_fullscreen: bool,
     is_dnd: bool,
     stream: Option<StreamSession>,
+    evdev: Option<EvdevSession>,
     last_slider_tick: Option<(Instant, f32)>,
 }
 
@@ -1691,7 +1709,11 @@ impl SoundsHandle {
     pub fn spawn(initial: SoundsConfig) -> Arc<Self> {
         let shared = Arc::new(RtShared::new(&initial));
         let custom_packs = list_custom_packs();
+        let probe = sounds_evdev::probe_evdev_access();
         let init_status = SoundsStatus {
+            evdev_available: probe.available,
+            evdev_permission_denied: probe.permission_denied,
+            evdev_device_count: probe.device_count,
             custom_packs,
             ..SoundsStatus::default()
         };
@@ -1705,6 +1727,7 @@ impl SoundsHandle {
                 is_fullscreen: false,
                 is_dnd: false,
                 stream: None,
+                evdev: None,
                 last_slider_tick: None,
             }),
             status_tx,
@@ -1745,6 +1768,14 @@ impl SoundsHandle {
         });
     }
 
+    fn apply_evdev_probe(&self, probe: EvdevProbeResult) {
+        self.update_status(|s| {
+            s.evdev_available = probe.available;
+            s.evdev_permission_denied = probe.permission_denied;
+            s.evdev_device_count = probe.device_count;
+        });
+    }
+
     pub fn apply_config(self: &Arc<Self>, cfg: SoundsConfig) {
         let mut st = match self.state.lock() {
             Ok(g) => g,
@@ -1761,9 +1792,21 @@ impl SoundsHandle {
             .profile_id
             .store(SoundProfile::from_name(&cfg.profile) as u8, Ordering::Relaxed);
         self.shared
+            .mouse_click_enabled
+            .store(cfg.events.mouse_click, Ordering::Relaxed);
+        self.shared
+            .key_press_enabled
+            .store(cfg.events.key_press, Ordering::Relaxed);
+        self.shared
             .mouse_move_enabled
             .store(cfg.events.mouse_move, Ordering::Relaxed);
         self.sync_effective_mute(&st);
+
+        let need_evdev = cfg.enabled
+            && (cfg.events.mouse_click || cfg.events.key_press || cfg.events.mouse_move);
+
+        let mut stop_stream: Option<StreamSession> = None;
+        let mut stop_evdev: Option<EvdevSession> = None;
 
         if cfg.enabled {
             if profile_changed {
@@ -1778,9 +1821,27 @@ impl SoundsHandle {
                 });
                 st.stream = Some(session);
             }
-        } else if let Some(mut session) = st.stream.take() {
-            // Release lock before joining PipeWire thread to avoid blocking UI callbacks.
-            drop(st);
+            if need_evdev && st.evdev.is_none() {
+                let me = Arc::clone(self);
+                let ev = EvdevSession::start(Arc::clone(&self.shared), move |probe| {
+                    me.apply_evdev_probe(probe);
+                });
+                st.evdev = Some(ev);
+            } else if !need_evdev {
+                stop_evdev = st.evdev.take();
+            }
+        } else {
+            stop_stream = st.stream.take();
+            stop_evdev = st.evdev.take();
+        }
+
+        // Release lock before joining worker threads to keep UI dispatch non-blocking.
+        drop(st);
+
+        if let Some(mut ev) = stop_evdev {
+            ev.stop();
+        }
+        if let Some(mut session) = stop_stream {
             session.stop();
             self.update_status(|s| s.stream_running = false);
         }
@@ -1806,17 +1867,29 @@ impl SoundsHandle {
 
     pub fn refresh_packs(&self) {
         let packs = list_custom_packs();
-        let active_profile = self
+        let (active_profile, evdev_running) = self
             .state
             .lock()
             .ok()
-            .filter(|s| s.cfg.enabled)
-            .map(|s| s.cfg.profile.clone());
+            .map(|s| (s.cfg.enabled.then(|| s.cfg.profile.clone()), s.evdev.is_some()))
+            .unwrap_or((None, false));
         if let Some(prof) = active_profile {
             let pack = Arc::new(load_custom_pack(&prof));
             self.shared.set_pack(pack);
         }
-        self.update_status(|s| s.custom_packs = packs);
+        let probe = if !evdev_running {
+            Some(sounds_evdev::probe_evdev_access())
+        } else {
+            None
+        };
+        self.update_status(|s| {
+            s.custom_packs = packs;
+            if let Some(p) = probe {
+                s.evdev_available = p.available;
+                s.evdev_permission_denied = p.permission_denied;
+                s.evdev_device_count = p.device_count;
+            }
+        });
     }
 
     /// Trigger a UI or preview sound event by name (`panelExpand`, `tileClick`, `sliderDrag`, etc.).
@@ -1900,21 +1973,18 @@ impl SoundsHandle {
         self.shared.push_trigger(trigger);
     }
 
-    pub(crate) fn shared(&self) -> &Arc<RtShared> {
-        &self.shared
-    }
-
-    pub(crate) fn events_snapshot(&self) -> Option<SoundEventsConfig> {
-        self.state.lock().ok().filter(|s| s.cfg.enabled).map(|s| s.cfg.events.clone())
-    }
 }
 
 impl Drop for SoundsHandle {
     fn drop(&mut self) {
-        if let Ok(mut st) = self.state.lock()
-            && let Some(mut session) = st.stream.take()
-        {
-            drop(st);
+        let (evdev, stream) = match self.state.lock() {
+            Ok(mut st) => (st.evdev.take(), st.stream.take()),
+            Err(_) => (None, None),
+        };
+        if let Some(mut ev) = evdev {
+            ev.stop();
+        }
+        if let Some(mut session) = stream {
             session.stop();
         }
     }

@@ -24,6 +24,7 @@ pub mod power_profiles;
 pub mod screencopy;
 pub mod session_lock;
 pub mod sounds;
+pub mod sounds_evdev;
 pub mod sysmon;
 pub mod system_theme;
 pub mod templates;

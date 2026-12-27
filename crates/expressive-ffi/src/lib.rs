@@ -635,10 +635,13 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     // Umbriel workspaces + windows + keyboard layouts
     {
         let mut rx = umbriel_rx.clone();
+        let sh = Arc::clone(&sounds_handle);
         let s = sink;
         h.spawn(async move {
             loop {
                 let st = rx.borrow().clone();
+                let has_fs = st.windows.iter().any(|w| w.fullscreen && w.visible);
+                sh.set_fullscreen(has_fs);
                 s.emit("umbriel", &umbriel_json(&st));
                 if rx.changed().await.is_err() {
                     break;
@@ -940,14 +943,17 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     {
         let mut rx = notif_handle.history_rx.clone();
         let nh = Arc::clone(&notif_handle);
+        let sh = Arc::clone(&sounds_handle);
         let s = sink;
         h.spawn(async move {
             loop {
                 let list: Vec<Value> = rx.borrow().iter().map(notif_json).collect();
+                let dnd = nh.dnd();
+                sh.set_dnd(dnd);
                 s.emit(
                     "notifications",
                     &json!({
-                        "dnd": nh.dnd(),
+                        "dnd": dnd,
                         "count": list.len(),
                         "items": list,
                     }),
@@ -1625,6 +1631,7 @@ pub extern "C" fn es_core_dispatch(
         "notifications.toggleDnd" => {
             let next = !core.notifications.dnd();
             core.notifications.set_dnd(next);
+            core.sounds.set_dnd(next);
             let list: Vec<Value> = core
                 .notifications
                 .history_rx
@@ -1640,6 +1647,7 @@ pub extern "C" fn es_core_dispatch(
         "notifications.setDnd" => {
             if let Some(next) = payload.get("dnd").and_then(Value::as_bool) {
                 core.notifications.set_dnd(next);
+                core.sounds.set_dnd(next);
                 let list: Vec<Value> = core
                     .notifications
                     .history_rx
