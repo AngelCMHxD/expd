@@ -21,6 +21,8 @@ ColumnLayout {
     readonly property string colorScheme: String(cfg.colorScheme || "scheme-vibrant")
     readonly property string wallpaperTransition: String(cfg.wallpaperTransition || "grow")
 
+    Component.onCompleted: Core.dispatch("deps.refresh", {})
+
     component TogglePill: Rectangle {
         id: tp
         property bool checked: false

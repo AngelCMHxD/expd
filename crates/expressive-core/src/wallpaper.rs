@@ -152,10 +152,25 @@ impl WallpaperHandle {
         let _ = self.tx.send(s.clone());
     }
 
+    pub fn refresh_awww(&self) {
+        let has_awww = find_in_path("awww");
+        let mut s = self.state.lock().unwrap();
+        let next_use = s.use_awww && has_awww;
+        if s.has_awww != has_awww || s.use_awww != next_use {
+            s.has_awww = has_awww;
+            s.use_awww = next_use;
+            let _ = self.tx.send(s.clone());
+        }
+    }
+
     pub fn toggle_awww(&self) {
         let (use_awww, current, animate) = {
             let mut s = self.state.lock().unwrap();
+            let has_awww = find_in_path("awww");
+            s.has_awww = has_awww;
             if !s.has_awww {
+                s.use_awww = false;
+                let _ = self.tx.send(s.clone());
                 return;
             }
             s.use_awww = !s.use_awww;

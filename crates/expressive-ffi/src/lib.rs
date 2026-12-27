@@ -2154,6 +2154,7 @@ pub extern "C" fn es_core_dispatch(
             });
         }
         "deps.refresh" => {
+            core.wallpaper.refresh_awww();
             core.sink.emit("deps", &deps_json(""));
         }
         "deps.install" => {
@@ -2190,6 +2191,7 @@ pub extern "C" fn es_core_dispatch(
             };
             let argv = pm.install_argv(&pkgs);
             let sink = core.sink;
+            let wallpaper = Arc::clone(&core.wallpaper);
             sink.emit("deps", &expressive_core::deps::deps_json(&primary, "", ""));
             h.spawn(async move {
                 let mut cmd = tokio::process::Command::new("pkexec");
@@ -2198,6 +2200,7 @@ pub extern "C" fn es_core_dispatch(
                 cmd.stderr(std::process::Stdio::piped());
                 match cmd.output().await {
                     Ok(out) if out.status.success() => {
+                        wallpaper.refresh_awww();
                         sink.emit("deps", &expressive_core::deps::deps_json("", "", ""));
                     }
                     Ok(out) => {
