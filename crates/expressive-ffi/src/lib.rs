@@ -216,6 +216,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "soundsMuteFullscreen": c.sounds.mute_in_fullscreen,
         "soundsMuteDnd": c.sounds.mute_in_dnd,
         "soundsEvents": sounds_events_json(&c.sounds.events),
+        "soundsTuning": sounds_tuning_json(&c.sounds.tuning),
         "plugins": plugins::plugins_config_json(&c.plugins),
     })
 }
@@ -230,6 +231,22 @@ fn sounds_events_json(e: &expressive_core::config::SoundEventsConfig) -> Value {
         "sliders": e.sliders,
         "toggles": e.toggles,
         "settingsButtons": e.settings_buttons,
+    })
+}
+
+fn sounds_tuning_json(t: &expressive_core::config::SoundTuningConfig) -> Value {
+    let entry = |v: expressive_core::config::SoundEventTuning| {
+        json!({ "volume": v.volume, "pitch": v.pitch })
+    };
+    json!({
+        "mouseClick": entry(t.mouse_click),
+        "keyPress": entry(t.key_press),
+        "mouseMove": entry(t.mouse_move),
+        "panels": entry(t.panels),
+        "tiles": entry(t.tiles),
+        "sliders": entry(t.sliders),
+        "toggles": entry(t.toggles),
+        "settingsButtons": entry(t.settings_buttons),
     })
 }
 
@@ -2694,6 +2711,50 @@ pub extern "C" fn es_core_dispatch(
                 if let Some(sc) = next_cfg {
                     core.sounds.apply_config(sc);
                 }
+            }
+        }
+        "sound.setEventTuning" => {
+            if let Some(ev) = payload.get("event").and_then(Value::as_str) {
+                let vol = payload.get("volume").and_then(Value::as_f64);
+                let pitch = payload.get("pitch").and_then(Value::as_f64);
+                if vol.is_some() || pitch.is_some() {
+                    let next_cfg = core.cfg.lock().ok().and_then(|mut c| {
+                        let slot = c.sounds.tuning.get_mut(ev)?;
+                        if let Some(v) = vol {
+                            slot.volume = (v.clamp(0.0, 1.5) * 100.0).round() / 100.0;
+                        }
+                        if let Some(p) = pitch {
+                            slot.pitch = (p.clamp(0.5, 2.0) * 1000.0).round() / 1000.0;
+                        }
+                        let _ = c.save();
+                        core.sink.emit("config", &config_json(&c));
+                        Some(c.sounds.clone())
+                    });
+                    if let Some(sc) = next_cfg {
+                        core.sounds.apply_config(sc);
+                    }
+                }
+            }
+        }
+        "sound.resetEventTuning" => {
+            let ev = payload
+                .get("event")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let next_cfg = core.cfg.lock().ok().and_then(|mut c| {
+                if let Some(key) = ev {
+                    let slot = c.sounds.tuning.get_mut(key)?;
+                    *slot = expressive_core::config::SoundEventTuning::default();
+                } else {
+                    c.sounds.tuning = expressive_core::config::SoundTuningConfig::default();
+                }
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+                Some(c.sounds.clone())
+            });
+            if let Some(sc) = next_cfg {
+                core.sounds.apply_config(sc);
             }
         }
         "sound.setMuteOptions" => {

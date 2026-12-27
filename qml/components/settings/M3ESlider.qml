@@ -12,6 +12,7 @@ Item {
     property real stepSize: 0
     property real value: 0
     property bool pressed: dragArea.pressed
+    property bool playDragSound: true
     signal moved()
     signal dragFinished()
 
@@ -63,7 +64,7 @@ Item {
             _dragValue = next;
             value = next;
             root.moved();
-            Core.playSound("sliderDrag", (next - from) / _span);
+            if (root.playDragSound) Core.playSound("sliderDrag", (next - from) / _span);
         }
     }
 

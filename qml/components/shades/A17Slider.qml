@@ -10,6 +10,7 @@ Item {
     property string iconName: "volume"
     property real value: 0.5
     property bool muted: false
+    property bool playDragSound: true
     signal valueEdited(real v)
 
     Layout.fillWidth: true
@@ -171,7 +172,7 @@ Item {
             slider.userDragging = true;
             slider.pendingEmitValue = -1.0;
             slider.valueEdited(v);
-            Core.playSound("sliderDrag", v);
+            if (slider.playDragSound) Core.playSound("sliderDrag", v);
         }
         onPositionChanged: mouse => {
             if (!pressed) return;

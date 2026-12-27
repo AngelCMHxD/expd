@@ -313,6 +313,53 @@ impl Default for SoundEventsConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SoundEventTuning {
+    /// Per-event volume multiplier (`0.0 ..= 1.5`, default `1.0`).
+    pub volume: f64,
+    /// Per-event pitch multiplier (`0.5 ..= 2.0`, i.e. `-12..+12` semitones, default `1.0`).
+    pub pitch: f64,
+}
+
+impl Default for SoundEventTuning {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            pitch: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SoundTuningConfig {
+    pub mouse_click: SoundEventTuning,
+    pub key_press: SoundEventTuning,
+    pub mouse_move: SoundEventTuning,
+    pub panels: SoundEventTuning,
+    pub tiles: SoundEventTuning,
+    pub sliders: SoundEventTuning,
+    pub toggles: SoundEventTuning,
+    pub settings_buttons: SoundEventTuning,
+}
+
+impl SoundTuningConfig {
+    pub fn get_mut(&mut self, event: &str) -> Option<&mut SoundEventTuning> {
+        match event {
+            "mouseClick" | "mouse_click" => Some(&mut self.mouse_click),
+            "keyPress" | "key_press" => Some(&mut self.key_press),
+            "mouseMove" | "mouse_move" => Some(&mut self.mouse_move),
+            "panels" => Some(&mut self.panels),
+            "tiles" => Some(&mut self.tiles),
+            "sliders" => Some(&mut self.sliders),
+            "toggles" => Some(&mut self.toggles),
+            "settingsButtons" | "settings_buttons" => Some(&mut self.settings_buttons),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SoundsConfig {
@@ -322,6 +369,7 @@ pub struct SoundsConfig {
     pub mute_in_fullscreen: bool,
     pub mute_in_dnd: bool,
     pub events: SoundEventsConfig,
+    pub tuning: SoundTuningConfig,
 }
 
 impl Default for SoundsConfig {
@@ -333,6 +381,7 @@ impl Default for SoundsConfig {
             mute_in_fullscreen: true,
             mute_in_dnd: true,
             events: SoundEventsConfig::default(),
+            tuning: SoundTuningConfig::default(),
         }
     }
 }
@@ -701,6 +750,10 @@ dark_mode = true
         assert!(cfg.sounds.events.sliders);
         assert!(cfg.sounds.events.toggles);
         assert!(cfg.sounds.events.settings_buttons);
+        assert!((cfg.sounds.tuning.key_press.volume - 1.0).abs() < 1e-6);
+        assert!((cfg.sounds.tuning.key_press.pitch - 1.0).abs() < 1e-6);
+        assert!((cfg.sounds.tuning.mouse_move.volume - 1.0).abs() < 1e-6);
+        assert!((cfg.sounds.tuning.mouse_move.pitch - 1.0).abs() < 1e-6);
 
         let serialized = toml::to_string_pretty(&cfg).expect("serialize config");
         let roundtrip: ShellConfig = toml::from_str(&serialized).expect("roundtrip config");

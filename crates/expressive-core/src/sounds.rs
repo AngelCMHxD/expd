@@ -1,4 +1,4 @@
-use crate::config::SoundsConfig;
+use crate::config::{SoundTuningConfig, SoundsConfig};
 use crate::sounds_evdev::{self, EvdevProbeResult, EvdevSession};
 use pipewire as pw;
 use pw::properties::properties;
@@ -88,7 +88,34 @@ pub enum SoundTrigger {
     SettingsButton,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum SoundCategory {
+    MouseClick = 0,
+    KeyPress = 1,
+    MouseMove = 2,
+    Panels = 3,
+    Tiles = 4,
+    Sliders = 5,
+    Toggles = 6,
+    SettingsButtons = 7,
+}
+
+const NUM_CATEGORIES: usize = 8;
+
 impl SoundTrigger {
+    fn category(self) -> SoundCategory {
+        match self {
+            Self::MouseClick { .. } => SoundCategory::MouseClick,
+            Self::KeyPress { .. } => SoundCategory::KeyPress,
+            Self::PanelExpand | Self::PanelCollapse => SoundCategory::Panels,
+            Self::TileClick => SoundCategory::Tiles,
+            Self::SliderDrag { .. } => SoundCategory::Sliders,
+            Self::ToggleSwitch { .. } => SoundCategory::Toggles,
+            Self::SettingsButton => SoundCategory::SettingsButtons,
+        }
+    }
+
     fn custom_slot(self) -> Option<CustomSlot> {
         match self {
             Self::MouseClick { down: true } => Some(CustomSlot::MouseClick),
@@ -135,6 +162,8 @@ pub(crate) struct RtShared {
     mouse_click_enabled: AtomicBool,
     key_press_enabled: AtomicBool,
     mouse_move_enabled: AtomicBool,
+    event_vol_bits: [AtomicU32; NUM_CATEGORIES],
+    event_pitch_bits: [AtomicU32; NUM_CATEGORIES],
     /// Mouse velocity accumulator in tenths of a count (lock-free between evdev and RT callback).
     mouse_dx_tenths: AtomicI32,
     mouse_dy_tenths: AtomicI32,
@@ -184,20 +213,52 @@ impl TriggerRing {
 
 impl RtShared {
     fn new(cfg: &SoundsConfig) -> Self {
-        Self {
+        let rt = Self {
             volume_bits: AtomicU32::new((cfg.volume.clamp(0.0, 1.0) as f32).to_bits()),
             effective_muted: AtomicBool::new(false),
             profile_id: AtomicU8::new(SoundProfile::from_name(&cfg.profile) as u8),
             mouse_click_enabled: AtomicBool::new(cfg.events.mouse_click),
             key_press_enabled: AtomicBool::new(cfg.events.key_press),
             mouse_move_enabled: AtomicBool::new(cfg.events.mouse_move),
+            event_vol_bits: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
+            event_pitch_bits: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
             mouse_dx_tenths: AtomicI32::new(0),
             mouse_dy_tenths: AtomicI32::new(0),
             triggers: Mutex::new(TriggerRing::new()),
             pack_gen: AtomicU64::new(0),
             pack_slot: Mutex::new(Arc::new(CustomPackCache::default())),
             retired_packs: Mutex::new(Vec::new()),
+        };
+        rt.store_tuning(&cfg.tuning);
+        rt
+    }
+
+    fn store_tuning(&self, t: &SoundTuningConfig) {
+        let items = [
+            (SoundCategory::MouseClick, t.mouse_click),
+            (SoundCategory::KeyPress, t.key_press),
+            (SoundCategory::MouseMove, t.mouse_move),
+            (SoundCategory::Panels, t.panels),
+            (SoundCategory::Tiles, t.tiles),
+            (SoundCategory::Sliders, t.sliders),
+            (SoundCategory::Toggles, t.toggles),
+            (SoundCategory::SettingsButtons, t.settings_buttons),
+        ];
+        for (cat, v) in items {
+            let idx = cat as usize;
+            let vol = (v.volume.clamp(0.0, 1.5) as f32).to_bits();
+            let pitch = (v.pitch.clamp(0.5, 2.0) as f32).to_bits();
+            self.event_vol_bits[idx].store(vol, Ordering::Relaxed);
+            self.event_pitch_bits[idx].store(pitch, Ordering::Relaxed);
         }
+    }
+
+    #[inline]
+    fn event_tuning(&self, cat: SoundCategory) -> (f32, f32) {
+        let idx = cat as usize;
+        let vol = f32::from_bits(self.event_vol_bits[idx].load(Ordering::Relaxed)).clamp(0.0, 1.5);
+        let pitch = f32::from_bits(self.event_pitch_bits[idx].load(Ordering::Relaxed)).clamp(0.5, 2.0);
+        (vol, pitch)
     }
 
     pub(crate) fn mouse_click_enabled(&self) -> bool {
@@ -406,6 +467,7 @@ struct WoodGlideSynth {
     post_lp_r: Svf,
     vel_env: f32,
     target_vel: f32,
+    smooth_vol: f32,
     grain_phase: f32,
     active: bool,
 }
@@ -426,12 +488,21 @@ impl WoodGlideSynth {
             post_lp_r: Svf::new(3600.0, 0.707),
             vel_env: 0.0,
             target_vel: 0.0,
+            smooth_vol: 1.0,
             grain_phase: 0.0,
             active: false,
         }
     }
 
-    fn update_block(&mut self, dx_tenths: i32, dy_tenths: i32, n_frames: usize, enabled: bool, profile: SoundProfile) {
+    fn update_block(
+        &mut self,
+        dx_tenths: i32,
+        dy_tenths: i32,
+        n_frames: usize,
+        enabled: bool,
+        profile: SoundProfile,
+        pitch_mul: f32,
+    ) {
         let dt = (n_frames as f32 / SR_F).max(0.0005);
         if !enabled {
             self.target_vel = 0.0;
@@ -473,22 +544,24 @@ impl WoodGlideSynth {
             SoundProfile::Mechanical => (300.0, 1220.0, 1.55, 455.0, 2.15, 205.0, 2850.0, 3450.0, 3900.0),
         };
 
-        let primary_hz = (p_lo + (p_hi - p_lo) * t) * grain_mod;
+        let p_soft = pitch_mul.powf(0.75);
+        let primary_hz = (p_lo + (p_hi - p_lo) * t) * grain_mod * pitch_mul;
         self.primary_l.set(primary_hz, p_q);
         self.primary_r.set(primary_hz * 1.018, p_q);
-        self.body_l.set(body_hz, body_q);
-        self.body_r.set(body_hz * 0.985, body_q);
-        self.low_warmth.set(low_hz, 1.25);
-        let satin_hz = satin_lo + (satin_hi - satin_lo) * t;
+        self.body_l.set(body_hz * pitch_mul, body_q);
+        self.body_r.set(body_hz * 0.985 * pitch_mul, body_q);
+        self.low_warmth.set(low_hz * pitch_mul, 1.25);
+        let satin_hz = (satin_lo + (satin_hi - satin_lo) * t) * p_soft;
         self.satin_l.set(satin_hz, 1.1);
         self.satin_r.set(satin_hz * 1.025, 1.1);
-        self.post_lp_l.set(lp_hz, 0.707);
-        self.post_lp_r.set(lp_hz, 0.707);
+        self.post_lp_l.set(lp_hz * p_soft, 0.707);
+        self.post_lp_r.set(lp_hz * p_soft, 0.707);
     }
 
     #[inline]
-    fn tick(&mut self, rng: &mut XorShift64, profile: SoundProfile) -> [f32; 2] {
+    fn tick(&mut self, rng: &mut XorShift64, profile: SoundProfile, target_vol: f32) -> [f32; 2] {
         if !self.active {
+            self.smooth_vol = target_vol;
             return [0.0, 0.0];
         }
 
@@ -499,6 +572,7 @@ impl WoodGlideSynth {
             1.0 - (-1.0 / (0.105 * SR_F)).exp()
         };
         self.vel_env += (self.target_vel - self.vel_env) * coeff;
+        self.smooth_vol += (target_vol - self.smooth_vol) * (1.0 - (-1.0 / (0.015 * SR_F)).exp());
 
         if self.target_vel <= 0.0 && self.vel_env < 0.0007 {
             self.vel_env = 0.0;
@@ -539,7 +613,7 @@ impl WoodGlideSynth {
         let (out_l, _, _) = self.post_lp_l.tick(raw_l);
         let (out_r, _, _) = self.post_lp_r.tick(raw_r);
 
-        let g = gain_curve * trim;
+        let g = gain_curve * trim * self.smooth_vol;
         [out_l * g, out_r * g]
     }
 
@@ -893,17 +967,34 @@ impl DspEngine {
         oldest_idx
     }
 
-    pub(crate) fn spawn_trigger(&mut self, trigger: SoundTrigger, profile: SoundProfile) {
+    pub(crate) fn spawn_trigger(
+        &mut self,
+        trigger: SoundTrigger,
+        profile: SoundProfile,
+        ev_vol: f32,
+        ev_pitch: f32,
+    ) {
+        if ev_vol <= 0.001 {
+            return;
+        }
+        let ev_vol = ev_vol.clamp(0.0, 1.5);
+        let ev_pitch = ev_pitch.clamp(0.5, 2.0);
+        // Acoustic brightness & damping track pitch organically:
+        // lower pitch -> warmer/thockier ("tuku tuku"), higher pitch -> brighter/crisper ("tiki tiki").
+        let ev_bright = ev_pitch.powf(0.85);
+        let ev_lp = ev_pitch.powf(0.75);
+        let ev_decay = ev_pitch.powf(-0.20);
+
         // Check custom pack override first (cached in memory, zero I/O)
         if let Some(slot) = trigger.custom_slot()
             && let Some(clip) = self.pack.clips.get(&slot).cloned()
         {
-            let mut rate = self.rng.jitter(0.04);
-            let mut gain = self.rng.jitter(0.05) * 0.72;
+            let mut rate = self.rng.jitter(0.04) * ev_pitch;
+            let mut gain = self.rng.jitter(0.05) * 0.72 * ev_vol;
             match trigger {
                 SoundTrigger::SliderDrag { value } => {
                     let v = value.clamp(0.0, 1.0);
-                    rate = 0.75 * 1.85f32.powf(v) * self.rng.jitter(0.02);
+                    rate = 0.75 * 1.85f32.powf(v) * self.rng.jitter(0.02) * ev_pitch;
                     gain *= 0.65;
                 }
                 SoundTrigger::KeyPress { kind } => match kind {
@@ -938,7 +1029,7 @@ impl DspEngine {
         let f_jit = self.rng.jitter(0.045);
         let c_jit = self.rng.jitter(0.08);
         let d_jit = self.rng.jitter(0.08);
-        let g_jit = self.rng.jitter(0.06);
+        let g_jit = self.rng.jitter(0.06) * ev_vol;
         let pan = self.rng.next_bipolar() * 0.08;
 
         let kind = match trigger {
@@ -955,14 +1046,14 @@ impl DspEngine {
                     // Softer, slightly brighter micro-release
                     (1.26, 0.32, 0.68)
                 };
-                let body_tau = b_tau * decay_mul * d_jit;
+                let body_tau = b_tau * decay_mul * ev_decay * d_jit;
                 VoiceKind::TransientTap {
                     t: 0.0,
                     duration: (body_tau * 6.5).max(0.025),
                     phase: 0.0,
                     phase2: 0.0,
-                    f_start: f_s * pitch_mul * f_jit,
-                    f_end: f_e * pitch_mul * f_jit,
+                    f_start: f_s * pitch_mul * ev_pitch * f_jit,
+                    f_end: f_e * pitch_mul * ev_pitch * f_jit,
                     pitch_tau: 0.0024,
                     attack_s: 0.00045,
                     body_tau,
@@ -971,52 +1062,61 @@ impl DspEngine {
                     harm2_amt: h2_a,
                     noise_gain: n_g * gain_mul * g_jit,
                     noise_tau: n_tau * decay_mul * d_jit,
-                    noise_svf: Svf::new(n_hz * pitch_mul * c_jit, n_q),
-                    post_lp: Svf::new(lp * c_jit, 0.707),
+                    noise_svf: Svf::new(n_hz * pitch_mul * ev_bright * c_jit, n_q),
+                    post_lp: Svf::new(lp * ev_lp * c_jit, 0.707),
                     double_delay_s: 0.0,
                     double_gain: 0.0,
                     warm: WarmNoise::default(),
                 }
             }
             SoundTrigger::KeyPress { kind } => {
+                // Default voicing leans crisp/snappy ("tiki tiki"); pitching down (-6..-12 st)
+                // smoothly lowers body resonance, warms the filter, and lengthens decay into
+                // a deep, creamy "tuku tuku" thock — making both sonorities reachable on one slider.
                 let (k_freq, k_decay, k_gain, k_lp) = match kind {
                     KeyKind::Normal => (1.0, 1.0, 1.0, 1.0),
-                    KeyKind::SpaceEnter => (0.74, 1.28, 1.16, 0.82),
-                    KeyKind::BackEsc => (0.90, 0.76, 0.94, 0.78),
+                    KeyKind::SpaceEnter => (0.72, 1.32, 1.15, 0.80),
+                    KeyKind::BackEsc => (0.88, 0.76, 0.94, 0.82),
                 };
                 let (f_s, f_e, n_hz, n_q, b_tau, n_tau, b_g, n_g, h2_r, h2_a, lp, dbl_d, dbl_g) =
                     match profile {
                         SoundProfile::Tactile => (
-                            320.0, 205.0, 1450.0, 1.7, 0.020, 0.0042, 0.36, 0.34, 2.0, 0.16, 3800.0, 0.0, 0.0,
+                            920.0, 560.0, 3550.0, 2.0, 0.0085, 0.0022, 0.25, 0.58, 2.65, 0.30, 8200.0, 0.0, 0.0,
                         ),
                         SoundProfile::Expressive => (
-                            520.0, 390.0, 2300.0, 2.0, 0.022, 0.0032, 0.28, 0.24, 2.0, 0.26, 5600.0, 0.0, 0.0,
+                            1080.0, 700.0, 4200.0, 2.1, 0.010, 0.0020, 0.24, 0.44, 2.0, 0.34, 9200.0, 0.0, 0.0,
                         ),
                         SoundProfile::Minimal => (
-                            230.0, 175.0, 1050.0, 1.1, 0.011, 0.0025, 0.22, 0.16, 2.0, 0.05, 2200.0, 0.0, 0.0,
+                            660.0, 440.0, 2900.0, 1.5, 0.007, 0.0016, 0.17, 0.32, 2.5, 0.14, 5800.0, 0.0, 0.0,
                         ),
                         SoundProfile::Mechanical => (
-                            270.0, 155.0, 2750.0, 2.2, 0.025, 0.0038, 0.44, 0.48, 2.4, 0.20, 5200.0, 0.0026, 0.65,
+                            720.0, 400.0, 4000.0, 2.4, 0.011, 0.0022, 0.32, 0.64, 2.75, 0.26, 8600.0, 0.0019, 0.62,
                         ),
                     };
-                let body_tau = b_tau * k_decay * d_jit;
+                // Extra body-vs-clack balance shift with pitch:
+                // pitch < 1.0 emphasizes lower resonant body + longer decay ("tuku tuku"),
+                // pitch >= 1.0 emphasizes tight crisp keycap clack ("tiki tiki").
+                let key_decay_mod = ev_pitch.powf(-0.55);
+                let body_weight = ev_pitch.powf(-0.35).clamp(0.72, 1.38);
+                let clack_weight = ev_pitch.powf(0.24).clamp(0.72, 1.28);
+                let body_tau = b_tau * k_decay * key_decay_mod * d_jit;
                 VoiceKind::TransientTap {
                     t: 0.0,
-                    duration: (body_tau * 6.5).max(0.045),
+                    duration: (body_tau * 6.5).max(0.036),
                     phase: 0.0,
                     phase2: 0.0,
-                    f_start: f_s * k_freq * f_jit,
-                    f_end: f_e * k_freq * f_jit,
-                    pitch_tau: 0.0032,
-                    attack_s: 0.0006,
+                    f_start: f_s * k_freq * ev_pitch * f_jit,
+                    f_end: f_e * k_freq * ev_pitch * f_jit,
+                    pitch_tau: 0.0022 * key_decay_mod,
+                    attack_s: 0.00045,
                     body_tau,
-                    body_gain: b_g * k_gain * g_jit,
+                    body_gain: b_g * k_gain * body_weight * g_jit,
                     harm2_ratio: h2_r,
                     harm2_amt: h2_a,
-                    noise_gain: n_g * k_gain * g_jit,
-                    noise_tau: n_tau * k_decay * d_jit,
-                    noise_svf: Svf::new(n_hz * k_freq.sqrt() * c_jit, n_q),
-                    post_lp: Svf::new(lp * k_lp * c_jit, 0.707),
+                    noise_gain: n_g * k_gain * clack_weight * g_jit,
+                    noise_tau: n_tau * k_decay * ev_decay * d_jit,
+                    noise_svf: Svf::new(n_hz * k_freq.sqrt() * ev_bright * c_jit, n_q),
+                    post_lp: Svf::new(lp * k_lp * ev_lp * c_jit, 0.707),
                     double_delay_s: dbl_d,
                     double_gain: dbl_g,
                     warm: WarmNoise::default(),
@@ -1057,16 +1157,16 @@ impl DspEngine {
                 VoiceKind::PanelWhoosh {
                     t: 0.0,
                     duration: dur * d_jit,
-                    f_start: f0 * c_jit,
-                    f_end: f1 * c_jit,
-                    tone_start: t0 * f_jit,
-                    tone_end: t1 * f_jit,
+                    f_start: f0 * ev_bright * c_jit,
+                    f_end: f1 * ev_bright * c_jit,
+                    tone_start: t0 * ev_pitch * f_jit,
+                    tone_end: t1 * ev_pitch * f_jit,
                     tone_gain: t_g * g_jit,
                     noise_gain: n_g * g_jit,
                     q,
                     phase: 0.0,
                     phase2: 0.0,
-                    svf: Svf::new(f0 * c_jit, q),
+                    svf: Svf::new(f0 * ev_bright * c_jit, q),
                     warm: WarmNoise::default(),
                 }
             }
@@ -1077,14 +1177,14 @@ impl DspEngine {
                     SoundProfile::Minimal => (380.0, 310.0, 1200.0, 0.015, 0.0022, 0.24, 0.14, 2.0, 0.06, 2800.0),
                     SoundProfile::Mechanical => (350.0, 220.0, 2900.0, 0.024, 0.0030, 0.42, 0.44, 2.4, 0.22, 5600.0),
                 };
-                let body_tau = b_tau * d_jit;
+                let body_tau = b_tau * ev_decay * d_jit;
                 VoiceKind::TransientTap {
                     t: 0.0,
                     duration: (body_tau * 6.5).max(0.055),
                     phase: 0.0,
                     phase2: 0.0,
-                    f_start: f_s * f_jit,
-                    f_end: f_e * f_jit,
+                    f_start: f_s * ev_pitch * f_jit,
+                    f_end: f_e * ev_pitch * f_jit,
                     pitch_tau: 0.0035,
                     attack_s: 0.0007,
                     body_tau,
@@ -1093,8 +1193,8 @@ impl DspEngine {
                     harm2_amt: h2_a,
                     noise_gain: n_g * g_jit,
                     noise_tau: n_tau * d_jit,
-                    noise_svf: Svf::new(n_hz * c_jit, 1.8),
-                    post_lp: Svf::new(lp * c_jit, 0.707),
+                    noise_svf: Svf::new(n_hz * ev_bright * c_jit, 1.8),
+                    post_lp: Svf::new(lp * ev_lp * c_jit, 0.707),
                     double_delay_s: 0.0,
                     double_gain: 0.0,
                     warm: WarmNoise::default(),
@@ -1110,8 +1210,8 @@ impl DspEngine {
                     SoundProfile::Minimal => (310.0, 1300.0, 0.008, 0.16, 0.10, 0.05, 3000.0),
                     SoundProfile::Mechanical => (290.0, 3200.0, 0.011, 0.26, 0.34, 0.16, 5800.0),
                 };
-                let f = base_hz * pitch_scale * self.rng.jitter(0.025);
-                let body_tau = b_tau * d_jit;
+                let f = base_hz * pitch_scale * ev_pitch * self.rng.jitter(0.025);
+                let body_tau = b_tau * ev_decay * d_jit;
                 VoiceKind::TransientTap {
                     t: 0.0,
                     duration: (body_tau * 6.0).max(0.028),
@@ -1127,8 +1227,8 @@ impl DspEngine {
                     harm2_amt: h2_a,
                     noise_gain: n_g * g_jit,
                     noise_tau: 0.0020 * d_jit,
-                    noise_svf: Svf::new(n_hz * (0.85 + 0.35 * v) * c_jit, 2.0),
-                    post_lp: Svf::new(lp * c_jit, 0.707),
+                    noise_svf: Svf::new(n_hz * (0.85 + 0.35 * v) * ev_bright * c_jit, 2.0),
+                    post_lp: Svf::new(lp * ev_lp * c_jit, 0.707),
                     double_delay_s: 0.0,
                     double_gain: 0.0,
                     warm: WarmNoise::default(),
@@ -1171,16 +1271,16 @@ impl DspEngine {
                     gap_s: gap,
                     phase1: 0.0,
                     phase2: 0.0,
-                    f1: f1 * f_jit,
-                    f2: f2 * f_jit,
+                    f1: f1 * ev_pitch * f_jit,
+                    f2: f2 * ev_pitch * f_jit,
                     tau1: tau1 * d_jit,
                     tau2: tau2 * d_jit,
                     harm_amt: harm,
                     gain1: g1 * g_jit,
                     gain2: g2 * g_jit,
                     snap_gain: snap * g_jit,
-                    snap_svf: Svf::new(2800.0 * c_jit, 2.2),
-                    post_lp: Svf::new(lp * c_jit, 0.707),
+                    snap_svf: Svf::new(2800.0 * ev_bright * c_jit, 2.2),
+                    post_lp: Svf::new(lp * ev_lp * c_jit, 0.707),
                 }
             }
             SoundTrigger::SettingsButton => {
@@ -1190,14 +1290,14 @@ impl DspEngine {
                     SoundProfile::Minimal => (420.0, 360.0, 1350.0, 0.012, 0.19, 0.11, 0.05, 2900.0),
                     SoundProfile::Mechanical => (400.0, 270.0, 3300.0, 0.016, 0.34, 0.38, 0.18, 5800.0),
                 };
-                let body_tau = b_tau * d_jit;
+                let body_tau = b_tau * ev_decay * d_jit;
                 VoiceKind::TransientTap {
                     t: 0.0,
                     duration: (body_tau * 6.2).max(0.040),
                     phase: 0.0,
                     phase2: 0.0,
-                    f_start: f_s * f_jit,
-                    f_end: f_e * f_jit,
+                    f_start: f_s * ev_pitch * f_jit,
+                    f_end: f_e * ev_pitch * f_jit,
                     pitch_tau: 0.0028,
                     attack_s: 0.0006,
                     body_tau,
@@ -1206,8 +1306,8 @@ impl DspEngine {
                     harm2_amt: h2_a,
                     noise_gain: n_g * g_jit,
                     noise_tau: 0.0026 * d_jit,
-                    noise_svf: Svf::new(n_hz * c_jit, 1.9),
-                    post_lp: Svf::new(lp * c_jit, 0.707),
+                    noise_svf: Svf::new(n_hz * ev_bright * c_jit, 1.9),
+                    post_lp: Svf::new(lp * ev_lp * c_jit, 0.707),
                     double_delay_s: 0.0,
                     double_gain: 0.0,
                     warm: WarmNoise::default(),
@@ -1241,7 +1341,10 @@ impl DspEngine {
         let target_vol = f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
         let muted = shared.effective_muted.load(Ordering::Relaxed);
         let target_mute = if muted { 0.0 } else { 1.0 };
-        let move_enabled = !muted && shared.mouse_move_enabled.load(Ordering::Relaxed);
+        let (glide_vol, glide_pitch) = shared.event_tuning(SoundCategory::MouseMove);
+        let move_enabled = !muted
+            && glide_vol > 0.001
+            && shared.mouse_move_enabled.load(Ordering::Relaxed);
 
         // Drain pending triggers without blocking
         let mut trigger_count = 0;
@@ -1252,7 +1355,8 @@ impl DspEngine {
             if let Some(trig) = self.scratch_triggers[i].take()
                 && !muted
             {
-                self.spawn_trigger(trig, profile);
+                let (ev_vol, ev_pitch) = shared.event_tuning(trig.category());
+                self.spawn_trigger(trig, profile, ev_vol, ev_pitch);
             }
         }
 
@@ -1260,7 +1364,7 @@ impl DspEngine {
         let dx = shared.mouse_dx_tenths.swap(0, Ordering::Relaxed);
         let dy = shared.mouse_dy_tenths.swap(0, Ordering::Relaxed);
         self.wood_glide
-            .update_block(dx, dy, n_frames, move_enabled, profile);
+            .update_block(dx, dy, n_frames, move_enabled, profile, glide_pitch);
 
         // Fast silence path when no voices active and cursor stationary
         let any_voice = self.voices.iter().any(Voice::is_active);
@@ -1290,7 +1394,7 @@ impl DspEngine {
                 }
             }
 
-            let [gl, gr] = self.wood_glide.tick(&mut self.rng, profile);
+            let [gl, gr] = self.wood_glide.tick(&mut self.rng, profile, glide_vol);
             sum_l += gl;
             sum_r += gr;
 
@@ -1800,6 +1904,7 @@ impl SoundsHandle {
         self.shared
             .mouse_move_enabled
             .store(cfg.events.mouse_move, Ordering::Relaxed);
+        self.shared.store_tuning(&cfg.tuning);
         self.sync_effective_mute(&st);
 
         let need_evdev = cfg.enabled
@@ -2310,5 +2415,57 @@ mod tests {
             !handle.status_snapshot().stream_running,
             "PipeWire stream must stop cleanly when disabled"
         );
+    }
+
+    #[test]
+    fn keypress_pitch_morphs_between_tuku_and_tiki_and_respects_volume() {
+        let measure_key = |pitch: f64, volume: f64| -> (f32, f32) {
+            let mut cfg = SoundsConfig {
+                enabled: true,
+                volume: 0.45,
+                ..SoundsConfig::default()
+            };
+            cfg.tuning.key_press.pitch = pitch;
+            cfg.tuning.key_press.volume = volume;
+            let shared = RtShared::new(&cfg);
+            shared.push_trigger(SoundTrigger::KeyPress { kind: KeyKind::Normal });
+            let mut engine = DspEngine::new(404, 0.45, Arc::new(CustomPackCache::default()));
+            let mut buf = vec![0.0f32; 256 * CHANNELS];
+            let mut peak = 0.0f32;
+            let mut sum_sq = 0.0f64;
+            let mut diff_sq = 0.0f64;
+            let mut prev = 0.0f32;
+            for _ in 0..12 {
+                engine.render_block(&shared, &mut buf);
+                for f in buf.chunks_exact(2) {
+                    let m = 0.5 * (f[0] + f[1]);
+                    peak = peak.max(f[0].abs()).max(f[1].abs());
+                    sum_sq += (m as f64) * (m as f64);
+                    let d = m - prev;
+                    diff_sq += (d as f64) * (d as f64);
+                    prev = m;
+                }
+            }
+            let centroid = if sum_sq > 1e-12 {
+                ((diff_sq / sum_sq).sqrt() * (SAMPLE_RATE as f64) / (2.0 * std::f64::consts::PI)) as f32
+            } else {
+                0.0
+            };
+            (peak, centroid)
+        };
+
+        let (peak_zero, _) = measure_key(1.0, 0.0);
+        assert_eq!(peak_zero, 0.0, "individual volume 0.0 must silence keyPress");
+
+        let (peak_tuku, hz_tuku) = measure_key(0.55, 1.0);
+        let (peak_mid, hz_mid) = measure_key(1.0, 1.0);
+        let (peak_tiki, hz_tiki) = measure_key(1.65, 1.0);
+        let (peak_loud, _) = measure_key(1.0, 1.4);
+
+        eprintln!(
+            "keyPress tuning: tuku(0.55x) peak={peak_tuku:.4} ~{hz_tuku:.0}Hz | default(1.0x) peak={peak_mid:.4} ~{hz_mid:.0}Hz | tiki(1.65x) peak={peak_tiki:.4} ~{hz_tiki:.0}Hz | loud(1.4x) peak={peak_loud:.4}"
+        );
+        assert!(hz_tuku < hz_mid && hz_mid < hz_tiki, "pitch slider must shift tuku < default < tiki");
+        assert!(peak_loud > peak_mid * 1.15, "individual volume multiplier must scale loudness");
     }
 }
