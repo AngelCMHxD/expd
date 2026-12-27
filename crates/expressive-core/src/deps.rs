@@ -422,10 +422,12 @@ pub fn extract_install_error(exit_code: Option<i32>, stderr: &str, stdout: &str)
 pub fn deps_json(installing: &str, error_dep: &str, error: &str) -> Value {
     let has_awww = has_bin("awww");
     let has_wf_recorder = has_bin("wf-recorder");
-    let has_goa = (Path::new("/usr/lib/goa-daemon").is_file()
+    let has_goa_daemon = Path::new("/usr/lib/goa-daemon").is_file()
         || Path::new("/usr/libexec/goa-daemon").is_file()
-        || has_bin("goa-daemon"))
-        && has_bin("gnome-online-accounts-gtk");
+        || has_bin("goa-daemon");
+    let has_goa_gtk = has_bin("gnome-online-accounts-gtk");
+    // Treat goa-daemon alone as installed so setups without the standalone GTK helper aren't flagged.
+    let has_goa = has_goa_daemon;
 
     let env = detect_env();
     let mut items: HashMap<&'static str, DepItemStatus> = HashMap::new();
@@ -456,6 +458,8 @@ pub fn deps_json(installing: &str, error_dep: &str, error: &str) -> Value {
         "awww": has_awww,
         "wfRecorder": has_wf_recorder,
         "goa": has_goa,
+        "goaDaemon": has_goa_daemon,
+        "goaGtk": has_goa_gtk,
         "pkexec": env.has_pkexec,
         "pacman": env.pm == Some(PackageManager::Pacman),
         "packageManager": env.pm.map(PackageManager::label).unwrap_or(""),

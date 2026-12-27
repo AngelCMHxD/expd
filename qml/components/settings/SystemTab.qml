@@ -285,10 +285,15 @@ ColumnLayout {
                 }
 
                 Text {
-                    visible: !ok && (hasRowErr || (!supported && hint.length > 0))
+                    visible: (!ok && (hasRowErr || (!supported && hint.length > 0)))
+                        || (ok && modelData.key === "goa" && !Boolean(root.deps.goaGtk))
                     Layout.fillWidth: true
                     Layout.leftMargin: 16
-                    text: hasRowErr ? root.installError : hint
+                    text: hasRowErr
+                        ? root.installError
+                        : (ok && modelData.key === "goa" && !Boolean(root.deps.goaGtk)
+                            ? "Daemon installed; install gnome-online-accounts-gtk for a standalone accounts window."
+                            : hint)
                     color: hasRowErr ? Theme.error : Theme.fgSurfaceVariant
                     font.family: Theme.fontSans
                     font.pixelSize: 10
