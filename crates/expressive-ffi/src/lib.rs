@@ -1741,9 +1741,25 @@ pub extern "C" fn es_core_dispatch(
                     core.wallpaper.set_rotate_order(v);
                 }
                 if let Some(v) = payload.get("wallpaperTransition").and_then(Value::as_str)
-                    && matches!(v, "grow" | "fade" | "wipe" | "outer" | "slide" | "random" | "none")
+                    && matches!(
+                        v,
+                        "grow"
+                            | "outer"
+                            | "fade"
+                            | "wipe"
+                            | "wave"
+                            | "slide"
+                            | "left"
+                            | "right"
+                            | "top"
+                            | "bottom"
+                            | "any"
+                            | "random"
+                            | "none"
+                    )
                 {
                     c.wallpaper.transition = v.to_string();
+                    core.wallpaper.set_transition(v);
                 }
                 if let Some(v) = payload.get("colorScheme").and_then(Value::as_str)
                     && v.starts_with("scheme-")

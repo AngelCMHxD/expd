@@ -63,14 +63,18 @@ QtObject {
 
             function pickTransition() {
                 const mode = wpMgr.transitionMode;
-                if (mode !== "random") return mode;
-                const choices = ["grow", "outer", "fade", "wipe", "slide"];
-                return choices[Math.floor(Math.random() * choices.length)];
+                if (mode === "random") {
+                    const choices = ["grow", "outer", "fade", "wipe", "slide", "left", "right", "top", "bottom"];
+                    return choices[Math.floor(Math.random() * choices.length)];
+                }
+                if (mode === "wave") return "wipe";
+                if (mode === "any") return "grow";
+                return mode;
             }
 
             function txDuration(tx) {
                 if (tx === "fade") return 420;
-                if (tx === "wipe" || tx === "slide") return 480;
+                if (tx === "wipe" || tx === "slide" || tx === "left" || tx === "right" || tx === "top" || tx === "bottom") return 480;
                 return 550;
             }
 
@@ -199,9 +203,37 @@ QtObject {
                 return isActiveSlot ? 1.0 : wpWin.txProgress;
             }
 
+            function isWipeTx() {
+                const tx = wpWin.activeTx;
+                return tx === "wipe" || tx === "left" || tx === "right" || tx === "top" || tx === "bottom";
+            }
+
+            function slotClipX(isActiveSlot) {
+                if (!wpWin.transitioning || isActiveSlot) return 0;
+                if (wpWin.activeTx === "right") return wpWin.width * (1.0 - wpWin.txProgress);
+                return 0;
+            }
+
+            function slotClipY(isActiveSlot) {
+                if (!wpWin.transitioning || isActiveSlot) return 0;
+                if (wpWin.activeTx === "bottom") return wpWin.height * (1.0 - wpWin.txProgress);
+                return 0;
+            }
+
             function slotClipWidth(isActiveSlot) {
-                if (!wpWin.transitioning || wpWin.activeTx !== "wipe" || isActiveSlot) return wpWin.width;
-                return Math.max(0, wpWin.width * wpWin.txProgress);
+                if (!wpWin.transitioning || isActiveSlot) return wpWin.width;
+                if (wpWin.activeTx === "wipe" || wpWin.activeTx === "left" || wpWin.activeTx === "right") {
+                    return Math.max(0, wpWin.width * wpWin.txProgress);
+                }
+                return wpWin.width;
+            }
+
+            function slotClipHeight(isActiveSlot) {
+                if (!wpWin.transitioning || isActiveSlot) return wpWin.height;
+                if (wpWin.activeTx === "top" || wpWin.activeTx === "bottom") {
+                    return Math.max(0, wpWin.height * wpWin.txProgress);
+                }
+                return wpWin.height;
             }
 
             function slotZ(isActiveSlot) {
@@ -211,21 +243,23 @@ QtObject {
                 return isActiveSlot ? 0 : 1;
             }
 
-            // Slot A wrapper (supports wipe clipping cleanly without stretching image)
+            // Slot A wrapper (supports directional wipe clipping cleanly without stretching image)
             Item {
                 id: wrapA
                 readonly property bool isAct: wpWin.activeIsA
-                x: wpWin.slotX(isAct)
-                y: 0
+                x: wpWin.isWipeTx() ? wpWin.slotClipX(isAct) : wpWin.slotX(isAct)
+                y: wpWin.slotClipY(isAct)
                 width: wpWin.slotClipWidth(isAct)
-                height: wpWin.height
+                height: wpWin.slotClipHeight(isAct)
                 z: wpWin.slotZ(isAct)
-                clip: wpWin.transitioning && wpWin.activeTx === "wipe" && !isAct
+                clip: wpWin.transitioning && wpWin.isWipeTx() && !isAct
                 opacity: wpWin.slotOpacity(isAct)
                 visible: wpWin.slotASource.length > 0 && (isAct || wpWin.transitioning)
 
                 WallMedia {
                     id: slotA
+                    x: wpWin.isWipeTx() ? -wrapA.x : 0
+                    y: wpWin.isWipeTx() ? -wrapA.y : 0
                     width: wpWin.width
                     height: wpWin.height
                     sourceUrl: wpWin.slotASource
@@ -240,17 +274,19 @@ QtObject {
             Item {
                 id: wrapB
                 readonly property bool isAct: !wpWin.activeIsA
-                x: wpWin.slotX(isAct)
-                y: 0
+                x: wpWin.isWipeTx() ? wpWin.slotClipX(isAct) : wpWin.slotX(isAct)
+                y: wpWin.slotClipY(isAct)
                 width: wpWin.slotClipWidth(isAct)
-                height: wpWin.height
+                height: wpWin.slotClipHeight(isAct)
                 z: wpWin.slotZ(isAct)
-                clip: wpWin.transitioning && wpWin.activeTx === "wipe" && !isAct
+                clip: wpWin.transitioning && wpWin.isWipeTx() && !isAct
                 opacity: wpWin.slotOpacity(isAct)
                 visible: wpWin.slotBSource.length > 0 && (isAct || wpWin.transitioning)
 
                 WallMedia {
                     id: slotB
+                    x: wpWin.isWipeTx() ? -wrapB.x : 0
+                    y: wpWin.isWipeTx() ? -wrapB.y : 0
                     width: wpWin.width
                     height: wpWin.height
                     sourceUrl: wpWin.slotBSource

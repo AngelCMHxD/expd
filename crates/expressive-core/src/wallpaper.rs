@@ -17,6 +17,7 @@ pub struct WallpaperState {
     pub rotate_interval_sec: u64,
     pub rotate_order: String,
     pub color_scheme: String,
+    pub transition: String,
 }
 
 impl WallpaperState {
@@ -82,6 +83,11 @@ impl WallpaperHandle {
             } else {
                 cfg.color_scheme.clone()
             },
+            transition: if cfg.transition.is_empty() {
+                "grow".to_string()
+            } else {
+                cfg.transition.clone()
+            },
         };
 
         let boot_awww = if initial.use_awww && !initial.current.is_empty() {
@@ -102,7 +108,7 @@ impl WallpaperHandle {
         // Start awww-daemon and restore the current wallpaper on boot when awww backend is enabled.
         if let Some((p, animate)) = boot_awww {
             rt.spawn(async move {
-                run_awww(&p, true, animate).await;
+                run_awww(&p, "none", animate).await;
             });
         }
 
@@ -179,7 +185,7 @@ impl WallpaperHandle {
         };
         if use_awww && !current.is_empty() {
             self.rt.spawn(async move {
-                run_awww(&current, true, animate).await;
+                run_awww(&current, "none", animate).await;
             });
         } else if !use_awww {
             self.rt.spawn(async move {
@@ -237,6 +243,12 @@ impl WallpaperHandle {
         let _ = self.tx.send(s.clone());
     }
 
+    pub fn set_transition(&self, tx: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.transition = tx.to_string();
+        let _ = self.tx.send(s.clone());
+    }
+
     pub fn set_color_scheme(&self, scheme: &str, dark_mode: bool) {
         let cur = {
             let mut s = self.state.lock().unwrap();
@@ -256,7 +268,7 @@ impl WallpaperHandle {
         if path.is_empty() {
             return;
         }
-        let (use_awww, animate, path_owned, scheme) = {
+        let (use_awww, animate, path_owned, scheme, transition) = {
             let mut s = self.state.lock().unwrap();
             s.current = path.to_string();
             let _ = self.tx.send(s.clone());
@@ -265,13 +277,14 @@ impl WallpaperHandle {
                 s.animate,
                 path.to_string(),
                 s.color_scheme.clone(),
+                s.transition.clone(),
             )
         };
 
         if use_awww {
             let p = path_owned.clone();
             self.rt.spawn(async move {
-                run_awww(&p, false, animate).await;
+                run_awww(&p, &transition, animate).await;
             });
         }
 
@@ -404,9 +417,19 @@ async fn set_awww_paused(paused: bool) {
         .await;
 }
 
-async fn run_awww(path: &str, instant: bool, animate: bool) {
+fn awww_transition_type(tx: &str) -> &str {
+    match tx {
+        "none" | "fade" | "left" | "right" | "top" | "bottom" | "wipe" | "wave" | "grow"
+        | "outer" | "any" | "random" => tx,
+        "slide" => "left",
+        _ => "grow",
+    }
+}
+
+async fn run_awww(path: &str, transition: &str, animate: bool) {
     let is_gif = path.to_lowercase().ends_with(".gif");
     let filter = if is_gif { "Nearest" } else { "Lanczos3" };
+    let tx_type = awww_transition_type(transition);
 
     // Ensure awww-daemon is running
     let query_ok = tokio::process::Command::new("awww")
@@ -439,18 +462,9 @@ async fn run_awww(path: &str, instant: bool, animate: bool) {
     }
 
     let mut cmd = tokio::process::Command::new("awww");
-    cmd.args(["img", path, "--filter", filter]);
-    if instant {
-        cmd.args(["--transition-type", "none"]);
-    } else {
-        cmd.args([
-            "--transition-type",
-            "grow",
-            "--transition-fps",
-            "60",
-            "--transition-duration",
-            "0.55",
-        ]);
+    cmd.args(["img", path, "--filter", filter, "--transition-type", tx_type]);
+    if tx_type != "none" {
+        cmd.args(["--transition-fps", "60", "--transition-duration", "0.55"]);
     }
     match cmd.output().await {
         Ok(out) if !out.status.success() => {

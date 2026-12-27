@@ -339,9 +339,7 @@ ColumnLayout {
             spacing: 1
             Text { text: "Transition"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
             Text {
-                text: (root.hasAwww && root.useAwww)
-                    ? "Applies when using the built-in renderer (awww uses grow)"
-                    : "Animation used when switching wallpapers"
+                text: "Animation used when switching wallpapers"
                 color: Theme.fgSurfaceVariant
                 font.family: Theme.fontSans
                 font.pixelSize: 11
@@ -352,15 +350,34 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: 8
             Repeater {
-                model: [
-                    { id: "grow", label: "Grow" },
-                    { id: "outer", label: "Outer" },
-                    { id: "fade", label: "Fade" },
-                    { id: "wipe", label: "Wipe" },
-                    { id: "slide", label: "Slide" },
-                    { id: "random", label: "Random" },
-                    { id: "none", label: "None" }
-                ]
+                model: (root.hasAwww && root.useAwww)
+                    ? [
+                        { id: "grow", label: "Grow" },
+                        { id: "outer", label: "Outer" },
+                        { id: "any", label: "Any" },
+                        { id: "fade", label: "Fade" },
+                        { id: "wipe", label: "Wipe" },
+                        { id: "wave", label: "Wave" },
+                        { id: "left", label: "Left" },
+                        { id: "right", label: "Right" },
+                        { id: "top", label: "Top" },
+                        { id: "bottom", label: "Bottom" },
+                        { id: "random", label: "Random" },
+                        { id: "none", label: "None" }
+                    ]
+                    : [
+                        { id: "grow", label: "Grow" },
+                        { id: "outer", label: "Outer" },
+                        { id: "fade", label: "Fade" },
+                        { id: "wipe", label: "Wipe" },
+                        { id: "slide", label: "Slide" },
+                        { id: "left", label: "Left" },
+                        { id: "right", label: "Right" },
+                        { id: "top", label: "Top" },
+                        { id: "bottom", label: "Bottom" },
+                        { id: "random", label: "Random" },
+                        { id: "none", label: "None" }
+                    ]
                 delegate: Rectangle {
                     required property var modelData
                     readonly property bool sel: root.wallpaperTransition === modelData.id
