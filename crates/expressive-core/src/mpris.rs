@@ -28,6 +28,7 @@ pub struct MediaState {
     pub can_go_next: bool,
     pub can_go_previous: bool,
     pub can_seek: bool,
+    pub can_raise: bool,
     pub length_sec: f64,
     pub position_sec: f64,
     pub track_id: String,
@@ -48,6 +49,7 @@ impl Default for MediaState {
             can_go_next: false,
             can_go_previous: false,
             can_seek: false,
+            can_raise: false,
             length_sec: 0.0,
             position_sec: 0.0,
             track_id: String::new(),
@@ -77,6 +79,7 @@ pub enum MediaCommand {
     Previous,
     SeekFraction(f64),
     SelectPlayer(String),
+    Raise,
 }
 
 pub struct MprisHandle {
@@ -126,6 +129,11 @@ pub fn spawn_mpris(rt: &tokio::runtime::Handle) -> MprisHandle {
                                 resolve_art_path(&mut next, &http, &mut art_cache).await;
                                 current = next;
                                 let _ = state_tx.send(current.clone());
+                            }
+                        }
+                        MediaCommand::Raise => {
+                            if !current.bus_name.is_empty() {
+                                let _ = handle_command(&conn, &current, MediaCommand::Raise).await;
                             }
                         }
                         other => {
@@ -226,6 +234,18 @@ async fn handle_command(
     state: &MediaState,
     cmd: MediaCommand,
 ) -> zbus::Result<()> {
+    if matches!(cmd, MediaCommand::Raise) {
+        let root_proxy = Proxy::new(
+            conn,
+            state.bus_name.as_str(),
+            "/org/mpris/MediaPlayer2",
+            "org.mpris.MediaPlayer2",
+        )
+        .await?;
+        let _: () = root_proxy.call("Raise", &()).await?;
+        return Ok(());
+    }
+
     let proxy = Proxy::new(
         conn,
         state.bus_name.as_str(),
@@ -252,7 +272,7 @@ async fn handle_command(
                 }
             }
         }
-        MediaCommand::SelectPlayer(_) => {}
+        MediaCommand::SelectPlayer(_) | MediaCommand::Raise => {}
     }
     Ok(())
 }
@@ -364,6 +384,7 @@ async fn inspect_player(conn: &Connection, bus_name: &str) -> zbus::Result<Media
             .to_string()
     });
     let desktop_entry: String = root.get_property("DesktopEntry").await.unwrap_or_default();
+    let can_raise: bool = root.get_property("CanRaise").await.unwrap_or(false);
 
     let metadata: HashMap<String, OwnedValue> =
         player.get_property("Metadata").await.unwrap_or_default();
@@ -391,6 +412,7 @@ async fn inspect_player(conn: &Connection, bus_name: &str) -> zbus::Result<Media
         can_go_next,
         can_go_previous,
         can_seek,
+        can_raise,
         length_sec: (length_us as f64 / 1_000_000.0).max(0.0),
         position_sec: (pos_us as f64 / 1_000_000.0).max(0.0),
         track_id,

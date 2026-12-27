@@ -11,6 +11,7 @@ Item {
     signal openAudioMixer()
 
     readonly property var m: Core.media || ({})
+    readonly property bool hasPlayer: Boolean(m.hasPlayer)
     readonly property bool isPlaying: Boolean(m.isPlaying)
     readonly property string artSrc: m.localArtPath
         ? ("image://expressive/file/" + encodeURIComponent(String(m.localArtPath)))
@@ -266,14 +267,47 @@ Item {
                 Layout.fillWidth: true
                 spacing: 3
 
-                Text {
+                Item {
                     Layout.fillWidth: true
-                    elide: Text.ElideRight
-                    text: String(root.m.title || "No media playing")
-                    color: "#FFFFFF"
-                    font.family: Theme.fontSans
-                    font.pixelSize: 16
-                    font.weight: Font.Bold
+                    implicitHeight: shadeTitleRow.implicitHeight
+
+                    RowLayout {
+                        id: shadeTitleRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        spacing: 6
+
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            text: String(root.m.title || "No media playing")
+                            color: "#FFFFFF"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 16
+                            font.weight: Font.Bold
+                            font.underline: root.hasPlayer && shadeTitleM.containsMouse
+                        }
+
+                        Text {
+                            visible: root.hasPlayer && shadeTitleM.containsMouse
+                            text: "󰏌"
+                            color: "#FFFFFF"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 14
+                        }
+                    }
+
+                    MouseArea {
+                        id: shadeTitleM
+                        anchors.fill: parent
+                        enabled: root.hasPlayer
+                        hoverEnabled: true
+                        cursorShape: root.hasPlayer ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: {
+                            root.requestClose();
+                            Core.dispatch("media.focusPlayer");
+                        }
+                    }
                 }
 
                 Text {

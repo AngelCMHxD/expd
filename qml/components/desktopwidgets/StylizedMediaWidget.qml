@@ -191,14 +191,44 @@ Item {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 2
-                Text {
+                Item {
                     Layout.fillWidth: true
-                    elide: Text.ElideRight
-                    text: widgetRoot.hasPlayer && widgetRoot.titleText.length > 0 ? widgetRoot.titleText : "Nothing playing"
-                    color: "#FFFFFF"
-                    font.family: Theme.fontSans
-                    font.pixelSize: 14
-                    font.weight: Font.Bold
+                    implicitHeight: mcTitleRow.implicitHeight
+
+                    RowLayout {
+                        id: mcTitleRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        spacing: 5
+
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            text: widgetRoot.hasPlayer && widgetRoot.titleText.length > 0 ? widgetRoot.titleText : "Nothing playing"
+                            color: "#FFFFFF"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 14
+                            font.weight: Font.Bold
+                            font.underline: !widgetRoot.editMode && widgetRoot.hasPlayer && mcTitleM.containsMouse
+                        }
+
+                        Text {
+                            visible: !widgetRoot.editMode && widgetRoot.hasPlayer && mcTitleM.containsMouse
+                            text: "󰏌"
+                            color: "#FFFFFF"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 13
+                        }
+                    }
+
+                    MouseArea {
+                        id: mcTitleM
+                        anchors.fill: parent
+                        enabled: !widgetRoot.editMode && widgetRoot.hasPlayer
+                        hoverEnabled: true
+                        cursorShape: (!widgetRoot.editMode && widgetRoot.hasPlayer) ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: Core.dispatch("media.focusPlayer")
+                    }
                 }
                 Text {
                     Layout.fillWidth: true

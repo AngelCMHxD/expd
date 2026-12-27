@@ -96,6 +96,7 @@ pub struct EsCore {
     session_locking: Arc<AtomicBool>,
     lock: Arc<expressive_core::lock::LockHandle>,
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
+    mpris_state_rx: tokio::sync::watch::Receiver<mpris::MediaState>,
     umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
 }
@@ -606,6 +607,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     }
 
     // MPRIS + PipeWire FFT gating
+    let mpris_state_rx = mpris_handle.state_rx.clone();
     {
         let mut rx = mpris_handle.state_rx;
         let vh = Arc::clone(&viz_handle);
@@ -1209,6 +1211,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         session_locking,
         lock: lock_handle,
         mpris_cmd_tx: mpris_handle.cmd_tx,
+        mpris_state_rx,
         umbriel_rx,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
     });
@@ -1350,6 +1353,143 @@ pub extern "C" fn es_core_dispatch(
                 let _ = core
                     .mpris_cmd_tx
                     .send(MediaCommand::SelectPlayer(b.to_string()));
+            }
+        }
+        "media.focusPlayer" => {
+            fn strip_notif_prefix(s: &str) -> &str {
+                let t = s.trim_start();
+                if let Some(rest) = t.strip_prefix('(')
+                    && let Some(close) = rest.find(')')
+                {
+                    let inside = &rest[..close];
+                    if !inside.is_empty()
+                        && inside.chars().all(|c| c.is_ascii_digit() || c == '+')
+                    {
+                        return rest[close + 1..].trim_start();
+                    }
+                }
+                t
+            }
+
+            fn is_chromium_family(s: &str) -> bool {
+                ["helium", "chromium", "chrome", "brave", "vivaldi", "edge", "opera"]
+                    .iter()
+                    .any(|k| s.contains(k))
+            }
+
+            let media = core.mpris_state_rx.borrow().clone();
+            if !media.bus_name.is_empty() {
+                if media.can_raise {
+                    let _ = core.mpris_cmd_tx.send(MediaCommand::Raise);
+                }
+
+                let entry = media.desktop_entry.trim().to_lowercase();
+                let ident = media.player_name.trim().to_lowercase();
+                let track_clean = strip_notif_prefix(&media.title).trim().to_string();
+                let track_lc = track_clean.to_lowercase();
+                let bus_token = media
+                    .bus_name
+                    .trim_start_matches("org.mpris.MediaPlayer2.")
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
+                    .to_lowercase();
+
+                let st = core.umbriel_rx.borrow().clone();
+                let mut best: Option<(u8, String, String, bool)> = None;
+                for w in &st.windows {
+                    if !w.scratchpad.is_empty() {
+                        continue;
+                    }
+                    let aid = w.app_id.to_lowercase();
+                    let ttl_clean = strip_notif_prefix(&w.title).to_lowercase();
+                    let app_match = (!entry.is_empty()
+                        && (aid == entry || aid.contains(&entry) || entry.contains(&aid)))
+                        || (!ident.is_empty()
+                            && (aid.contains(&ident) || ttl_clean.contains(&ident)))
+                        || (!bus_token.is_empty()
+                            && bus_token != "plasma-browser-integration"
+                            && aid.contains(&bus_token));
+                    let title_match = track_lc.len() >= 3 && ttl_clean.contains(&track_lc);
+                    let score = match (app_match, title_match) {
+                        (true, true) => 3,
+                        (true, false) => 2,
+                        (false, true) => 1,
+                        (false, false) => 0,
+                    };
+                    if score > 0 && best.as_ref().map(|(s, _, _, _)| score > *s).unwrap_or(true) {
+                        best = Some((score, w.id.clone(), aid, title_match));
+                        if score == 3 {
+                            break;
+                        }
+                    }
+                }
+
+                if let Some((_, target_id, matched_aid, already_on_tab)) = best {
+                    let should_tab_search = !media.can_raise
+                        && !already_on_tab
+                        && track_clean.len() >= 3
+                        && (is_chromium_family(&matched_aid)
+                            || is_chromium_family(&entry)
+                            || is_chromium_family(&ident)
+                            || is_chromium_family(&bus_token));
+                    let clip = Arc::clone(&core.clipboard);
+                    h.spawn(async move {
+                        let _ = umbriel::focus_window(&target_id).await;
+                        if should_tab_search {
+                            tokio::task::spawn_blocking(move || {
+                                use expressive_core::clipboard::{wl_copy_bytes, wl_copy_clear};
+                                use std::process::{Command, Stdio};
+                                use std::time::Duration;
+
+                                let run_wtype = |args: &[&str]| {
+                                    let _ = Command::new("wtype")
+                                        .args(args)
+                                        .stdin(Stdio::null())
+                                        .stdout(Stdio::null())
+                                        .stderr(Stdio::null())
+                                        .status();
+                                };
+
+                                std::thread::sleep(Duration::from_millis(80));
+                                let saved = clip.latest_entry();
+                                clip.suppress_watch_for(Duration::from_millis(1200));
+                                let _ = wl_copy_bytes(
+                                    "text/plain;charset=utf-8",
+                                    track_clean.as_bytes(),
+                                );
+
+                                // Open Chromium/Helium Tab Search (Ctrl+Shift+A), paste
+                                // the clean track title, and activate the matching tab.
+                                run_wtype(&["-M", "ctrl", "-M", "shift", "-k", "a", "-m", "shift", "-m", "ctrl"]);
+                                std::thread::sleep(Duration::from_millis(140));
+                                run_wtype(&["-M", "ctrl", "-k", "v", "-m", "ctrl"]);
+                                std::thread::sleep(Duration::from_millis(130));
+                                run_wtype(&["-k", "Return"]);
+
+                                std::thread::sleep(Duration::from_millis(180));
+                                clip.suppress_watch_for(Duration::from_millis(500));
+                                match saved {
+                                    Some(e) if e.is_image => {
+                                        let p = e.image_path.trim_start_matches("file://");
+                                        if let Ok(bytes) = std::fs::read(p) {
+                                            let _ = wl_copy_bytes(&e.mime, &bytes);
+                                        }
+                                    }
+                                    Some(e) => {
+                                        let _ = wl_copy_bytes(
+                                            "text/plain;charset=utf-8",
+                                            e.text.as_bytes(),
+                                        );
+                                    }
+                                    None => {
+                                        let _ = wl_copy_clear();
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
             }
         }
         "media.setVisualizer" => {
