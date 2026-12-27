@@ -62,6 +62,10 @@ Item {
     readonly property bool soundsMuteFullscreen: (Core.config && Core.config.soundsMuteFullscreen !== undefined) ? Boolean(Core.config.soundsMuteFullscreen) : true
     readonly property bool soundsMuteDnd: (Core.config && Core.config.soundsMuteDnd !== undefined) ? Boolean(Core.config.soundsMuteDnd) : true
     readonly property var soundsEvents: (Core.config && Core.config.soundsEvents) ? Core.config.soundsEvents : ({})
+    readonly property var soundsTuning: (Core.config && Core.config.soundsTuning) ? Core.config.soundsTuning : ({})
+    property string expandedSoundKey: ""
+    property bool _soundSliderDragging: false
+    property double _lastSoundPreviewMs: 0
     readonly property bool soundsEvdevDenied: Boolean(Core.sounds && Core.sounds.evdevPermissionDenied)
     readonly property int soundsEvdevCount: Number((Core.sounds && Core.sounds.evdevDeviceCount) || 0)
     readonly property bool soundsMutedByFs: Boolean(Core.sounds && Core.sounds.mutedByFullscreen)
@@ -98,6 +102,163 @@ Item {
 
     function soundEventOn(key) {
         return soundsEvents[key] !== undefined ? Boolean(soundsEvents[key]) : true;
+    }
+
+    function soundEventVol(key) {
+        const entry = soundsTuning[key];
+        return (entry && entry.volume !== undefined) ? Number(entry.volume) : 1.0;
+    }
+
+    function soundEventPitch(key) {
+        const entry = soundsTuning[key];
+        return (entry && entry.pitch !== undefined) ? Number(entry.pitch) : 1.0;
+    }
+
+    function pitchToSemitones(pitch) {
+        const p = Math.max(0.5, Math.min(2.0, Number(pitch || 1.0)));
+        return Math.round((12.0 * Math.log(p) / Math.LN2) * 2.0) / 2.0;
+    }
+
+    function semitonesToPitch(st) {
+        return Math.pow(2.0, Number(st) / 12.0);
+    }
+
+    function formatSemitones(st) {
+        const r = Math.round(st * 10) / 10;
+        if (Math.abs(r) < 0.05) return "0 st";
+        return (r > 0 ? "+" : "") + r + " st";
+    }
+
+    function isSoundTuned(key) {
+        return Math.abs(soundEventVol(key) - 1.0) > 0.015 || Math.abs(soundEventPitch(key) - 1.0) > 0.015;
+    }
+
+    readonly property bool anySoundTuned: {
+        const keys = ["mouseClick", "keyPress", "mouseMove", "panels", "tiles", "sliders", "toggles", "settingsButtons"];
+        for (let i = 0; i < keys.length; i++) {
+            if (isSoundTuned(keys[i])) return true;
+        }
+        return false;
+    }
+
+    function previewTunedSound(previewEv, pval) {
+        if (!previewEv || !soundsOn) return;
+        const now = Date.now();
+        if (now - _lastSoundPreviewMs < 110) return;
+        _lastSoundPreviewMs = now;
+        Core.playSound(previewEv, pval);
+    }
+
+    component MiniTuneSlider: Item {
+        id: mts
+        property real from: 0.0
+        property real to: 1.0
+        property real stepSize: 0.05
+        property real value: 0.5
+        property bool showCenterMark: false
+        signal valueEdited(real v)
+        signal draggingChanged(bool active)
+
+        Layout.fillWidth: true
+        Layout.preferredHeight: 22
+        implicitHeight: 22
+
+        readonly property real span: Math.max(0.0001, to - from)
+        property real _dragVal: value
+        readonly property real effVal: mtsM.dragging ? _dragVal : value
+        readonly property real frac: Math.max(0.0, Math.min(1.0, (effVal - from) / span))
+        readonly property real handleW: mtsM.pressed ? 3 : 4
+        readonly property real handleH: mtsM.pressed ? 18 : 15
+        readonly property real gap: 4
+        readonly property real handleX: 2 + Math.max(1, width - 4) * frac
+
+        function snapVal(raw) {
+            const c = Math.max(from, Math.min(to, raw));
+            if (stepSize > 0) {
+                const steps = Math.round((c - from) / stepSize);
+                return Math.max(from, Math.min(to, from + steps * stepSize));
+            }
+            return c;
+        }
+
+        function applyX(mx) {
+            const f = Math.max(0.0, Math.min(1.0, (mx - 2) / Math.max(1, width - 4)));
+            const next = snapVal(from + f * span);
+            if (Math.abs(next - _dragVal) > 0.0001 || !mtsM.dragging) {
+                _dragVal = next;
+                valueEdited(next);
+            }
+        }
+
+        // Subtle center detent tick (e.g. 0 st / 100%)
+        Rectangle {
+            visible: mts.showCenterMark
+            width: 2
+            height: 9
+            radius: 1
+            x: Math.round(parent.width / 2 - 1)
+            anchors.verticalCenter: parent.verticalCenter
+            color: Theme.alpha(Theme.fgSurfaceVariant, 0.45)
+        }
+
+        // Active left track
+        Rectangle {
+            x: 0
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(0, mts.handleX - mts.handleW / 2 - mts.gap)
+            height: 5
+            radius: 2.5
+            color: Theme.primary
+            visible: width > 1.5
+        }
+
+        // Inactive right track
+        Rectangle {
+            x: mts.handleX + mts.handleW / 2 + mts.gap
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(0, parent.width - x)
+            height: 5
+            radius: 2.5
+            color: Theme.alpha(Theme.fgSurface, 0.20)
+            visible: width > 1.5
+        }
+
+        // Detached vertical pill handle
+        Rectangle {
+            width: mts.handleW
+            height: mts.handleH
+            radius: width / 2
+            x: mts.handleX - width / 2
+            anchors.verticalCenter: parent.verticalCenter
+            color: Theme.primary
+            Behavior on height { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+        }
+
+        MouseArea {
+            id: mtsM
+            anchors.fill: parent
+            hoverEnabled: true
+            preventStealing: true
+            cursorShape: Qt.PointingHandCursor
+            property bool dragging: false
+            onPressed: mouse => {
+                dragging = true;
+                mts.draggingChanged(true);
+                mts._dragVal = mts.value;
+                mts.applyX(mouse.x);
+            }
+            onPositionChanged: mouse => {
+                if (dragging) mts.applyX(mouse.x);
+            }
+            onReleased: {
+                dragging = false;
+                mts.draggingChanged(false);
+            }
+            onCanceled: {
+                dragging = false;
+                mts.draggingChanged(false);
+            }
+        }
     }
 
     readonly property bool isDnd: Boolean(Core.notifications && Core.notifications.dnd)
@@ -2279,9 +2440,10 @@ Item {
             id: soundsSubFlick
             visible: qsRoot.activePage === "sounds"
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(470, soundsSubCol.implicitHeight)
+            Layout.preferredHeight: Math.min(500, soundsSubCol.implicitHeight)
             contentWidth: width
             contentHeight: soundsSubCol.implicitHeight
+            interactive: !qsRoot._soundSliderDragging
             clip: true
             boundsBehavior: Flickable.StopAtBounds
 
@@ -2508,7 +2670,7 @@ Item {
                     }
                 }
 
-                // Individual Event Categories Card
+                // Individual Event Categories Card (expandable per-sound volume & pitch tuning)
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: sndCatCol.implicitHeight + 22
@@ -2519,10 +2681,11 @@ Item {
                         id: sndCatCol
                         anchors.fill: parent
                         anchors.margins: 12
-                        spacing: 7
+                        spacing: 6
 
                         RowLayout {
                             Layout.fillWidth: true
+                            spacing: 6
                             Text {
                                 Layout.fillWidth: true
                                 text: "Sound events"
@@ -2531,88 +2694,342 @@ Item {
                                 font.pixelSize: 11
                                 font.weight: Font.DemiBold
                             }
+                            Rectangle {
+                                visible: qsRoot.anySoundTuned
+                                Layout.preferredHeight: 20
+                                Layout.preferredWidth: rstAllTxt.implicitWidth + 14
+                                radius: 10
+                                color: rstAllM.containsMouse ? Theme.primaryContainer : Theme.surfaceContainer
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                Text {
+                                    id: rstAllTxt
+                                    anchors.centerIn: parent
+                                    text: "Reset all"
+                                    color: rstAllM.containsMouse ? Theme.fgPrimaryContainer : Theme.primary
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 9
+                                    font.weight: Font.DemiBold
+                                }
+                                MouseArea {
+                                    id: rstAllM
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        Core.dispatch("sound.resetEventTuning", {});
+                                        Core.playSound("settingsButton", 0);
+                                    }
+                                }
+                            }
                             Text {
                                 visible: !qsRoot.soundsEvdevDenied && qsRoot.soundsEvdevCount > 0
-                                text: qsRoot.soundsEvdevCount + " input dev"
+                                text: qsRoot.soundsEvdevCount + " dev"
                                 color: Theme.fgSurfaceVariant
                                 font.family: Theme.fontMono
                                 font.pixelSize: 9
                             }
                         }
 
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Tap any sound to tune individual volume & pitch"
+                            color: Theme.alpha(Theme.fgSurfaceVariant, 0.8)
+                            font.family: Theme.fontSans
+                            font.pixelSize: 9
+                        }
+
                         Repeater {
                             model: [
-                                { key: "mouseClick",      label: "Mouse clicks",        tag: "Global", preview: "mouseClick",     pval: 1.0 },
-                                { key: "keyPress",        label: "Keyboard typing",     tag: "Global", preview: "keyPress",       pval: 0.0 },
-                                { key: "mouseMove",       label: "Wood cursor glide",   tag: "Global", preview: "",               pval: 0.0 },
-                                { key: "panels",          label: "Panels & overlays",   tag: "Shell",  preview: "panelExpand",    pval: 0.0 },
-                                { key: "tiles",           label: "Tiles & icons",       tag: "Shell",  preview: "tileClick",      pval: 0.0 },
-                                { key: "sliders",         label: "Sliders",             tag: "Shell",  preview: "sliderDrag",     pval: 0.65 },
-                                { key: "toggles",         label: "Toggles & switches",  tag: "Shell",  preview: "toggleSwitch",   pval: 1.0 },
-                                { key: "settingsButtons", label: "Settings buttons",    tag: "Shell",  preview: "settingsButton", pval: 0.0 }
+                                { key: "mouseClick",      label: "Mouse clicks",        tag: "Global", preview: "mouseClick",     pval: 1.0, lowHint: "Deep",  highHint: "Crisp" },
+                                { key: "keyPress",        label: "Keyboard typing",     tag: "Global", preview: "keyPress",       pval: 0.0, lowHint: "Tuku",  highHint: "Tiki" },
+                                { key: "mouseMove",       label: "Wood cursor glide",   tag: "Global", preview: "",               pval: 0.0, lowHint: "Walnut", highHint: "Maple" },
+                                { key: "panels",          label: "Panels & overlays",   tag: "Shell",  preview: "panelExpand",    pval: 0.0, lowHint: "Deep",  highHint: "Airy" },
+                                { key: "tiles",           label: "Tiles & icons",       tag: "Shell",  preview: "tileClick",      pval: 0.0, lowHint: "Warm",  highHint: "Bright" },
+                                { key: "sliders",         label: "Sliders",             tag: "Shell",  preview: "sliderDrag",     pval: 0.6, lowHint: "Low",   highHint: "High" },
+                                { key: "toggles",         label: "Toggles & switches",  tag: "Shell",  preview: "toggleSwitch",   pval: 1.0, lowHint: "Low",   highHint: "High" },
+                                { key: "settingsButtons", label: "Settings buttons",    tag: "Shell",  preview: "settingsButton", pval: 0.0, lowHint: "Warm",  highHint: "Crisp" }
                             ]
 
-                            delegate: RowLayout {
-                                id: evRow
+                            delegate: Rectangle {
+                                id: evCard
                                 required property var modelData
                                 readonly property bool checked: qsRoot.soundEventOn(modelData.key)
                                 readonly property bool globalBlocked: modelData.tag === "Global" && qsRoot.soundsEvdevDenied
+                                readonly property bool expanded: qsRoot.expandedSoundKey === modelData.key
+                                readonly property real evVol: qsRoot.soundEventVol(modelData.key)
+                                readonly property real evPitch: qsRoot.soundEventPitch(modelData.key)
+                                readonly property real evSt: qsRoot.pitchToSemitones(evPitch)
+                                readonly property bool tuned: qsRoot.isSoundTuned(modelData.key)
+
                                 Layout.fillWidth: true
-                                spacing: 8
+                                implicitHeight: evInnerCol.implicitHeight + (expanded ? 14 : 6)
+                                radius: expanded ? 14 : 10
+                                color: expanded
+                                    ? Theme.surfaceContainer
+                                    : (evHeadM.containsMouse ? Theme.alpha(Theme.surfaceContainer, 0.72) : "transparent")
+                                border.width: expanded ? 1 : 0
+                                border.color: Theme.alpha(Theme.primary, 0.30)
                                 opacity: globalBlocked ? 0.52 : 1.0
+                                clip: true
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                Behavior on radius { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
 
-                                Text {
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                    text: evRow.modelData.label
-                                    color: Theme.fgSurface
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: 11
-                                    font.weight: Font.Medium
-                                }
+                                ColumnLayout {
+                                    id: evInnerCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.leftMargin: 6
+                                    anchors.rightMargin: 6
+                                    anchors.topMargin: 3
+                                    spacing: 6
 
-                                Rectangle {
-                                    height: 16
-                                    width: tagLbl.implicitWidth + 10
-                                    radius: 8
-                                    color: evRow.modelData.tag === "Global"
-                                        ? Theme.alpha(Theme.primary, 0.16)
-                                        : Theme.surfaceContainer
-                                    Text {
-                                        id: tagLbl
-                                        anchors.centerIn: parent
-                                        text: evRow.modelData.tag
-                                        color: evRow.modelData.tag === "Global" ? Theme.primary : Theme.fgSurfaceVariant
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 9
-                                        font.weight: Font.Medium
+                                    // Row header: chevron + label + tuned dot + tag + toggle
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        Item {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 26
+
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                spacing: 6
+
+                                                VectorIcon {
+                                                    name: "chevronRight"
+                                                    iconSize: 10
+                                                    color: evCard.expanded ? Theme.primary : Theme.fgSurfaceVariant
+                                                    rotation: evCard.expanded ? 90 : 0
+                                                    Behavior on rotation { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                                }
+
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    elide: Text.ElideRight
+                                                    text: evCard.modelData.label
+                                                    color: Theme.fgSurface
+                                                    font.family: Theme.fontSans
+                                                    font.pixelSize: 11
+                                                    font.weight: evCard.expanded ? Font.DemiBold : Font.Medium
+                                                }
+
+                                                Rectangle {
+                                                    visible: evCard.tuned
+                                                    width: 6
+                                                    height: 6
+                                                    radius: 3
+                                                    color: Theme.primary
+                                                }
+
+                                                Rectangle {
+                                                    height: 16
+                                                    width: tagLbl.implicitWidth + 10
+                                                    radius: 8
+                                                    color: evCard.modelData.tag === "Global"
+                                                        ? Theme.alpha(Theme.primary, 0.16)
+                                                        : Theme.surfaceContainerHighest
+                                                    Text {
+                                                        id: tagLbl
+                                                        anchors.centerIn: parent
+                                                        text: evCard.modelData.tag
+                                                        color: evCard.modelData.tag === "Global" ? Theme.primary : Theme.fgSurfaceVariant
+                                                        font.family: Theme.fontSans
+                                                        font.pixelSize: 9
+                                                        font.weight: Font.Medium
+                                                    }
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: evHeadM
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    qsRoot.expandedSoundKey = evCard.expanded ? "" : evCard.modelData.key;
+                                                    Core.playSound("tileClick", 0);
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 38
+                                            Layout.preferredHeight: 22
+                                            radius: 11
+                                            color: evCard.checked ? Theme.primary : Theme.surfaceContainerHighest
+                                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                                            Rectangle {
+                                                width: 16
+                                                height: 16
+                                                radius: 8
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                x: evCard.checked ? (parent.width - width - 3) : 3
+                                                color: evCard.checked ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                                                Behavior on x { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                                            }
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    const next = !evCard.checked;
+                                                    Core.dispatch("sound.setEventEnabled", { event: evCard.modelData.key, enabled: next });
+                                                    Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+                                                }
+                                            }
+                                        }
                                     }
-                                }
 
-                                Rectangle {
-                                    Layout.preferredWidth: 38
-                                    Layout.preferredHeight: 22
-                                    radius: 11
-                                    color: evRow.checked ? Theme.primary : Theme.surfaceContainerHighest
-                                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                    // Expandable per-sound Volume & Pitch drawer
+                                    ColumnLayout {
+                                        visible: evCard.expanded
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 4
+                                        Layout.rightMargin: 4
+                                        Layout.bottomMargin: 2
+                                        spacing: 6
+                                        opacity: evCard.checked ? 1.0 : 0.45
 
-                                    Rectangle {
-                                        width: 16
-                                        height: 16
-                                        radius: 8
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        x: evRow.checked ? (parent.width - width - 3) : 3
-                                        color: evRow.checked ? Theme.fgPrimary : Theme.fgSurfaceVariant
-                                        Behavior on x { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
-                                    }
+                                        // Volume slider
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Text { text: "Volume"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 10 }
+                                                Item { Layout.fillWidth: true }
+                                                Text {
+                                                    text: Math.round(evCard.evVol * 100) + "%"
+                                                    color: Math.abs(evCard.evVol - 1.0) > 0.015 ? Theme.primary : Theme.fgSurface
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.DemiBold
+                                                }
+                                            }
+                                            MiniTuneSlider {
+                                                from: 0.0
+                                                to: 1.5
+                                                stepSize: 0.05
+                                                value: evCard.evVol
+                                                onDraggingChanged: active => qsRoot._soundSliderDragging = active
+                                                onValueEdited: v => {
+                                                    Core.dispatch("sound.setEventTuning", { event: evCard.modelData.key, volume: v });
+                                                    if (evCard.checked) qsRoot.previewTunedSound(evCard.modelData.preview, evCard.modelData.pval);
+                                                }
+                                            }
+                                        }
 
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            const next = !evRow.checked;
-                                            Core.dispatch("sound.setEventEnabled", { event: evRow.modelData.key, enabled: next });
-                                            Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+                                        // Pitch slider (-12 st .. +12 st, centered at 0 st)
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Text { text: "Pitch"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 10 }
+                                                Item { Layout.fillWidth: true }
+                                                Text {
+                                                    text: qsRoot.formatSemitones(evCard.evSt)
+                                                    color: Math.abs(evCard.evPitch - 1.0) > 0.015 ? Theme.primary : Theme.fgSurface
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.DemiBold
+                                                }
+                                            }
+                                            MiniTuneSlider {
+                                                from: -12.0
+                                                to: 12.0
+                                                stepSize: 0.5
+                                                value: evCard.evSt
+                                                showCenterMark: true
+                                                onDraggingChanged: active => qsRoot._soundSliderDragging = active
+                                                onValueEdited: st => {
+                                                    Core.dispatch("sound.setEventTuning", {
+                                                        event: evCard.modelData.key,
+                                                        pitch: qsRoot.semitonesToPitch(st)
+                                                    });
+                                                    if (evCard.checked) qsRoot.previewTunedSound(evCard.modelData.preview, evCard.modelData.pval);
+                                                }
+                                            }
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Text { text: evCard.modelData.lowHint; color: Theme.alpha(Theme.fgSurfaceVariant, 0.72); font.family: Theme.fontSans; font.pixelSize: 9 }
+                                                Item { Layout.fillWidth: true }
+                                                Text { text: evCard.modelData.highHint; color: Theme.alpha(Theme.fgSurfaceVariant, 0.72); font.family: Theme.fontSans; font.pixelSize: 9 }
+                                            }
+                                        }
+
+                                        // Preview & Reset actions
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Text {
+                                                visible: evCard.modelData.preview.length === 0
+                                                Layout.fillWidth: true
+                                                text: "Move cursor to hear live wood tone"
+                                                color: Theme.alpha(Theme.fgSurfaceVariant, 0.78)
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 9
+                                            }
+
+                                            Rectangle {
+                                                visible: evCard.modelData.preview.length > 0
+                                                Layout.preferredHeight: 22
+                                                Layout.preferredWidth: tstTxt.implicitWidth + 16
+                                                radius: 11
+                                                color: tstM.containsMouse ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                                Text {
+                                                    id: tstTxt
+                                                    anchors.centerIn: parent
+                                                    text: "Preview"
+                                                    color: tstM.containsMouse ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                                    font.family: Theme.fontSans
+                                                    font.pixelSize: 9
+                                                    font.weight: Font.DemiBold
+                                                }
+                                                MouseArea {
+                                                    id: tstM
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: Core.playSound(evCard.modelData.preview, evCard.modelData.pval)
+                                                }
+                                            }
+
+                                            Item { visible: evCard.modelData.preview.length > 0; Layout.fillWidth: true }
+
+                                            Rectangle {
+                                                visible: evCard.tuned
+                                                Layout.preferredHeight: 22
+                                                Layout.preferredWidth: rstOneTxt.implicitWidth + 14
+                                                radius: 11
+                                                color: rstOneM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                                                Text {
+                                                    id: rstOneTxt
+                                                    anchors.centerIn: parent
+                                                    text: "Reset"
+                                                    color: Theme.fgSurfaceVariant
+                                                    font.family: Theme.fontSans
+                                                    font.pixelSize: 9
+                                                    font.weight: Font.Medium
+                                                }
+                                                MouseArea {
+                                                    id: rstOneM
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        Core.dispatch("sound.resetEventTuning", { event: evCard.modelData.key });
+                                                        if (evCard.modelData.preview.length > 0) {
+                                                            Core.playSound(evCard.modelData.preview, evCard.modelData.pval);
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
