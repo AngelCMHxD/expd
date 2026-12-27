@@ -36,19 +36,23 @@ Window {
     readonly property var tabs: {
         const list = [
             { id: "general", label: "General", icon: "settings" },
-            { id: "appearance", label: "Appearance", icon: "themeSwitch" },
+            { id: "appearance", label: "Appearance", icon: "palette" },
             { id: "bar", label: "Top Bar", icon: "topBar" },
             { id: "dock", label: "Dock", icon: "dock" },
             { id: "wallpapers", label: "Wallpapers", icon: "wallpaper" },
-            { id: "templates", label: "Templates", icon: "brightness" },
+            { id: "templates", label: "Templates", icon: "template" },
             { id: "nightLight", label: "Night Light", icon: "moon" },
-            { id: "screenshots", label: "Screenshots", icon: "apps" },
-            { id: "power", label: "Power", icon: "powerProfile" }
+            { id: "screenshots", label: "Screenshots", icon: "screenshot" },
+            { id: "power", label: "Power", icon: "bolt" }
         ];
         if (hasCompositor) {
-            list.push({ id: "compositor", label: compositorLabel, icon: "customize" });
+            list.push({
+                id: "compositor",
+                label: compositorLabel,
+                icon: compositorLabel.toLowerCase().indexOf("umbriel") !== -1 ? "umbriel" : "customize"
+            });
         }
-        list.push({ id: "plugins", label: "Plugins", icon: "apps" });
+        list.push({ id: "plugins", label: "Plugins", icon: "plugin" });
         list.push({ id: "system", label: "System", icon: "sysmon" });
         return list;
     }

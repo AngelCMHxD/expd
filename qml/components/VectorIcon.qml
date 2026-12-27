@@ -844,6 +844,251 @@ Item {
         ctx.fill();
     }
 
+    function drawPalette(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.3;
+
+        function tracePalette() {
+            ctx.beginPath();
+            ctx.moveTo(0.0, -5.4);
+            ctx.bezierCurveTo(3.2, -5.4, 5.6, -3.1, 5.6, -0.2);
+            ctx.bezierCurveTo(5.6, 1.4, 4.4, 2.3, 3.0, 2.3);
+            ctx.lineTo(1.9, 2.3);
+            ctx.bezierCurveTo(1.2, 2.3, 0.9, 2.8, 1.2, 3.4);
+            ctx.bezierCurveTo(1.6, 4.1, 1.2, 5.4, -0.1, 5.4);
+            ctx.bezierCurveTo(-3.2, 5.4, -5.6, 3.0, -5.6, 0.0);
+            ctx.bezierCurveTo(-5.6, -3.0, -3.1, -5.4, 0.0, -5.4);
+            ctx.closePath();
+        }
+
+        tracePalette();
+        ctx.fillStyle = rgba(fg, 0.20);
+        ctx.fill();
+        tracePalette();
+        ctx.strokeStyle = rgba(fg, 0.92);
+        ctx.stroke();
+
+        // Three paint swatch dots
+        ctx.fillStyle = rgba(fg, 0.94);
+        const dots = [[-2.6, -0.9], [-0.8, -2.9], [2.0, -2.1]];
+        for (let i = 0; i < dots.length; i++) {
+            ctx.beginPath();
+            ctx.arc(dots[i][0], dots[i][1], 0.88, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+
+    function drawTemplate(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.25;
+
+        // Back card
+        ctx.fillStyle = rgba(fg, 0.14);
+        roundedRect(ctx, -2.2, -5.3, 7.6, 8.2, 1.6);
+        ctx.fill();
+        ctx.strokeStyle = rgba(fg, 0.65);
+        roundedRect(ctx, -2.2, -5.3, 7.6, 8.2, 1.6);
+        ctx.stroke();
+
+        // Cutout behind front card for crisp overlap
+        ctx.save();
+        ctx.globalCompositeOperation = "destination-out";
+        ctx.fillStyle = "rgba(0,0,0,1)";
+        roundedRect(ctx, -6.0, -3.4, 8.8, 9.4, 2.0);
+        ctx.fill();
+        ctx.restore();
+
+        // Front swatch card
+        ctx.fillStyle = rgba(fg, 0.24);
+        roundedRect(ctx, -5.4, -2.8, 7.6, 8.2, 1.6);
+        ctx.fill();
+        ctx.strokeStyle = rgba(fg, 0.92);
+        roundedRect(ctx, -5.4, -2.8, 7.6, 8.2, 1.6);
+        ctx.stroke();
+
+        // Palette lines inside front card
+        ctx.fillStyle = rgba(fg, 0.92);
+        roundedRect(ctx, -3.8, -1.1, 4.4, 1.5, 0.7);
+        ctx.fill();
+        ctx.strokeStyle = rgba(fg, 0.85);
+        ctx.lineWidth = 1.15;
+        ctx.beginPath();
+        ctx.moveTo(-3.6, 2.0); ctx.lineTo(0.4, 2.0);
+        ctx.moveTo(-3.6, 3.6); ctx.lineTo(-1.1, 3.6);
+        ctx.stroke();
+    }
+
+    function drawScreenshot(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.38;
+        ctx.strokeStyle = rgba(fg, 0.92);
+
+        // Four viewfinder corner brackets
+        const m = 5.3, c = 2.4;
+        ctx.beginPath();
+        // Top-left
+        ctx.moveTo(-m, -m + c); ctx.lineTo(-m, -m); ctx.lineTo(-m + c, -m);
+        // Top-right
+        ctx.moveTo(m - c, -m); ctx.lineTo(m, -m); ctx.lineTo(m, -m + c);
+        // Bottom-right
+        ctx.moveTo(m, m - c); ctx.lineTo(m, m); ctx.lineTo(m - c, m);
+        // Bottom-left
+        ctx.moveTo(-m + c, m); ctx.lineTo(-m, m); ctx.lineTo(-m, m - c);
+        ctx.stroke();
+
+        // Center lens ring + fill
+        ctx.fillStyle = rgba(fg, 0.24);
+        ctx.beginPath();
+        ctx.arc(0, 0, 2.45, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = rgba(fg, 0.94);
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.arc(0, 0, 2.45, 0, Math.PI * 2);
+        ctx.stroke();
+    }
+
+    function drawPlugin(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.28;
+
+        function tracePuzzle() {
+            ctx.beginPath();
+            ctx.moveTo(-4.4, -3.4);
+            // Top edge with knob
+            ctx.lineTo(-1.7, -3.4);
+            ctx.bezierCurveTo(-1.7, -5.8, 1.3, -5.8, 1.3, -3.4);
+            ctx.lineTo(3.4, -3.4);
+            // Right edge with knob
+            ctx.lineTo(3.4, -1.2);
+            ctx.bezierCurveTo(5.8, -1.2, 5.8, 1.8, 3.4, 1.8);
+            ctx.lineTo(3.4, 4.4);
+            // Bottom edge (straight)
+            ctx.lineTo(-4.4, 4.4);
+            // Left edge with inward notch
+            ctx.lineTo(-4.4, 1.6);
+            ctx.bezierCurveTo(-2.5, 1.6, -2.5, -1.0, -4.4, -1.0);
+            ctx.closePath();
+        }
+
+        tracePuzzle();
+        ctx.fillStyle = rgba(fg, 0.22);
+        ctx.fill();
+        tracePuzzle();
+        ctx.strokeStyle = rgba(fg, 0.92);
+        ctx.stroke();
+    }
+
+    function drawUmbriel(ctx, fg) {
+        // Derived from official umbriel.svg logo, normalized to [-6, +6].
+        ctx.fillStyle = rgba(fg, 0.94);
+        ctx.beginPath();
+        // Outer outline
+        ctx.moveTo(0.37, -4.32);
+        ctx.bezierCurveTo(0.67, -4.21, 1.07, -4.32, 1.82, -3.89);
+        ctx.bezierCurveTo(2.48, -3.42, 2.86, -2.77, 3.01, -1.99);
+        ctx.bezierCurveTo(3.12, -1.41, 3.07, -0.85, 2.97, -0.28);
+        ctx.bezierCurveTo(2.91, 0.06, 2.85, 0.43, 3.09, 0.74);
+        ctx.bezierCurveTo(3.17, 0.84, 3.28, 0.9, 3.4, 0.92);
+        ctx.bezierCurveTo(4.12, 1.06, 4.49, 0.61, 4.82, 0.09);
+        ctx.bezierCurveTo(5.03, -0.24, 5.36, -0.38, 5.68, -0.2);
+        ctx.bezierCurveTo(5.88, -0.09, 5.99, 0.08, 6.0, 0.3);
+        ctx.bezierCurveTo(6.0, 0.56, 6.0, 0.83, 5.97, 1.09);
+        ctx.bezierCurveTo(5.91, 1.59, 5.79, 2.07, 5.62, 2.54);
+        ctx.bezierCurveTo(5.35, 3.29, 4.96, 3.97, 4.42, 4.57);
+        ctx.bezierCurveTo(4.01, 5.04, 3.5, 5.43, 2.94, 5.7);
+        ctx.bezierCurveTo(2.41, 5.95, 1.88, 6.15, 1.3, 6.2);
+        ctx.bezierCurveTo(0.79, 6.23, 0.27, 6.25, -0.24, 6.21);
+        ctx.bezierCurveTo(-0.77, 6.17, -1.3, 6.07, -1.8, 5.91);
+        ctx.bezierCurveTo(-2.46, 5.69, -3.07, 5.35, -3.62, 4.93);
+        ctx.bezierCurveTo(-4.4, 4.31, -5.03, 3.52, -5.46, 2.61);
+        ctx.bezierCurveTo(-5.67, 2.16, -5.81, 1.68, -5.89, 1.18);
+        ctx.bezierCurveTo(-5.95, 0.81, -6.0, 0.44, -6.0, 0.07);
+        ctx.bezierCurveTo(-5.98, -0.57, -5.88, -1.2, -5.7, -1.81);
+        ctx.bezierCurveTo(-5.26, -3.28, -4.28, -4.53, -2.95, -5.29);
+        ctx.bezierCurveTo(-2.38, -5.62, -1.77, -5.85, -1.12, -5.97);
+        ctx.bezierCurveTo(-0.6, -6.07, -0.07, -6.09, 0.45, -6.04);
+        ctx.bezierCurveTo(0.76, -6.01, 1.06, -5.95, 1.36, -5.88);
+        ctx.bezierCurveTo(1.75, -5.78, 1.93, -5.37, 1.71, -5.1);
+        ctx.bezierCurveTo(1.45, -4.86, 0.66, -4.57, 0.37, -4.32);
+        ctx.closePath();
+        // Body cutout
+        ctx.moveTo(-2.84, 0.88);
+        ctx.bezierCurveTo(-2.63, 2.37, -2.29, 3.23, -1.05, 4.41);
+        ctx.bezierCurveTo(-0.28, 5.04, 0.73, 5.45, 1.77, 5.33);
+        ctx.bezierCurveTo(2.67, 5.24, 3.37, 4.75, 3.97, 4.09);
+        ctx.bezierCurveTo(4.04, 4.01, 4.12, 3.93, 4.19, 3.84);
+        ctx.bezierCurveTo(4.7, 3.19, 5.03, 2.45, 5.21, 1.64);
+        ctx.bezierCurveTo(5.3, 1.25, 5.37, 0.85, 5.34, 0.45);
+        ctx.lineTo(5.36, 0.44);
+        ctx.bezierCurveTo(5.31, 0.5, 5.28, 0.55, 5.24, 0.61);
+        ctx.bezierCurveTo(4.99, 1.01, 4.65, 1.31, 4.21, 1.49);
+        ctx.bezierCurveTo(3.5, 1.79, 2.81, 1.58, 2.46, 0.95);
+        ctx.bezierCurveTo(2.27, 0.61, 2.24, 0.24, 2.29, -0.14);
+        ctx.bezierCurveTo(2.34, -0.51, 2.42, -0.87, 2.42, -1.25);
+        ctx.bezierCurveTo(2.42, -2.23, 2.07, -3.05, 1.15, -3.5);
+        ctx.bezierCurveTo(0.21, -3.97, -0.71, -3.86, -1.53, -3.2);
+        ctx.bezierCurveTo(-2.8, -2.2, -2.98, -0.58, -2.84, 0.88);
+        ctx.closePath();
+        // Crescent cutout
+        ctx.moveTo(1.08, -5.25);
+        ctx.bezierCurveTo(1.01, -5.28, 0.98, -5.29, 0.95, -5.29);
+        ctx.bezierCurveTo(-0.32, -5.54, -1.51, -5.35, -2.63, -4.72);
+        ctx.bezierCurveTo(-4.61, -3.59, -5.72, -1.13, -5.22, 1.18);
+        ctx.bezierCurveTo(-4.74, 3.37, -3.36, 4.75, -1.23, 5.39);
+        ctx.bezierCurveTo(-1.08, 5.43, -0.93, 5.47, -0.73, 5.47);
+        ctx.bezierCurveTo(-1.12, 5.24, -1.46, 5.01, -1.76, 4.73);
+        ctx.bezierCurveTo(-3.19, 3.36, -3.78, 1.67, -3.64, -0.28);
+        ctx.bezierCurveTo(-3.48, -2.57, -1.96, -4.43, 0.24, -5.06);
+        ctx.bezierCurveTo(0.51, -5.14, 0.79, -5.2, 1.08, -5.25);
+        ctx.closePath();
+        ctx.fill("evenodd");
+
+        // Soft fill inside ghost body
+        ctx.fillStyle = rgba(fg, 0.20);
+        ctx.beginPath();
+        ctx.moveTo(-2.84, 0.88);
+        ctx.bezierCurveTo(-2.63, 2.37, -2.29, 3.23, -1.05, 4.41);
+        ctx.bezierCurveTo(-0.28, 5.04, 0.73, 5.45, 1.77, 5.33);
+        ctx.bezierCurveTo(2.67, 5.24, 3.37, 4.75, 3.97, 4.09);
+        ctx.bezierCurveTo(4.04, 4.01, 4.12, 3.93, 4.19, 3.84);
+        ctx.bezierCurveTo(4.7, 3.19, 5.03, 2.45, 5.21, 1.64);
+        ctx.bezierCurveTo(5.3, 1.25, 5.37, 0.85, 5.34, 0.45);
+        ctx.lineTo(5.36, 0.44);
+        ctx.bezierCurveTo(5.31, 0.5, 5.28, 0.55, 5.24, 0.61);
+        ctx.bezierCurveTo(4.99, 1.01, 4.65, 1.31, 4.21, 1.49);
+        ctx.bezierCurveTo(3.5, 1.79, 2.81, 1.58, 2.46, 0.95);
+        ctx.bezierCurveTo(2.27, 0.61, 2.24, 0.24, 2.29, -0.14);
+        ctx.bezierCurveTo(2.34, -0.51, 2.42, -0.87, 2.42, -1.25);
+        ctx.bezierCurveTo(2.42, -2.23, 2.07, -3.05, 1.15, -3.5);
+        ctx.bezierCurveTo(0.21, -3.97, -0.71, -3.86, -1.53, -3.2);
+        ctx.bezierCurveTo(-2.8, -2.2, -2.98, -0.58, -2.84, 0.88);
+        ctx.closePath();
+        ctx.fill();
+
+        // Eye dot
+        ctx.fillStyle = rgba(fg, 0.95);
+        ctx.beginPath();
+        ctx.arc(1.1, -1.39, 0.52, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Winking eye + smile
+        ctx.strokeStyle = rgba(fg, 0.95);
+        ctx.lineCap = "round";
+        ctx.lineWidth = 0.72;
+        ctx.beginPath();
+        ctx.arc(-0.7, -1.0, 0.58, Math.PI * 1.15, Math.PI * 1.85);
+        ctx.stroke();
+        ctx.lineWidth = 0.62;
+        ctx.beginPath();
+        ctx.arc(0.25, -0.95, 1.0, Math.PI * 0.26, Math.PI * 0.74);
+        ctx.stroke();
+    }
+
     Canvas {
         id: iconCanvas
         width: Math.max(1, Math.round(iconRoot.iconSize * iconRoot.dpr))
@@ -880,6 +1125,7 @@ Item {
                 else iconRoot.drawBrightness(ctx, iconRoot.color);
             }
             else if (n === "powerProfile") iconRoot.drawPowerProfile(ctx, iconRoot.color, iconRoot.stateMode);
+            else if (n === "bolt") iconRoot.drawPowerProfile(ctx, iconRoot.color, "performance");
             else if (n === "visualizer") iconRoot.drawVisualizer(ctx, iconRoot.color);
             else if (n === "settings") iconRoot.drawSettings(ctx, iconRoot.color);
             else if (n === "wallpaper") iconRoot.drawWallpaper(ctx, iconRoot.color);
@@ -896,6 +1142,11 @@ Item {
             else if (n === "apps") iconRoot.drawApps(ctx, iconRoot.color);
             else if (n === "topBar") iconRoot.drawTopBar(ctx, iconRoot.color);
             else if (n === "dock") iconRoot.drawDock(ctx, iconRoot.color);
+            else if (n === "palette") iconRoot.drawPalette(ctx, iconRoot.color);
+            else if (n === "template") iconRoot.drawTemplate(ctx, iconRoot.color);
+            else if (n === "screenshot") iconRoot.drawScreenshot(ctx, iconRoot.color);
+            else if (n === "plugin") iconRoot.drawPlugin(ctx, iconRoot.color);
+            else if (n === "umbriel") iconRoot.drawUmbriel(ctx, iconRoot.color);
 
             ctx.restore();
         }
