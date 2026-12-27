@@ -179,7 +179,7 @@ Item {
             const v = valueAt(mouse.x);
             slider.dragValue = v;
             slider.pendingEmitValue = v;
-            Core.playSound("sliderDrag", v);
+            if (slider.playDragSound) Core.playSound("sliderDrag", v);
             if (!emitTimer.running) {
                 emitTimer.start();
             }

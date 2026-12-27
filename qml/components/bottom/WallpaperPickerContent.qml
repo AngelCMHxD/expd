@@ -144,7 +144,11 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: Core.dispatch("wallpaper.random", {})
+                    onEntered: Core.playSound("hover", 0)
+                    onClicked: {
+                        Core.playSound("tileClick", 0);
+                        Core.dispatch("wallpaper.random", {});
+                    }
                 }
             }
 
@@ -168,7 +172,11 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: Core.dispatch("wallpaper.refresh", {})
+                    onEntered: Core.playSound("hover", 0)
+                    onClicked: {
+                        Core.playSound("tileClick", 0);
+                        Core.dispatch("wallpaper.refresh", {});
+                    }
                 }
             }
         }
@@ -304,7 +312,11 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: Core.dispatch("wallpaper.apply", { path: thumbCell.modelData })
+                            onEntered: Core.playSound("hover", 0)
+                            onClicked: {
+                                Core.playSound("tileClick", 0);
+                                Core.dispatch("wallpaper.apply", { path: thumbCell.modelData });
+                            }
                         }
                     }
                 }

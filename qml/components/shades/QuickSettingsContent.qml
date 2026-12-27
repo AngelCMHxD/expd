@@ -134,7 +134,7 @@ Item {
     }
 
     readonly property bool anySoundTuned: {
-        const keys = ["mouseClick", "keyPress", "mouseMove", "panels", "tiles", "sliders", "toggles", "settingsButtons"];
+        const keys = ["mouseClick", "keyPress", "mouseMove", "panels", "tiles", "sliders", "toggles", "settingsButtons", "hover"];
         for (let i = 0; i < keys.length; i++) {
             if (isSoundTuned(keys[i])) return true;
         }
@@ -516,8 +516,12 @@ Item {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onContainsMouseChanged: {
-                if (containsMouse && hBtn.tip.length > 0) qsRoot.tooltipRequested(hBtn, hBtn.tip);
-                else qsRoot.tooltipDismissed(hBtn, false);
+                if (containsMouse) {
+                    Core.playSound("hover", 0);
+                    if (hBtn.tip.length > 0) qsRoot.tooltipRequested(hBtn, hBtn.tip);
+                } else {
+                    qsRoot.tooltipDismissed(hBtn, false);
+                }
             }
             onClicked: {
                 qsRoot.tooltipDismissed(hBtn, true);
@@ -604,8 +608,12 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onContainsMouseChanged: {
-                        if (containsMouse) qsRoot.tooltipRequested(pwrHdrBtn, "Power menu");
-                        else qsRoot.tooltipDismissed(pwrHdrBtn, false);
+                        if (containsMouse) {
+                            Core.playSound("hover", 0);
+                            qsRoot.tooltipRequested(pwrHdrBtn, "Power menu");
+                        } else {
+                            qsRoot.tooltipDismissed(pwrHdrBtn, false);
+                        }
                     }
                     onClicked: {
                         qsRoot.tooltipDismissed(pwrHdrBtn, true);
@@ -653,8 +661,12 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onContainsMouseChanged: {
-                        if (containsMouse) qsRoot.tooltipRequested(darkCircleBtn, qsRoot.isDark ? "Switch to light mode" : "Switch to dark mode");
-                        else qsRoot.tooltipDismissed(darkCircleBtn, false);
+                        if (containsMouse) {
+                            Core.playSound("hover", 0);
+                            qsRoot.tooltipRequested(darkCircleBtn, qsRoot.isDark ? "Switch to light mode" : "Switch to dark mode");
+                        } else {
+                            qsRoot.tooltipDismissed(darkCircleBtn, false);
+                        }
                     }
                     onClicked: {
                         const nextDark = !qsRoot.isDark;
@@ -700,8 +712,12 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onContainsMouseChanged: {
-                        if (containsMouse) qsRoot.tooltipRequested(mixCircleBtn, "Audio mixer");
-                        else qsRoot.tooltipDismissed(mixCircleBtn, false);
+                        if (containsMouse) {
+                            Core.playSound("hover", 0);
+                            qsRoot.tooltipRequested(mixCircleBtn, "Audio mixer");
+                        } else {
+                            qsRoot.tooltipDismissed(mixCircleBtn, false);
+                        }
                     }
                     onClicked: {
                         Core.playSound("tileClick", 0);
@@ -876,8 +892,12 @@ Item {
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             cursorShape: Qt.PointingHandCursor
                             onContainsMouseChanged: {
-                                if (containsMouse) qsRoot.tooltipRequested(parent, dynSlot.tileLabel);
-                                else qsRoot.tooltipDismissed(parent, false);
+                                if (containsMouse) {
+                                    Core.playSound("hover", 0);
+                                    qsRoot.tooltipRequested(parent, dynSlot.tileLabel);
+                                } else {
+                                    qsRoot.tooltipDismissed(parent, false);
+                                }
                             }
                             onClicked: mouse => {
                                 qsRoot.tooltipDismissed(parent, true);
@@ -978,6 +998,7 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onEntered: Core.playSound("hover", 0)
                     onClicked: {
                         Core.playSound("tileClick", 0);
                         qsRoot.goBackPage();
@@ -1032,6 +1053,7 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onEntered: Core.playSound("hover", 0)
                     onClicked: {
                         Core.playSound("tileClick", 0);
                         if (qsRoot.activePage === "wifi") Core.dispatch("network.scan", {});
@@ -1843,6 +1865,7 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
+                            onEntered: Core.playSound("hover", 0)
                             onClicked: Core.dispatch("network.toggleEthernet", {
                                 device: ethDevCard.modelData.device,
                                 connected: ethDevCard.isConnected
@@ -1975,6 +1998,7 @@ Item {
                         hoverEnabled: true
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: Qt.PointingHandCursor
+                        onEntered: Core.playSound("hover", 0)
                         onClicked: mouse => {
                             Core.playSound("tileClick", 0);
                             if (netTile.active) {
@@ -2106,6 +2130,7 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        onEntered: Core.playSound("hover", 0)
                         onClicked: {
                             Core.playSound("tileClick", 0);
                             if (btTile.connected) Core.dispatch("bluetooth.disconnect", { path: btTile.path });
@@ -2248,6 +2273,7 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
+                            onEntered: Core.playSound("hover", 0)
                             onClicked: {
                                 Core.playSound("tileClick", 0);
                                 Core.dispatch("audio.setDefaultSink", { name: sinkTile.modelData.name });
@@ -2659,6 +2685,7 @@ Item {
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
+                                        onEntered: Core.playSound("hover", 0)
                                         onClicked: {
                                             Core.dispatch("sound.setProfile", { profile: profPill.modelData.id });
                                             Core.playSound("tileClick", 0);
@@ -2747,7 +2774,8 @@ Item {
                                 { key: "tiles",           label: "Tiles & icons",       tag: "Shell",  preview: "tileClick",      pval: 0.0, lowHint: "Warm",  highHint: "Bright" },
                                 { key: "sliders",         label: "Sliders",             tag: "Shell",  preview: "sliderDrag",     pval: 0.6, lowHint: "Low",   highHint: "High" },
                                 { key: "toggles",         label: "Toggles & switches",  tag: "Shell",  preview: "toggleSwitch",   pval: 1.0, lowHint: "Low",   highHint: "High" },
-                                { key: "settingsButtons", label: "Settings buttons",    tag: "Shell",  preview: "settingsButton", pval: 0.0, lowHint: "Warm",  highHint: "Crisp" }
+                                { key: "settingsButtons", label: "Settings buttons",    tag: "Shell",  preview: "settingsButton", pval: 0.0, lowHint: "Warm",  highHint: "Crisp" },
+                                { key: "hover",           label: "Hover ticks",         tag: "Shell",  preview: "hover",          pval: 0.0, lowHint: "Soft",  highHint: "Crisp" }
                             ]
 
                             delegate: Rectangle {
@@ -2847,6 +2875,7 @@ Item {
                                                 anchors.fill: parent
                                                 hoverEnabled: true
                                                 cursorShape: Qt.PointingHandCursor
+                                                onEntered: Core.playSound("hover", 0)
                                                 onClicked: {
                                                     qsRoot.expandedSoundKey = evCard.expanded ? "" : evCard.modelData.key;
                                                     Core.playSound("tileClick", 0);

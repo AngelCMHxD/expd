@@ -320,6 +320,7 @@ LayerWindow {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        onEntered: if (dock.revealed) Core.playSound("hover", 0)
                         onClicked: {
                             Core.playSound("tileClick", 0);
                             dock.toggleLauncher();
@@ -429,6 +430,7 @@ LayerWindow {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onEntered: if (dock.revealed) Core.playSound("hover", 0)
                             onClicked: mouse => {
                                 Core.playSound("tileClick", 0);
                                 if (mouse.button === Qt.RightButton) {
@@ -545,6 +547,7 @@ LayerWindow {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onEntered: if (dock.revealed) Core.playSound("hover", 0)
                             onClicked: mouse => {
                                 Core.playSound("tileClick", 0);
                                 if (mouse.button === Qt.RightButton) {

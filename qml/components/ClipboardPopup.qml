@@ -190,7 +190,11 @@ LayerWindow {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: Core.dispatch("clipboard.clear", {})
+                        onEntered: Core.playSound("hover", 0)
+                        onClicked: {
+                            Core.playSound("tileClick", 0);
+                            Core.dispatch("clipboard.clear", {});
+                        }
                     }
                 }
             }
@@ -380,7 +384,10 @@ LayerWindow {
                         anchors.rightMargin: 34
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onEntered: clipWin.selectedIdx = rowRect.index
+                        onEntered: {
+                            clipWin.selectedIdx = rowRect.index;
+                            Core.playSound("hover", 0);
+                        }
                         onClicked: clipWin.pickEntry(rowRect.modelData)
                     }
                 }

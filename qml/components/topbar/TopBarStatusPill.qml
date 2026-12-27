@@ -329,6 +329,7 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        onEntered: Core.playSound("hover", 0)
         onClicked: statusPill.barWin.toggleOverlay("qs")
     }
 }

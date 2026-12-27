@@ -296,6 +296,7 @@ pub struct SoundEventsConfig {
     pub sliders: bool,
     pub toggles: bool,
     pub settings_buttons: bool,
+    pub hover: bool,
 }
 
 impl Default for SoundEventsConfig {
@@ -309,6 +310,7 @@ impl Default for SoundEventsConfig {
             sliders: true,
             toggles: true,
             settings_buttons: true,
+            hover: true,
         }
     }
 }
@@ -342,6 +344,7 @@ pub struct SoundTuningConfig {
     pub sliders: SoundEventTuning,
     pub toggles: SoundEventTuning,
     pub settings_buttons: SoundEventTuning,
+    pub hover: SoundEventTuning,
 }
 
 impl SoundTuningConfig {
@@ -355,6 +358,7 @@ impl SoundTuningConfig {
             "sliders" => Some(&mut self.sliders),
             "toggles" => Some(&mut self.toggles),
             "settingsButtons" | "settings_buttons" => Some(&mut self.settings_buttons),
+            "hover" => Some(&mut self.hover),
             _ => None,
         }
     }
@@ -750,6 +754,9 @@ dark_mode = true
         assert!(cfg.sounds.events.sliders);
         assert!(cfg.sounds.events.toggles);
         assert!(cfg.sounds.events.settings_buttons);
+        assert!(cfg.sounds.events.hover);
+        assert!((cfg.sounds.tuning.hover.volume - 1.0).abs() < 1e-6);
+        assert!((cfg.sounds.tuning.hover.pitch - 1.0).abs() < 1e-6);
         assert!((cfg.sounds.tuning.key_press.volume - 1.0).abs() < 1e-6);
         assert!((cfg.sounds.tuning.key_press.pitch - 1.0).abs() < 1e-6);
         assert!((cfg.sounds.tuning.mouse_move.volume - 1.0).abs() < 1e-6);

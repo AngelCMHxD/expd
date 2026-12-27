@@ -157,7 +157,11 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: sessRoot.runAction(btn.modelData.action)
+                        onEntered: Core.playSound("hover", 0)
+                        onClicked: {
+                            Core.playSound("tileClick", 0);
+                            sessRoot.runAction(btn.modelData.action);
+                        }
                     }
                 }
             }

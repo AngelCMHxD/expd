@@ -48,6 +48,7 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        onEntered: Core.playSound("hover", 0)
         onClicked: {
             stile.triggerSquish();
             Core.playSound("tileClick", 0);
@@ -100,6 +101,7 @@ Rectangle {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                onEntered: Core.playSound("hover", 0)
                 onClicked: {
                     const nextOn = !stile.active;
                     stile.triggerSquish();

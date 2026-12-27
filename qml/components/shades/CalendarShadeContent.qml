@@ -269,6 +269,7 @@ Item {
                     enabled: parent.shown
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onEntered: Core.playSound("hover", 0)
                     onClicked: {
                         Core.playSound("tileClick", 0);
                         root.jumpToToday();
@@ -308,7 +309,7 @@ Item {
                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Text { anchors.centerIn: parent; text: "󰅁"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 15 }
-                MouseArea { id: prevM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { Core.playSound("tileClick", 0); root.stepMonth(-1); } }
+                MouseArea { id: prevM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onEntered: Core.playSound("hover", 0); onClicked: { Core.playSound("tileClick", 0); root.stepMonth(-1); } }
             }
 
             Rectangle {
@@ -320,7 +321,7 @@ Item {
                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Text { anchors.centerIn: parent; text: "󰅂"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 15 }
-                MouseArea { id: nextM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { Core.playSound("tileClick", 0); root.stepMonth(1); } }
+                MouseArea { id: nextM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onEntered: Core.playSound("hover", 0); onClicked: { Core.playSound("tileClick", 0); root.stepMonth(1); } }
             }
         }
 
@@ -463,6 +464,7 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
+                                onEntered: Core.playSound("hover", 0)
                                 onClicked: {
                                     Core.playSound("tileClick", 0);
                                     if (modelData.inMonth) root.selectDay(modelData.day);
@@ -530,7 +532,11 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.openComposer()
+                    onEntered: Core.playSound("hover", 0)
+                    onClicked: {
+                        Core.playSound("tileClick", 0);
+                        root.openComposer();
+                    }
                 }
             }
 
@@ -551,7 +557,11 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: Core.dispatch("calendar.refresh")
+                    onEntered: Core.playSound("hover", 0)
+                    onClicked: {
+                        Core.playSound("tileClick", 0);
+                        Core.dispatch("calendar.refresh");
+                    }
                 }
             }
         }
@@ -770,7 +780,11 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.openInGoogleCalendar()
+                            onEntered: Core.playSound("hover", 0)
+                            onClicked: {
+                                Core.playSound("tileClick", 0);
+                                root.openInGoogleCalendar();
+                            }
                         }
                     }
 

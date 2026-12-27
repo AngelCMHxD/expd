@@ -133,6 +133,7 @@ Rectangle {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+        onEntered: Core.playSound("hover", 0)
         onClicked: mouse => {
             if (mouse.button === Qt.RightButton || mouse.button === Qt.MiddleButton) {
                 Core.dispatch("media.togglePlay");
@@ -205,7 +206,11 @@ Rectangle {
                 enabled: mediaPill.hasMedia
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: Core.dispatch("media.togglePlay")
+                onEntered: Core.playSound("hover", 0)
+                onClicked: {
+                    Core.playSound("tileClick", 0);
+                    Core.dispatch("media.togglePlay");
+                }
             }
         }
 

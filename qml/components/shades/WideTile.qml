@@ -87,6 +87,7 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        onEntered: Core.playSound("hover", 0)
         onClicked: {
             const nextOn = !wtile.active;
             wtile.squishBoost = true;

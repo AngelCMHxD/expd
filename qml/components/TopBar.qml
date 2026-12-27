@@ -520,6 +520,7 @@ LayerWindow {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                onEntered: Core.playSound("hover", 0)
                 onClicked: topBar.toggleOverlay("calendar")
             }
         }
@@ -606,6 +607,7 @@ LayerWindow {
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onEntered: Core.playSound("hover", 0)
                 onClicked: mouse => {
                     if (mouse.button === Qt.RightButton) Core.dispatch("umbriel.nextKeyboardLayout");
                     else topBar.toggleOverlay("keyboard");
@@ -657,6 +659,7 @@ LayerWindow {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                onEntered: Core.playSound("hover", 0)
                 onClicked: topBar.toggleOverlay("notifications")
             }
         }

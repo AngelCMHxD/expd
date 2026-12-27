@@ -705,6 +705,7 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        onEntered: Core.playSound("hover", 0)
                         onClicked: {
                             searchInput.text = "";
                             searchInput.forceActiveFocus();
@@ -772,6 +773,7 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
+                            onEntered: Core.playSound("hover", 0)
                             onClicked: {
                                 Core.playSound("tileClick", 0);
                                 launcher.activeCategory = catChip.modelData;
@@ -959,6 +961,7 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
 
+                        onEntered: Core.playSound("hover", 0)
                         onPositionChanged: mouse => {
                             const pt = mapToItem(null, mouse.x, mouse.y);
                             if (launcher.lastMouseX < 0) { launcher.lastMouseX = pt.x; launcher.lastMouseY = pt.y; return; }
@@ -1088,6 +1091,7 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
 
+                        onEntered: Core.playSound("hover", 0)
                         onPositionChanged: mouse => {
                             const pt = mapToItem(null, mouse.x, mouse.y);
                             if (launcher.lastMouseX < 0) { launcher.lastMouseX = pt.x; launcher.lastMouseY = pt.y; return; }
@@ -1383,6 +1387,7 @@ Item {
                             cursorShape: Qt.PointingHandCursor
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
 
+                            onEntered: Core.playSound("hover", 0)
                             onPositionChanged: mouse => {
                                 const pt = mapToItem(null, mouse.x, mouse.y);
                                 if (launcher.lastMouseX < 0) { launcher.lastMouseX = pt.x; launcher.lastMouseY = pt.y; return; }
@@ -1494,6 +1499,7 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
+                                onEntered: Core.playSound("hover", 0)
                                 onClicked: {
                                     Core.playSound("tileClick", 0);
                                     launcher.executeSystemCommand(modelData.cmd);

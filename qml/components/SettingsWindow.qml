@@ -66,7 +66,7 @@ Window {
         wallpapers:  "wallpapers wallpaper background image picker folder awww transitions",
         templates:   "templates noctalia themes apps chromium kitty hyprland colors",
         nightLight:  "night light temperature kelvin warmth blue light schedule sunset gamma",
-        sounds:      "sounds shell audio dsp procedural tactile expressive minimal mechanical click keyboard mouse glide wood evdev fullscreen dnd mute custom packs",
+        sounds:      "sounds shell audio dsp procedural tactile expressive minimal mechanical click keyboard mouse glide wood evdev fullscreen dnd mute custom packs hover pitch volume",
         screenshots: "screenshots screenshot screen capture record video region format directory copy instant release window snap hover",
         power:       "power profile battery threshold idle timeout dim lock suspend sleep experimental session",
         system:      "system dependencies install optional awww wf-recorder goa gnome online accounts memory pss rss ram sysmon monitor diagnostics restart reload shell"
@@ -637,6 +637,7 @@ Window {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
+                                    onEntered: Core.playSound("hover", 0)
                                     onClicked: {
                                         sidebarSearchInput.text = "";
                                         sidebarSearchInput.forceActiveFocus();
@@ -733,6 +734,7 @@ Window {
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
+                                        onEntered: Core.playSound("hover", 0)
                                         onClicked: {
                                             Core.playSound("settingsButton", 0);
                                             win.selectTab(navBtn.modelData.id);

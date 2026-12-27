@@ -134,6 +134,7 @@ Row {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onEntered: Core.playSound("hover", 0)
                     onContainsMouseChanged: {
                         if (!trayRow.topBarRef) return;
                         if (containsMouse && traySlot.label.length > 0) {

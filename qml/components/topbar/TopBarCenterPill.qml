@@ -225,6 +225,7 @@ Rectangle {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                    onEntered: Core.playSound("hover", 0)
                     onClicked: mouse => {
                         if (mouse.button === Qt.MiddleButton) {
                             Core.dispatch("umbriel.toggleOverview", {});
@@ -496,7 +497,11 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: Core.dispatch("umbriel.toggleScratchpad", { name: spChip.spName })
+                    onEntered: Core.playSound("hover", 0)
+                    onClicked: {
+                        Core.playSound("tileClick", 0);
+                        Core.dispatch("umbriel.toggleScratchpad", { name: spChip.spName });
+                    }
                 }
             }
         }

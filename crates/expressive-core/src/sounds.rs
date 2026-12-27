@@ -24,6 +24,7 @@ const MAX_VOICES: usize = 24;
 const TRIGGER_RING_CAP: usize = 64;
 const MAX_CUSTOM_SAMPLE_FRAMES: usize = (SAMPLE_RATE as usize) * 3; // cap custom clips at 3s
 const SLIDER_RATE_LIMIT_MS: u64 = 30;
+const HOVER_RATE_LIMIT_MS: u64 = 38;
 
 pub const BUILTIN_PROFILES: &[&str] = &["tactile", "expressive", "minimal", "mechanical"];
 
@@ -67,6 +68,7 @@ pub enum CustomSlot {
     ToggleOn,
     ToggleOff,
     Button,
+    Hover,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +88,7 @@ pub enum SoundTrigger {
     SliderDrag { value: f32 },
     ToggleSwitch { on: bool },
     SettingsButton,
+    Hover,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,9 +102,10 @@ pub enum SoundCategory {
     Sliders = 5,
     Toggles = 6,
     SettingsButtons = 7,
+    Hover = 8,
 }
 
-const NUM_CATEGORIES: usize = 8;
+const NUM_CATEGORIES: usize = 9;
 
 impl SoundTrigger {
     fn category(self) -> SoundCategory {
@@ -113,6 +117,7 @@ impl SoundTrigger {
             Self::SliderDrag { .. } => SoundCategory::Sliders,
             Self::ToggleSwitch { .. } => SoundCategory::Toggles,
             Self::SettingsButton => SoundCategory::SettingsButtons,
+            Self::Hover => SoundCategory::Hover,
         }
     }
 
@@ -128,6 +133,7 @@ impl SoundTrigger {
             Self::ToggleSwitch { on: true } => Some(CustomSlot::ToggleOn),
             Self::ToggleSwitch { on: false } => Some(CustomSlot::ToggleOff),
             Self::SettingsButton => Some(CustomSlot::Button),
+            Self::Hover => Some(CustomSlot::Hover),
         }
     }
 }
@@ -243,6 +249,7 @@ impl RtShared {
             (SoundCategory::Sliders, t.sliders),
             (SoundCategory::Toggles, t.toggles),
             (SoundCategory::SettingsButtons, t.settings_buttons),
+            (SoundCategory::Hover, t.hover),
         ];
         for (cat, v) in items {
             let idx = cat as usize;
@@ -1313,6 +1320,38 @@ impl DspEngine {
                     warm: WarmNoise::default(),
                 }
             }
+            SoundTrigger::Hover => {
+                // Feather-light micro-tick (~7–10 ms, noticeably softer than tile clicks)
+                // so sweeping across launcher/calendar grids feels crisp and airy, never noisy.
+                let (f_s, f_e, n_hz, b_tau, b_g, n_g, h2_a, lp) = match profile {
+                    SoundProfile::Tactile => (820.0, 640.0, 2950.0, 0.0075, 0.14, 0.17, 0.14, 5800.0),
+                    SoundProfile::Expressive => (1220.0, 990.0, 3850.0, 0.0090, 0.12, 0.11, 0.26, 7600.0),
+                    SoundProfile::Minimal => (640.0, 530.0, 2150.0, 0.0055, 0.09, 0.09, 0.05, 3800.0),
+                    SoundProfile::Mechanical => (720.0, 520.0, 3450.0, 0.0070, 0.15, 0.22, 0.16, 6500.0),
+                };
+                let body_tau = b_tau * ev_decay * d_jit;
+                VoiceKind::TransientTap {
+                    t: 0.0,
+                    duration: (body_tau * 5.8).max(0.018),
+                    phase: 0.0,
+                    phase2: 0.0,
+                    f_start: f_s * ev_pitch * f_jit,
+                    f_end: f_e * ev_pitch * f_jit,
+                    pitch_tau: 0.0018,
+                    attack_s: 0.0005,
+                    body_tau,
+                    body_gain: b_g * g_jit,
+                    harm2_ratio: 2.0,
+                    harm2_amt: h2_a,
+                    noise_gain: n_g * g_jit,
+                    noise_tau: 0.0014 * d_jit,
+                    noise_svf: Svf::new(n_hz * ev_bright * c_jit, 1.9),
+                    post_lp: Svf::new(lp * ev_lp * c_jit, 0.707),
+                    double_delay_s: 0.0,
+                    double_gain: 0.0,
+                    warm: WarmNoise::default(),
+                }
+            }
         };
 
         let idx = self.alloc_voice_slot();
@@ -1469,10 +1508,11 @@ fn slot_filenames(slot: CustomSlot) -> &'static [&'static str] {
         CustomSlot::ToggleOn => &["toggle_on"],
         CustomSlot::ToggleOff => &["toggle_off"],
         CustomSlot::Button => &["button", "settings_button"],
+        CustomSlot::Hover => &["hover", "ui_hover"],
     }
 }
 
-const ALL_SLOTS: [CustomSlot; 9] = [
+const ALL_SLOTS: [CustomSlot; 10] = [
     CustomSlot::MouseClick,
     CustomSlot::KeyPress,
     CustomSlot::PanelOpen,
@@ -1482,6 +1522,7 @@ const ALL_SLOTS: [CustomSlot; 9] = [
     CustomSlot::ToggleOn,
     CustomSlot::ToggleOff,
     CustomSlot::Button,
+    CustomSlot::Hover,
 ];
 
 /// Load and decode all available custom clips for `profile` into RAM (zero I/O in RT thread).
@@ -1799,6 +1840,7 @@ struct ControllerState {
     stream: Option<StreamSession>,
     evdev: Option<EvdevSession>,
     last_slider_tick: Option<(Instant, f32)>,
+    last_hover_tick: Option<Instant>,
 }
 
 pub struct SoundsHandle {
@@ -1833,6 +1875,7 @@ impl SoundsHandle {
                 stream: None,
                 evdev: None,
                 last_slider_tick: None,
+                last_hover_tick: None,
             }),
             status_tx,
             status_rx,
@@ -2053,6 +2096,19 @@ impl SoundsHandle {
                 }
                 SoundTrigger::SettingsButton
             }
+            "hover" | "uiHover" => {
+                if !ev.hover {
+                    return;
+                }
+                let now = Instant::now();
+                if let Some(last_t) = st.last_hover_tick
+                    && now.duration_since(last_t) < Duration::from_millis(HOVER_RATE_LIMIT_MS)
+                {
+                    return;
+                }
+                st.last_hover_tick = Some(now);
+                SoundTrigger::Hover
+            }
             "mouseClick" => {
                 if !ev.mouse_click {
                     return;
@@ -2129,6 +2185,7 @@ mod tests {
             SoundTrigger::ToggleSwitch { on: true },
             SoundTrigger::ToggleSwitch { on: false },
             SoundTrigger::SettingsButton,
+            SoundTrigger::Hover,
         ];
         let profiles = [
             SoundProfile::Tactile,
@@ -2364,6 +2421,7 @@ mod tests {
             ("sliderDrag", SoundTrigger::SliderDrag { value: 0.5 }),
             ("toggleOn", SoundTrigger::ToggleSwitch { on: true }),
             ("settingsBtn", SoundTrigger::SettingsButton),
+            ("hover", SoundTrigger::Hover),
         ];
         for (name, trig) in events {
             let cfg = SoundsConfig { enabled: true, volume: 0.45, ..SoundsConfig::default() };
@@ -2380,7 +2438,7 @@ mod tests {
             }
             let db = 20.0 * peak.max(1e-6).log10();
             eprintln!("event {name:12}: peak={peak:.4} ({db:5.1} dBFS)");
-            assert!(peak > 0.02 && peak < 0.50, "unbalanced event {name}: peak={peak}");
+            assert!(peak > 0.01 && peak < 0.50, "unbalanced event {name}: peak={peak}");
         }
     }
 

@@ -110,6 +110,7 @@ ColumnLayout {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        onEntered: Core.playSound("hover", 0)
                         onClicked: {
                             Core.playSound("settingsButton", 0);
                             Core.dispatch("dock.setMode", { mode: modeCard.modelData.id });
@@ -221,6 +222,7 @@ ColumnLayout {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
+                                onEntered: Core.playSound("hover", 0)
                                 onClicked: {
                                     Core.playSound("settingsButton", 0);
                                     Core.dispatch("dock.unpinApp", { appId: pinRow.modelData });

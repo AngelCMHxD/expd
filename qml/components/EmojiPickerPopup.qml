@@ -553,6 +553,7 @@ LayerWindow {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
+                            onEntered: Core.playSound("hover", 0)
                             onClicked: {
                                 Core.playSound("tileClick", 0);
                                 emojiWin.activeCategory = catBtn.modelData.id;
@@ -616,6 +617,7 @@ LayerWindow {
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onEntered: {
+                                    Core.playSound("hover", 0);
                                     emojiWin.hoveredCh = recCell.ch;
                                     emojiWin.hoveredKw = (recCell.count > 0 ? ("Used " + recCell.count + "× · ") : "") + recCell.kw;
                                 }
@@ -685,6 +687,7 @@ LayerWindow {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onEntered: {
+                            Core.playSound("hover", 0);
                             emojiWin.selectedIdx = cell.index;
                             emojiWin.hoveredCh = String((cell.modelData && cell.modelData.ch) || "");
                             emojiWin.hoveredKw = String((cell.modelData && cell.modelData.kw) || "");

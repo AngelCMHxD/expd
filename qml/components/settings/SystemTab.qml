@@ -173,6 +173,7 @@ ColumnLayout {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onEntered: Core.playSound("hover", 0)
                     onClicked: {
                         Core.playSound("settingsButton", 0);
                         root.openSysMon();
@@ -230,6 +231,7 @@ ColumnLayout {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onEntered: Core.playSound("hover", 0)
                     onClicked: {
                         Core.playSound("settingsButton", 0);
                         Core.dispatch("deps.refresh", {});
@@ -321,6 +323,7 @@ ColumnLayout {
                             anchors.fill: parent; hoverEnabled: true
                             enabled: root.installingKey.length === 0
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onEntered: Core.playSound("hover", 0)
                             onClicked: {
                                 Core.playSound("settingsButton", 0);
                                 Core.dispatch("deps.install", { ids: [modelData.key] });

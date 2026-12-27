@@ -231,6 +231,7 @@ fn sounds_events_json(e: &expressive_core::config::SoundEventsConfig) -> Value {
         "sliders": e.sliders,
         "toggles": e.toggles,
         "settingsButtons": e.settings_buttons,
+        "hover": e.hover,
     })
 }
 
@@ -247,6 +248,7 @@ fn sounds_tuning_json(t: &expressive_core::config::SoundTuningConfig) -> Value {
         "sliders": entry(t.sliders),
         "toggles": entry(t.toggles),
         "settingsButtons": entry(t.settings_buttons),
+        "hover": entry(t.hover),
     })
 }
 
@@ -2702,6 +2704,7 @@ pub extern "C" fn es_core_dispatch(
                         "settingsButtons" | "settings_buttons" => {
                             c.sounds.events.settings_buttons = enabled
                         }
+                        "hover" => c.sounds.events.hover = enabled,
                         _ => return None,
                     }
                     let _ = c.save();

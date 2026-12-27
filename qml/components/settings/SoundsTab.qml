@@ -61,7 +61,7 @@ ColumnLayout {
     }
 
     readonly property bool anyTuned: {
-        const keys = ["mouseClick", "keyPress", "mouseMove", "panels", "tiles", "sliders", "toggles", "settingsButtons"];
+        const keys = ["mouseClick", "keyPress", "mouseMove", "panels", "tiles", "sliders", "toggles", "settingsButtons", "hover"];
         for (let i = 0; i < keys.length; i++) {
             if (isTuned(keys[i])) return true;
         }
@@ -291,7 +291,8 @@ ColumnLayout {
                     { label: "Key",    ev: "keyPress",     val: 0.0 },
                     { label: "Panel",  ev: "panelExpand",  val: 0.0 },
                     { label: "Tile",   ev: "tileClick",    val: 0.0 },
-                    { label: "Toggle", ev: "toggleSwitch", val: 1.0 }
+                    { label: "Toggle", ev: "toggleSwitch", val: 1.0 },
+                    { label: "Hover",  ev: "hover",        val: 0.0 }
                 ]
                 delegate: Rectangle {
                     id: prevBtn
@@ -317,6 +318,7 @@ ColumnLayout {
                         enabled: root.enabledVal
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        onEntered: Core.playSound("hover", 0)
                         onClicked: Core.playSound(prevBtn.modelData.ev, prevBtn.modelData.val)
                     }
                 }
@@ -345,6 +347,7 @@ ColumnLayout {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onEntered: Core.playSound("hover", 0)
                     onClicked: {
                         Core.dispatch("sound.refreshPacks", {});
                         Core.playSound("settingsButton", 0);
@@ -402,6 +405,7 @@ ColumnLayout {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        onEntered: Core.playSound("hover", 0)
                         onClicked: {
                             Core.dispatch("sound.setProfile", { profile: pCard.modelData.id });
                             Core.playSound("tileClick", 0);
@@ -507,7 +511,8 @@ ColumnLayout {
                 { key: "tiles",           label: "Tiles & icons",      desc: "Tactile click for Quick Settings tiles, calendar, dock & launcher", preview: "tileClick", pval: 0.0, lowHint: "Warm", highHint: "Bright" },
                 { key: "sliders",         label: "Sliders",            desc: "Rate-limited pitch-mapped ticks when dragging sliders", preview: "sliderDrag",    pval: 0.6, lowHint: "Low",    highHint: "High" },
                 { key: "toggles",         label: "Toggles & switches", desc: "Two-note ascending ON / descending OFF micro-chime", preview: "toggleSwitch",     pval: 1.0, lowHint: "Low",    highHint: "High" },
-                { key: "settingsButtons", label: "Settings buttons",   desc: "Subtle confirmation tap on Settings tabs, presets & buttons", preview: "settingsButton", pval: 0.0, lowHint: "Warm", highHint: "Crisp" }
+                { key: "settingsButtons", label: "Settings buttons",   desc: "Subtle confirmation tap on Settings tabs, presets & buttons", preview: "settingsButton", pval: 0.0, lowHint: "Warm", highHint: "Crisp" },
+                { key: "hover",           label: "Hover ticks",        desc: "Feather-light micro-tick when gliding across tiles, days & buttons", preview: "hover", pval: 0.0, lowHint: "Soft", highHint: "Crisp" }
             ]
 
             delegate: Rectangle {
@@ -581,6 +586,7 @@ ColumnLayout {
                                 enabled: root.enabledVal && sEvCard.isOn
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
+                                onEntered: Core.playSound("hover", 0)
                                 onClicked: Core.playSound(sEvCard.modelData.preview, sEvCard.modelData.pval)
                             }
                         }
