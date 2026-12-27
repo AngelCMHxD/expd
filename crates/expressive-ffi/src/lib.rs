@@ -775,6 +775,22 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                         })
                     })
                     .collect();
+                let eth_devs: Vec<Value> = st
+                    .ethernet_devices
+                    .iter()
+                    .map(|e| {
+                        json!({
+                            "device": e.device,
+                            "path": e.path,
+                            "connection": e.connection,
+                            "state": e.state,
+                            "connected": e.connected,
+                            "bus": e.bus,
+                            "ip": e.ip,
+                            "speed": e.speed,
+                        })
+                    })
+                    .collect();
                 s.emit(
                     "network",
                     &json!({
@@ -784,6 +800,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                         "activeSsid": st.active_ssid,
                         "wifiStrength": st.wifi_strength,
                         "ethernetConnected": st.ethernet_connected,
+                        "ethernetDevices": eth_devs,
                         "scanning": st.scanning,
                         "hotspotActive": st.hotspot_active,
                         "hotspotSsid": st.hotspot_ssid,
@@ -1350,6 +1367,15 @@ pub extern "C" fn es_core_dispatch(
 
         // Network / Bluetooth / Power
         "network.toggleWifi" => core.network.toggle_wifi(),
+        "network.toggleEthernet" => {
+            if let Some(dev) = payload.get("device").and_then(Value::as_str) {
+                let connected = payload
+                    .get("connected")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                core.network.toggle_ethernet(dev.to_string(), connected);
+            }
+        }
         "network.scan" => core.network.request_scan(),
         "network.disconnect" => core.network.disconnect_wifi(),
         "network.startHotspot" => {

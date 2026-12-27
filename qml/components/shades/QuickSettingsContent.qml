@@ -64,6 +64,13 @@ Item {
     readonly property string activeSsid: (Core.network && Core.network.activeSsid) ? Core.network.activeSsid : ""
     readonly property int wifiStrength: (Core.network && Core.network.wifiStrength !== undefined) ? Core.network.wifiStrength : 0
     readonly property bool ethConnected: Boolean(Core.network && Core.network.ethernetConnected)
+    readonly property var ethernetDevices: (Core.network && Core.network.ethernetDevices) ? Core.network.ethernetDevices : []
+    readonly property var primaryEthernet: {
+        for (let i = 0; i < ethernetDevices.length; i++) {
+            if (ethernetDevices[i].connected) return ethernetDevices[i];
+        }
+        return ethernetDevices.length > 0 ? ethernetDevices[0] : null;
+    }
     readonly property bool wifiScanning: Boolean(Core.network && Core.network.scanning)
     readonly property bool wifiHotspotActive: Boolean(Core.network && Core.network.hotspotActive)
     readonly property string wifiHotspotSsid: (Core.network && Core.network.hotspotSsid) ? Core.network.hotspotSsid : ""
@@ -545,7 +552,7 @@ Item {
                         return "Visualizer";
                     }
                     readonly property string tileSublabel: {
-                        if (modelData === "wifi") return qsRoot.hasWifi ? (qsRoot.wifiConnected ? qsRoot.activeSsid : (qsRoot.wifiEnabled ? "Networks available" : "Off")) : (qsRoot.ethConnected ? "Connected" : "Disconnected");
+                        if (modelData === "wifi") return qsRoot.hasWifi ? (qsRoot.wifiConnected ? qsRoot.activeSsid : (qsRoot.wifiEnabled ? "Networks available" : "Off")) : (qsRoot.ethConnected ? ((qsRoot.primaryEthernet && qsRoot.primaryEthernet.connection) ? qsRoot.primaryEthernet.connection : "Connected") : "Disconnected");
                         if (modelData === "bluetooth") return !qsRoot.btAvailable ? "Unavailable" : (qsRoot.btPowered ? (qsRoot.btConnectedName || "On") : "Off");
                         if (modelData === "mic") return qsRoot.micMuted ? "Muted" : "Active";
                         if (modelData === "dnd") return qsRoot.isDnd ? "Notifications muted" : "Notifications on";
@@ -557,7 +564,7 @@ Item {
                     readonly property bool isSplit: modelData === "wifi" || modelData === "bluetooth" || modelData === "audio"
 
                     function triggerToggle() {
-                        if (modelData === "wifi") { if (qsRoot.hasWifi) Core.dispatch("network.toggleWifi", {}); }
+                        if (modelData === "wifi") { if (qsRoot.hasWifi) Core.dispatch("network.toggleWifi", {}); else if (qsRoot.primaryEthernet) Core.dispatch("network.toggleEthernet", { device: qsRoot.primaryEthernet.device, connected: Boolean(qsRoot.primaryEthernet.connected) }); }
                         else if (modelData === "bluetooth") Core.dispatch("bluetooth.togglePower", {});
                         else if (modelData === "mic") Core.dispatch("audio.toggleMicMute", {});
                         else if (modelData === "theme") Core.dispatch("theme.toggleDark", {});
@@ -1325,8 +1332,277 @@ Item {
                 }
             }
 
+            // Ethernet summary + interfaces list (PCI / USB tethering, connect / disconnect)
+            ColumnLayout {
+                visible: qsRoot.ethernetDevices.length > 0
+                Layout.fillWidth: true
+                spacing: 8
+
+                // Connection header card (shown when no Wi-Fi adapter is present)
+                Rectangle {
+                    visible: !qsRoot.hasWifi
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 62
+                    radius: 18
+                    color: Theme.surfaceContainerHigh
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 14
+                        spacing: 12
+
+                        Rectangle {
+                            Layout.preferredWidth: 38
+                            Layout.preferredHeight: 38
+                            radius: 19
+                            color: qsRoot.ethConnected ? Theme.primaryContainer : Theme.surfaceContainerHighest
+
+                            VectorIcon {
+                                anchors.centerIn: parent
+                                name: "ethernet"
+                                iconSize: 18
+                                color: qsRoot.ethConnected ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                text: (qsRoot.primaryEthernet && qsRoot.primaryEthernet.connection)
+                                    ? qsRoot.primaryEthernet.connection
+                                    : (qsRoot.ethConnected ? "Wired connection" : "Ethernet")
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Text {
+                                text: (qsRoot.primaryEthernet && qsRoot.primaryEthernet.device)
+                                    ? (qsRoot.primaryEthernet.device + " · Wired")
+                                    : "No interface detected"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                            }
+                        }
+
+                        Rectangle {
+                            height: 22
+                            width: ethStatusTxt.implicitWidth + 14
+                            radius: 11
+                            color: qsRoot.ethConnected ? Theme.alpha(Theme.primary, 0.2) : Theme.surfaceContainerHighest
+                            Text {
+                                id: ethStatusTxt
+                                anchors.centerIn: parent
+                                text: qsRoot.ethConnected ? "Online" : "Offline"
+                                color: qsRoot.ethConnected ? Theme.primary : Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+                }
+
+                // 2-column M3 metric tiles (IPv4 + Link Speed)
+                GridLayout {
+                    visible: !qsRoot.hasWifi
+                    Layout.fillWidth: true
+                    columns: 2
+                    rowSpacing: 8
+                    columnSpacing: 8
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 58
+                        radius: 16
+                        color: Theme.surfaceContainerHigh
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 11
+                            spacing: 2
+                            Text {
+                                text: "IPv4 Address"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                                font.weight: Font.Medium
+                            }
+                            Text {
+                                text: (qsRoot.primaryEthernet && qsRoot.primaryEthernet.ip) ? qsRoot.primaryEthernet.ip : "—"
+                                color: Theme.fgSurface
+                                font.family: Theme.fontMono
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 58
+                        radius: 16
+                        color: Theme.surfaceContainerHigh
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 11
+                            spacing: 2
+                            Text {
+                                text: "Link Speed"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                                font.weight: Font.Medium
+                            }
+                            Text {
+                                text: (qsRoot.primaryEthernet && qsRoot.primaryEthernet.speed) ? qsRoot.primaryEthernet.speed : "—"
+                                color: Theme.fgSurface
+                                font.family: Theme.fontMono
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "ETHERNET INTERFACES"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 0.6
+                    Layout.leftMargin: 4
+                    Layout.topMargin: 2
+                }
+
+                Repeater {
+                    model: qsRoot.ethernetDevices
+                    delegate: Rectangle {
+                        id: ethDevCard
+                        required property var modelData
+                        readonly property bool isConnected: Boolean(modelData.connected)
+
+                        Layout.fillWidth: true
+                        implicitHeight: ethDevRow.implicitHeight + 18
+                        radius: isConnected ? 18 : 14
+                        color: ethDevMouse.containsMouse
+                            ? (isConnected ? Theme.alpha(Theme.primaryContainer, 0.85) : Theme.surfaceContainerHighest)
+                            : (isConnected ? Theme.primaryContainer : Theme.surfaceContainerHigh)
+                        scale: ethDevMouse.pressed ? 0.97 : 1.0
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                        RowLayout {
+                            id: ethDevRow
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            spacing: 10
+
+                            VectorIcon {
+                                name: "ethernet"
+                                iconSize: 16
+                                color: ethDevCard.isConnected ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Text {
+                                        text: ethDevCard.modelData.connection || ethDevCard.modelData.device
+                                        color: ethDevCard.isConnected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                        Layout.maximumWidth: 165
+                                    }
+                                    Rectangle {
+                                        height: 16
+                                        width: ethBusTxt.implicitWidth + 10
+                                        radius: 8
+                                        color: ethDevCard.isConnected ? Theme.alpha(Theme.fgPrimaryContainer, 0.14) : Theme.surfaceContainerHighest
+                                        Text {
+                                            id: ethBusTxt
+                                            anchors.centerIn: parent
+                                            text: ethDevCard.modelData.bus || "PCI"
+                                            color: ethDevCard.isConnected ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: 9
+                                            font.weight: Font.DemiBold
+                                        }
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                }
+                                Text {
+                                    text: ethDevCard.modelData.device + " · " + (ethDevCard.modelData.state || "")
+                                    color: ethDevCard.isConnected ? Theme.alpha(Theme.fgPrimaryContainer, 0.8) : Theme.fgSurfaceVariant
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    visible: Boolean(ethDevCard.modelData.ip || ethDevCard.modelData.speed)
+                                    text: (ethDevCard.modelData.ip ? ethDevCard.modelData.ip : "")
+                                        + (ethDevCard.modelData.ip && ethDevCard.modelData.speed ? " · " : "")
+                                        + (ethDevCard.modelData.speed ? ethDevCard.modelData.speed : "")
+                                    color: ethDevCard.isConnected ? Theme.alpha(Theme.fgPrimaryContainer, 0.85) : Theme.fgSurfaceVariant
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    Layout.fillWidth: true
+                                }
+                            }
+
+                            Rectangle {
+                                height: 24
+                                width: ethBtnTxt.implicitWidth + 16
+                                radius: 12
+                                color: ethDevCard.isConnected ? Theme.alpha(Theme.fgPrimaryContainer, 0.16) : Theme.surfaceContainerHighest
+                                Text {
+                                    id: ethBtnTxt
+                                    anchors.centerIn: parent
+                                    text: ethDevCard.isConnected ? "Disconnect" : "Connect"
+                                    color: ethDevCard.isConnected ? Theme.fgPrimaryContainer : Theme.primary
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                        }
+
+                        MouseArea {
+                            id: ethDevMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Core.dispatch("network.toggleEthernet", {
+                                device: ethDevCard.modelData.device,
+                                connected: ethDevCard.isConnected
+                            })
+                        }
+                    }
+                }
+            }
+
             Rectangle {
-                visible: !qsRoot.hasWifi || !qsRoot.wifiEnabled || wifiModel.count === 0
+                visible: (!qsRoot.hasWifi && qsRoot.ethernetDevices.length === 0) || (qsRoot.hasWifi && (!qsRoot.wifiEnabled || wifiModel.count === 0))
                 Layout.fillWidth: true
                 Layout.preferredHeight: 68
                 radius: Theme.radiusLarge
@@ -1335,7 +1611,7 @@ Item {
                 Text {
                     anchors.centerIn: parent
                     text: !qsRoot.hasWifi
-                        ? (qsRoot.ethConnected ? "Ethernet connected" : "No Wi-Fi adapter detected")
+                        ? "No network adapter detected"
                         : (!qsRoot.wifiEnabled
                             ? "Wi-Fi is turned off"
                             : (qsRoot.wifiScanning ? "Scanning for networks..." : "No networks found"))

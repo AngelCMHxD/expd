@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
-use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, Proxy};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -14,6 +14,18 @@ pub struct WifiNetwork {
     pub ap_path: String,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct EthernetDevice {
+    pub device: String,
+    pub path: String,
+    pub connection: String,
+    pub state: String,
+    pub connected: bool,
+    pub bus: String,
+    pub ip: String,
+    pub speed: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NetworkState {
     pub has_wifi: bool,
@@ -22,6 +34,7 @@ pub struct NetworkState {
     pub active_ssid: String,
     pub wifi_strength: u8,
     pub ethernet_connected: bool,
+    pub ethernet_devices: Vec<EthernetDevice>,
     pub networks: Vec<WifiNetwork>,
     pub scanning: bool,
     pub hotspot_active: bool,
@@ -46,6 +59,10 @@ pub enum NetworkCommand {
         password: Option<String>,
     },
     StopHotspot,
+    ToggleEthernet {
+        device: String,
+        connected: bool,
+    },
 }
 
 pub struct NetworkHandle {
@@ -75,6 +92,9 @@ impl NetworkHandle {
     }
     pub fn stop_hotspot(&self) {
         let _ = self.cmd_tx.send(NetworkCommand::StopHotspot);
+    }
+    pub fn toggle_ethernet(&self, device: String, connected: bool) {
+        let _ = self.cmd_tx.send(NetworkCommand::ToggleEthernet { device, connected });
     }
 }
 
@@ -167,6 +187,12 @@ pub fn spawn_network(rt: &tokio::runtime::Handle) -> NetworkHandle {
                             last.hotspot_ssid.clear();
                             last.hotspot_password.clear();
                         }
+                        NetworkCommand::ToggleEthernet { device, connected } => {
+                            last.status_msg.clear();
+                            if let Err(err) = toggle_ethernet(&conn, &device, connected).await {
+                                last.status_msg = format!("Ethernet {device} failed: {err}");
+                            }
+                        }
                     }
                     if let Ok(mut next) = query_network(&conn, last.scanning).await {
                         if !last.connecting_ssid.is_empty()
@@ -241,6 +267,85 @@ async fn request_scan(conn: &Connection) -> zbus::Result<()> {
         .await?;
         let opts: HashMap<&str, Value<'_>> = HashMap::new();
         let _: () = wifi.call("RequestScan", &(opts,)).await?;
+    }
+    Ok(())
+}
+
+fn nm_device_state_label(state: u32) -> &'static str {
+    match state {
+        10 => "unmanaged",
+        20 => "unavailable",
+        30 => "disconnected",
+        40..=90 => "connecting",
+        100 => "connected",
+        110 => "disconnecting",
+        120 => "failed",
+        _ => "unknown",
+    }
+}
+
+fn detect_net_bus(interface: &str) -> String {
+    let sys_dev = format!("/sys/class/net/{interface}/device");
+    if let Ok(canon) = std::fs::canonicalize(&sys_dev) {
+        if canon.to_string_lossy().to_ascii_lowercase().contains("usb") {
+            return "USB".to_string();
+        }
+    }
+    "PCI".to_string()
+}
+
+fn read_sys_speed(interface: &str) -> u32 {
+    let path = format!("/sys/class/net/{interface}/speed");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .filter(|&v| v > 0)
+        .map(|v| v as u32)
+        .unwrap_or(0)
+}
+
+async fn toggle_ethernet(conn: &Connection, interface: &str, currently_connected: bool) -> zbus::Result<()> {
+    let nm = Proxy::new(
+        conn,
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.NetworkManager",
+    )
+    .await?;
+    let devices: Vec<OwnedObjectPath> = nm.call("GetDevices", &()).await?;
+    for dev_path in devices {
+        let Ok(dev) = Proxy::new(
+            conn,
+            "org.freedesktop.NetworkManager",
+            dev_path.as_str(),
+            "org.freedesktop.NetworkManager.Device",
+        )
+        .await
+        else {
+            continue;
+        };
+        let iface: String = dev.get_property("Interface").await.unwrap_or_default();
+        if iface != interface {
+            continue;
+        }
+        if currently_connected {
+            let _: () = dev.call("Disconnect", &()).await?;
+        } else {
+            let avail: Vec<OwnedObjectPath> = dev
+                .get_property("AvailableConnections")
+                .await
+                .unwrap_or_default();
+            let root = ObjectPath::try_from("/").unwrap();
+            let conn_ref = avail
+                .first()
+                .map(|p| ObjectPath::from(p.as_ref()))
+                .unwrap_or_else(|| root.clone());
+            let dev_ref = ObjectPath::from(dev_path.as_ref());
+            let _: OwnedObjectPath = nm
+                .call("ActivateConnection", &(conn_ref, dev_ref, root))
+                .await?;
+        }
+        break;
     }
     Ok(())
 }
@@ -463,6 +568,7 @@ async fn query_network(conn: &Connection, scanning: bool) -> zbus::Result<Networ
     let mut has_wifi = false;
     let mut wifi_connected = false;
     let mut ethernet_connected = false;
+    let mut ethernet_devices: Vec<EthernetDevice> = Vec::new();
     let mut active_ssid = String::new();
     let mut wifi_strength = 0u8;
     let mut hotspot_active = false;
@@ -483,8 +589,85 @@ async fn query_network(conn: &Connection, scanning: bool) -> zbus::Result<Networ
         let dev_type: u32 = dev.get_property("DeviceType").await.unwrap_or(0);
         let state: u32 = dev.get_property("State").await.unwrap_or(0);
 
-        if dev_type == 1 && state == 100 {
-            ethernet_connected = true;
+        if dev_type == 1 {
+            let interface: String = dev.get_property("Interface").await.unwrap_or_default();
+            if !interface.is_empty() {
+                let is_connected = state == 100;
+                if is_connected {
+                    ethernet_connected = true;
+                }
+                let mut connection_name = String::new();
+                if let Ok(ac_path) = dev.get_property::<OwnedObjectPath>("ActiveConnection").await {
+                    if ac_path.as_str() != "/" && !ac_path.as_str().is_empty() {
+                        if let Ok(ac) = Proxy::new(
+                            conn,
+                            "org.freedesktop.NetworkManager",
+                            ac_path.as_str(),
+                            "org.freedesktop.NetworkManager.Connection.Active",
+                        )
+                        .await
+                        {
+                            connection_name = ac.get_property("Id").await.unwrap_or_default();
+                        }
+                    }
+                }
+                let mut ip = String::new();
+                if let Ok(ip4_path) = dev.get_property::<OwnedObjectPath>("Ip4Config").await {
+                    if ip4_path.as_str() != "/" && !ip4_path.as_str().is_empty() {
+                        if let Ok(ip4) = Proxy::new(
+                            conn,
+                            "org.freedesktop.NetworkManager",
+                            ip4_path.as_str(),
+                            "org.freedesktop.NetworkManager.IP4Config",
+                        )
+                        .await
+                        {
+                            if let Ok(addr_data) = ip4
+                                .get_property::<Vec<HashMap<String, OwnedValue>>>("AddressData")
+                                .await
+                            {
+                                if let Some(first) = addr_data.first() {
+                                    if let Some(val) = first.get("address") {
+                                        if let Ok(s) = <&str>::try_from(val) {
+                                            ip = s.to_string();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut speed_mbps: u32 = 0;
+                if let Ok(wired) = Proxy::new(
+                    conn,
+                    "org.freedesktop.NetworkManager",
+                    dev_path.as_str(),
+                    "org.freedesktop.NetworkManager.Device.Wired",
+                )
+                .await
+                {
+                    speed_mbps = wired.get_property("Speed").await.unwrap_or(0);
+                }
+                if speed_mbps == 0 {
+                    speed_mbps = read_sys_speed(&interface);
+                }
+                let speed = if speed_mbps > 0 {
+                    format!("{speed_mbps} Mbps")
+                } else {
+                    String::new()
+                };
+                let bus = detect_net_bus(&interface);
+                ethernet_devices.push(EthernetDevice {
+                    device: interface,
+                    path: dev_path.as_str().to_string(),
+                    connection: connection_name,
+                    state: nm_device_state_label(state).to_string(),
+                    connected: is_connected,
+                    bus,
+                    ip,
+                    speed,
+                });
+            }
         } else if dev_type == 2 {
             has_wifi = true;
             if state == 100 {
@@ -590,6 +773,12 @@ async fn query_network(conn: &Connection, scanning: bool) -> zbus::Result<Networ
     });
     networks.truncate(20);
 
+    ethernet_devices.sort_by(|a, b| {
+        b.connected
+            .cmp(&a.connected)
+            .then_with(|| a.device.cmp(&b.device))
+    });
+
     Ok(NetworkState {
         has_wifi,
         wifi_enabled,
@@ -597,6 +786,7 @@ async fn query_network(conn: &Connection, scanning: bool) -> zbus::Result<Networ
         active_ssid,
         wifi_strength,
         ethernet_connected,
+        ethernet_devices,
         networks,
         scanning,
         hotspot_active,
