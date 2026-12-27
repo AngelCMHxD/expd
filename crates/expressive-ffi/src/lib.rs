@@ -217,6 +217,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "soundsMuteDnd": c.sounds.mute_in_dnd,
         "soundsEvents": sounds_events_json(&c.sounds.events),
         "soundsTuning": sounds_tuning_json(&c.sounds.tuning),
+        "soundsScroll": sounds_scroll_json(&c.sounds.scroll),
         "plugins": plugins::plugins_config_json(&c.plugins),
     })
 }
@@ -226,6 +227,7 @@ fn sounds_events_json(e: &expressive_core::config::SoundEventsConfig) -> Value {
         "mouseClick": e.mouse_click,
         "keyPress": e.key_press,
         "mouseMove": e.mouse_move,
+        "scrollWheel": e.scroll_wheel,
         "panels": e.panels,
         "tiles": e.tiles,
         "sliders": e.sliders,
@@ -243,12 +245,24 @@ fn sounds_tuning_json(t: &expressive_core::config::SoundTuningConfig) -> Value {
         "mouseClick": entry(t.mouse_click),
         "keyPress": entry(t.key_press),
         "mouseMove": entry(t.mouse_move),
+        "scrollWheel": entry(t.scroll_wheel),
         "panels": entry(t.panels),
         "tiles": entry(t.tiles),
         "sliders": entry(t.sliders),
         "toggles": entry(t.toggles),
         "settingsButtons": entry(t.settings_buttons),
         "hover": entry(t.hover),
+    })
+}
+
+fn sounds_scroll_json(s: &expressive_core::config::ScrollSoundConfig) -> Value {
+    json!({
+        "style": s.style,
+        "clickiness": s.clickiness,
+        "decay": s.decay,
+        "directionPitch": s.direction_pitch,
+        "speedAccent": s.speed_accent,
+        "horizontal": s.horizontal,
     })
 }
 
@@ -2697,6 +2711,9 @@ pub extern "C" fn es_core_dispatch(
                         "mouseClick" | "mouse_click" => c.sounds.events.mouse_click = enabled,
                         "keyPress" | "key_press" => c.sounds.events.key_press = enabled,
                         "mouseMove" | "mouse_move" => c.sounds.events.mouse_move = enabled,
+                        "scrollWheel" | "scroll_wheel" | "scroll" => {
+                            c.sounds.events.scroll_wheel = enabled
+                        }
                         "panels" => c.sounds.events.panels = enabled,
                         "tiles" => c.sounds.events.tiles = enabled,
                         "sliders" => c.sounds.events.sliders = enabled,
@@ -2749,12 +2766,66 @@ pub extern "C" fn es_core_dispatch(
                 if let Some(key) = ev {
                     let slot = c.sounds.tuning.get_mut(key)?;
                     *slot = expressive_core::config::SoundEventTuning::default();
+                    if matches!(key, "scrollWheel" | "scroll_wheel" | "scroll") {
+                        c.sounds.scroll = expressive_core::config::ScrollSoundConfig::default();
+                    }
                 } else {
                     c.sounds.tuning = expressive_core::config::SoundTuningConfig::default();
+                    c.sounds.scroll = expressive_core::config::ScrollSoundConfig::default();
                 }
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
                 Some(c.sounds.clone())
+            });
+            if let Some(sc) = next_cfg {
+                core.sounds.apply_config(sc);
+            }
+        }
+        "sound.setScrollOptions" => {
+            let next_cfg = core.cfg.lock().ok().map(|mut c| {
+                if let Some(raw) = payload.get("style").and_then(Value::as_str) {
+                    let s = raw.trim().to_ascii_lowercase();
+                    if matches!(s.as_str(), "ratchet" | "crown" | "detent" | "crisp") {
+                        c.sounds.scroll.style = s;
+                    }
+                }
+                if let Some(v) = payload.get("clickiness").and_then(Value::as_f64) {
+                    c.sounds.scroll.clickiness = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+                }
+                if let Some(v) = payload.get("decay").and_then(Value::as_f64) {
+                    c.sounds.scroll.decay = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+                }
+                if let Some(v) = payload
+                    .get("directionPitch")
+                    .or_else(|| payload.get("direction_pitch"))
+                    .and_then(Value::as_f64)
+                {
+                    c.sounds.scroll.direction_pitch = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+                }
+                if let Some(v) = payload
+                    .get("speedAccent")
+                    .or_else(|| payload.get("speed_accent"))
+                    .and_then(Value::as_f64)
+                {
+                    c.sounds.scroll.speed_accent = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+                }
+                if let Some(v) = payload.get("horizontal").and_then(Value::as_bool) {
+                    c.sounds.scroll.horizontal = v;
+                }
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+                c.sounds.clone()
+            });
+            if let Some(sc) = next_cfg {
+                core.sounds.apply_config(sc);
+            }
+        }
+        "sound.resetScrollOptions" => {
+            let next_cfg = core.cfg.lock().ok().map(|mut c| {
+                c.sounds.scroll = expressive_core::config::ScrollSoundConfig::default();
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+                c.sounds.clone()
             });
             if let Some(sc) = next_cfg {
                 core.sounds.apply_config(sc);

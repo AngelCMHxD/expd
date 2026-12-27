@@ -291,6 +291,7 @@ pub struct SoundEventsConfig {
     pub mouse_click: bool,
     pub key_press: bool,
     pub mouse_move: bool,
+    pub scroll_wheel: bool,
     pub panels: bool,
     pub tiles: bool,
     pub sliders: bool,
@@ -305,6 +306,7 @@ impl Default for SoundEventsConfig {
             mouse_click: true,
             key_press: true,
             mouse_move: true,
+            scroll_wheel: true,
             panels: true,
             tiles: true,
             sliders: true,
@@ -339,6 +341,7 @@ pub struct SoundTuningConfig {
     pub mouse_click: SoundEventTuning,
     pub key_press: SoundEventTuning,
     pub mouse_move: SoundEventTuning,
+    pub scroll_wheel: SoundEventTuning,
     pub panels: SoundEventTuning,
     pub tiles: SoundEventTuning,
     pub sliders: SoundEventTuning,
@@ -353,6 +356,7 @@ impl SoundTuningConfig {
             "mouseClick" | "mouse_click" => Some(&mut self.mouse_click),
             "keyPress" | "key_press" => Some(&mut self.key_press),
             "mouseMove" | "mouse_move" => Some(&mut self.mouse_move),
+            "scrollWheel" | "scroll_wheel" | "scroll" => Some(&mut self.scroll_wheel),
             "panels" => Some(&mut self.panels),
             "tiles" => Some(&mut self.tiles),
             "sliders" => Some(&mut self.sliders),
@@ -360,6 +364,36 @@ impl SoundTuningConfig {
             "settingsButtons" | "settings_buttons" => Some(&mut self.settings_buttons),
             "hover" => Some(&mut self.hover),
             _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ScrollSoundConfig {
+    /// Mechanical timbre: `"ratchet"` | `"crown"` | `"detent"` | `"crisp"`
+    pub style: String,
+    /// Click sharpness / transient bite (`0.0 ..= 1.0`, default `0.78`).
+    pub clickiness: f64,
+    /// Decay length (`0.0` = ultra-dry snap .. `1.0` = resonant click, default `0.22`).
+    pub decay: f64,
+    /// Pitch separation between scroll up and scroll down (`0.0 ..= 1.0`, default `0.35`).
+    pub direction_pitch: f64,
+    /// Dynamic pitch/brightness accent when spinning fast (`0.0 ..= 1.0`, default `0.45`).
+    pub speed_accent: f64,
+    /// Also play clicks for horizontal / tilt scroll wheels (`REL_HWHEEL`).
+    pub horizontal: bool,
+}
+
+impl Default for ScrollSoundConfig {
+    fn default() -> Self {
+        Self {
+            style: "ratchet".to_string(),
+            clickiness: 0.78,
+            decay: 0.22,
+            direction_pitch: 0.35,
+            speed_accent: 0.45,
+            horizontal: true,
         }
     }
 }
@@ -374,6 +408,7 @@ pub struct SoundsConfig {
     pub mute_in_dnd: bool,
     pub events: SoundEventsConfig,
     pub tuning: SoundTuningConfig,
+    pub scroll: ScrollSoundConfig,
 }
 
 impl Default for SoundsConfig {
@@ -386,6 +421,7 @@ impl Default for SoundsConfig {
             mute_in_dnd: true,
             events: SoundEventsConfig::default(),
             tuning: SoundTuningConfig::default(),
+            scroll: ScrollSoundConfig::default(),
         }
     }
 }
@@ -749,6 +785,7 @@ dark_mode = true
         assert!(cfg.sounds.events.mouse_click);
         assert!(cfg.sounds.events.key_press);
         assert!(cfg.sounds.events.mouse_move);
+        assert!(cfg.sounds.events.scroll_wheel);
         assert!(cfg.sounds.events.panels);
         assert!(cfg.sounds.events.tiles);
         assert!(cfg.sounds.events.sliders);
@@ -757,6 +794,8 @@ dark_mode = true
         assert!(cfg.sounds.events.hover);
         assert!((cfg.sounds.tuning.hover.volume - 1.0).abs() < 1e-6);
         assert!((cfg.sounds.tuning.hover.pitch - 1.0).abs() < 1e-6);
+        assert_eq!(cfg.sounds.scroll.style, "ratchet");
+        assert!(cfg.sounds.scroll.horizontal);
         assert!((cfg.sounds.tuning.key_press.volume - 1.0).abs() < 1e-6);
         assert!((cfg.sounds.tuning.key_press.pitch - 1.0).abs() < 1e-6);
         assert!((cfg.sounds.tuning.mouse_move.volume - 1.0).abs() < 1e-6);

@@ -16,6 +16,13 @@ const EV_ABS: u16 = 0x03;
 
 const REL_X: u16 = 0x00;
 const REL_Y: u16 = 0x01;
+const REL_HWHEEL: u16 = 0x06;
+const REL_WHEEL: u16 = 0x08;
+const REL_WHEEL_HI_RES: u16 = 0x0b;
+const REL_HWHEEL_HI_RES: u16 = 0x0c;
+
+const HI_RES_NOTCH_UNITS: i32 = 120;
+const SCROLL_MIN_INTERVAL_MS: u64 = 18;
 
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
@@ -78,6 +85,10 @@ struct DeviceCaps {
     has_keys: bool,
     has_mouse_buttons: bool,
     has_rel_xy: bool,
+    has_rel_wheel: bool,
+    has_rel_wheel_hi_res: bool,
+    has_rel_hwheel: bool,
+    has_rel_hwheel_hi_res: bool,
     has_touchpad_abs: bool,
     abs_scale_x: f32,
     abs_scale_y: f32,
@@ -85,7 +96,12 @@ struct DeviceCaps {
 
 impl DeviceCaps {
     fn is_interesting(self) -> bool {
-        self.has_keys || self.has_mouse_buttons || self.has_rel_xy || self.has_touchpad_abs
+        self.has_keys
+            || self.has_mouse_buttons
+            || self.has_rel_xy
+            || self.has_rel_wheel
+            || self.has_rel_hwheel
+            || self.has_touchpad_abs
     }
 }
 
@@ -95,6 +111,9 @@ struct OpenDevice {
     touch_down: bool,
     last_abs_x: Option<i32>,
     last_abs_y: Option<i32>,
+    wheel_hi_accum: i32,
+    hwheel_hi_accum: i32,
+    last_scroll_at: Option<Instant>,
 }
 
 impl Drop for OpenDevice {
@@ -178,6 +197,13 @@ fn query_caps(fd: i32) -> Option<DeviceCaps> {
         && bit_is_set(&rel_bits, REL_X as usize)
         && bit_is_set(&rel_bits, REL_Y as usize);
 
+    let has_rel_wheel_hi_res = has_ev_rel && bit_is_set(&rel_bits, REL_WHEEL_HI_RES as usize);
+    let has_rel_wheel = has_rel_wheel_hi_res
+        || (has_ev_rel && bit_is_set(&rel_bits, REL_WHEEL as usize));
+    let has_rel_hwheel_hi_res = has_ev_rel && bit_is_set(&rel_bits, REL_HWHEEL_HI_RES as usize);
+    let has_rel_hwheel = has_rel_hwheel_hi_res
+        || (has_ev_rel && bit_is_set(&rel_bits, REL_HWHEEL as usize));
+
     let has_touchpad_abs = has_ev_abs
         && has_ev_key
         && bit_is_set(&key_bits, BTN_TOUCH as usize)
@@ -203,6 +229,10 @@ fn query_caps(fd: i32) -> Option<DeviceCaps> {
         has_keys,
         has_mouse_buttons,
         has_rel_xy,
+        has_rel_wheel,
+        has_rel_wheel_hi_res,
+        has_rel_hwheel,
+        has_rel_hwheel_hi_res,
         has_touchpad_abs,
         abs_scale_x,
         abs_scale_y,
@@ -339,6 +369,9 @@ fn rescan_devices(devices: &mut HashMap<PathBuf, OpenDevice>) -> EvdevProbeResul
                             touch_down: false,
                             last_abs_x: None,
                             last_abs_y: None,
+                            wheel_hi_accum: 0,
+                            hwheel_hi_accum: 0,
+                            last_scroll_at: None,
                         },
                     );
                 } else {
@@ -483,6 +516,8 @@ fn run_evdev_loop(
         let click_on = shared.mouse_click_enabled();
         let key_on = shared.key_press_enabled();
         let move_on = shared.mouse_move_enabled();
+        let scroll_on = shared.scroll_wheel_enabled();
+        let hscroll_on = scroll_on && shared.scroll_horizontal_enabled();
 
         for (i, path) in fd_order.iter().enumerate() {
             let revents = pfds[dev_start_idx + i].revents;
@@ -545,11 +580,68 @@ fn run_evdev_loop(
                             }
                         }
                         EV_REL => {
-                            if move_on {
-                                if ev.code == REL_X {
-                                    batch_dx_tenths = batch_dx_tenths.saturating_add(ev.value.saturating_mul(10));
-                                } else if ev.code == REL_Y {
-                                    batch_dy_tenths = batch_dy_tenths.saturating_add(ev.value.saturating_mul(10));
+                            if move_on && ev.code == REL_X {
+                                batch_dx_tenths = batch_dx_tenths.saturating_add(ev.value.saturating_mul(10));
+                            } else if move_on && ev.code == REL_Y {
+                                batch_dy_tenths = batch_dy_tenths.saturating_add(ev.value.saturating_mul(10));
+                            } else if scroll_on && ev.value != 0 {
+                                let emit_notch = |dev: &mut OpenDevice, up: bool| {
+                                    let now = Instant::now();
+                                    let speed = if let Some(prev) = dev.last_scroll_at {
+                                        let ms = now.duration_since(prev).as_millis() as u64;
+                                        if ms < SCROLL_MIN_INTERVAL_MS {
+                                            return;
+                                        }
+                                        // 20 ms -> 1.0 (fast spin), 160+ ms -> 0.0 (single notch)
+                                        (1.0 - ((ms as f32 - 20.0) / 140.0)).clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    dev.last_scroll_at = Some(now);
+                                    shared.push_trigger(SoundTrigger::ScrollWheel { up, speed });
+                                };
+
+                                if ev.code == REL_WHEEL_HI_RES && dev.caps.has_rel_wheel_hi_res {
+                                    // Reset accumulator immediately when reversing wheel direction.
+                                    if (dev.wheel_hi_accum > 0 && ev.value < 0)
+                                        || (dev.wheel_hi_accum < 0 && ev.value > 0)
+                                    {
+                                        dev.wheel_hi_accum = 0;
+                                    }
+                                    dev.wheel_hi_accum = dev.wheel_hi_accum.saturating_add(ev.value);
+                                    while dev.wheel_hi_accum >= HI_RES_NOTCH_UNITS {
+                                        dev.wheel_hi_accum -= HI_RES_NOTCH_UNITS;
+                                        emit_notch(dev, true);
+                                    }
+                                    while dev.wheel_hi_accum <= -HI_RES_NOTCH_UNITS {
+                                        dev.wheel_hi_accum += HI_RES_NOTCH_UNITS;
+                                        emit_notch(dev, false);
+                                    }
+                                } else if ev.code == REL_WHEEL && !dev.caps.has_rel_wheel_hi_res {
+                                    emit_notch(dev, ev.value > 0);
+                                } else if hscroll_on
+                                    && ev.code == REL_HWHEEL_HI_RES
+                                    && dev.caps.has_rel_hwheel_hi_res
+                                {
+                                    if (dev.hwheel_hi_accum > 0 && ev.value < 0)
+                                        || (dev.hwheel_hi_accum < 0 && ev.value > 0)
+                                    {
+                                        dev.hwheel_hi_accum = 0;
+                                    }
+                                    dev.hwheel_hi_accum = dev.hwheel_hi_accum.saturating_add(ev.value);
+                                    while dev.hwheel_hi_accum >= HI_RES_NOTCH_UNITS {
+                                        dev.hwheel_hi_accum -= HI_RES_NOTCH_UNITS;
+                                        emit_notch(dev, true);
+                                    }
+                                    while dev.hwheel_hi_accum <= -HI_RES_NOTCH_UNITS {
+                                        dev.hwheel_hi_accum += HI_RES_NOTCH_UNITS;
+                                        emit_notch(dev, false);
+                                    }
+                                } else if hscroll_on
+                                    && ev.code == REL_HWHEEL
+                                    && !dev.caps.has_rel_hwheel_hi_res
+                                {
+                                    emit_notch(dev, ev.value > 0);
                                 }
                             }
                         }

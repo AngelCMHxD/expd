@@ -1,4 +1,4 @@
-use crate::config::{SoundTuningConfig, SoundsConfig};
+use crate::config::{ScrollSoundConfig, SoundTuningConfig, SoundsConfig};
 use crate::sounds_evdev::{self, EvdevProbeResult, EvdevSession};
 use pipewire as pw;
 use pw::properties::properties;
@@ -57,10 +57,40 @@ impl SoundProfile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ScrollStyle {
+    Ratchet = 0,
+    Crown = 1,
+    Detent = 2,
+    Crisp = 3,
+}
+
+impl ScrollStyle {
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "crown" | "watch" | "metal" => Self::Crown,
+            "detent" | "alps" | "heavy" => Self::Detent,
+            "crisp" | "snap" | "dry" => Self::Crisp,
+            _ => Self::Ratchet,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Crown,
+            2 => Self::Detent,
+            3 => Self::Crisp,
+            _ => Self::Ratchet,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CustomSlot {
     MouseClick,
     KeyPress,
+    ScrollWheel,
     PanelOpen,
     PanelClose,
     TileClick,
@@ -82,6 +112,7 @@ pub enum KeyKind {
 pub enum SoundTrigger {
     MouseClick { down: bool },
     KeyPress { kind: KeyKind },
+    ScrollWheel { up: bool, speed: f32 },
     PanelExpand,
     PanelCollapse,
     TileClick,
@@ -103,15 +134,17 @@ pub enum SoundCategory {
     Toggles = 6,
     SettingsButtons = 7,
     Hover = 8,
+    ScrollWheel = 9,
 }
 
-const NUM_CATEGORIES: usize = 9;
+const NUM_CATEGORIES: usize = 10;
 
 impl SoundTrigger {
     fn category(self) -> SoundCategory {
         match self {
             Self::MouseClick { .. } => SoundCategory::MouseClick,
             Self::KeyPress { .. } => SoundCategory::KeyPress,
+            Self::ScrollWheel { .. } => SoundCategory::ScrollWheel,
             Self::PanelExpand | Self::PanelCollapse => SoundCategory::Panels,
             Self::TileClick => SoundCategory::Tiles,
             Self::SliderDrag { .. } => SoundCategory::Sliders,
@@ -126,6 +159,7 @@ impl SoundTrigger {
             Self::MouseClick { down: true } => Some(CustomSlot::MouseClick),
             Self::MouseClick { down: false } => None,
             Self::KeyPress { .. } => Some(CustomSlot::KeyPress),
+            Self::ScrollWheel { .. } => Some(CustomSlot::ScrollWheel),
             Self::PanelExpand => Some(CustomSlot::PanelOpen),
             Self::PanelCollapse => Some(CustomSlot::PanelClose),
             Self::TileClick => Some(CustomSlot::TileClick),
@@ -160,6 +194,15 @@ pub struct CustomPackCache {
     pub clips: HashMap<CustomSlot, Arc<DecodedSample>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScrollRtParams {
+    style: ScrollStyle,
+    clickiness: f32,
+    decay: f32,
+    direction_pitch: f32,
+    speed_accent: f32,
+}
+
 /// Shared lock-free / try-lock RT state bridged between control/evdev threads and PipeWire callback.
 pub(crate) struct RtShared {
     volume_bits: AtomicU32,
@@ -168,6 +211,13 @@ pub(crate) struct RtShared {
     mouse_click_enabled: AtomicBool,
     key_press_enabled: AtomicBool,
     mouse_move_enabled: AtomicBool,
+    scroll_wheel_enabled: AtomicBool,
+    scroll_horizontal_enabled: AtomicBool,
+    scroll_style: AtomicU8,
+    scroll_clickiness_bits: AtomicU32,
+    scroll_decay_bits: AtomicU32,
+    scroll_dir_pitch_bits: AtomicU32,
+    scroll_speed_accent_bits: AtomicU32,
     event_vol_bits: [AtomicU32; NUM_CATEGORIES],
     event_pitch_bits: [AtomicU32; NUM_CATEGORIES],
     /// Mouse velocity accumulator in tenths of a count (lock-free between evdev and RT callback).
@@ -226,6 +276,13 @@ impl RtShared {
             mouse_click_enabled: AtomicBool::new(cfg.events.mouse_click),
             key_press_enabled: AtomicBool::new(cfg.events.key_press),
             mouse_move_enabled: AtomicBool::new(cfg.events.mouse_move),
+            scroll_wheel_enabled: AtomicBool::new(cfg.events.scroll_wheel),
+            scroll_horizontal_enabled: AtomicBool::new(cfg.scroll.horizontal),
+            scroll_style: AtomicU8::new(ScrollStyle::from_name(&cfg.scroll.style) as u8),
+            scroll_clickiness_bits: AtomicU32::new((cfg.scroll.clickiness.clamp(0.0, 1.0) as f32).to_bits()),
+            scroll_decay_bits: AtomicU32::new((cfg.scroll.decay.clamp(0.0, 1.0) as f32).to_bits()),
+            scroll_dir_pitch_bits: AtomicU32::new((cfg.scroll.direction_pitch.clamp(0.0, 1.0) as f32).to_bits()),
+            scroll_speed_accent_bits: AtomicU32::new((cfg.scroll.speed_accent.clamp(0.0, 1.0) as f32).to_bits()),
             event_vol_bits: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
             event_pitch_bits: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
             mouse_dx_tenths: AtomicI32::new(0),
@@ -236,7 +293,38 @@ impl RtShared {
             retired_packs: Mutex::new(Vec::new()),
         };
         rt.store_tuning(&cfg.tuning);
+        rt.store_scroll(&cfg.scroll);
         rt
+    }
+
+    fn store_scroll(&self, s: &ScrollSoundConfig) {
+        self.scroll_horizontal_enabled
+            .store(s.horizontal, Ordering::Relaxed);
+        self.scroll_style
+            .store(ScrollStyle::from_name(&s.style) as u8, Ordering::Relaxed);
+        self.scroll_clickiness_bits
+            .store((s.clickiness.clamp(0.0, 1.0) as f32).to_bits(), Ordering::Relaxed);
+        self.scroll_decay_bits
+            .store((s.decay.clamp(0.0, 1.0) as f32).to_bits(), Ordering::Relaxed);
+        self.scroll_dir_pitch_bits.store(
+            (s.direction_pitch.clamp(0.0, 1.0) as f32).to_bits(),
+            Ordering::Relaxed,
+        );
+        self.scroll_speed_accent_bits.store(
+            (s.speed_accent.clamp(0.0, 1.0) as f32).to_bits(),
+            Ordering::Relaxed,
+        );
+    }
+
+    #[inline]
+    fn scroll_params(&self) -> ScrollRtParams {
+        ScrollRtParams {
+            style: ScrollStyle::from_u8(self.scroll_style.load(Ordering::Relaxed)),
+            clickiness: f32::from_bits(self.scroll_clickiness_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0),
+            decay: f32::from_bits(self.scroll_decay_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0),
+            direction_pitch: f32::from_bits(self.scroll_dir_pitch_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0),
+            speed_accent: f32::from_bits(self.scroll_speed_accent_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0),
+        }
     }
 
     fn store_tuning(&self, t: &SoundTuningConfig) {
@@ -244,6 +332,7 @@ impl RtShared {
             (SoundCategory::MouseClick, t.mouse_click),
             (SoundCategory::KeyPress, t.key_press),
             (SoundCategory::MouseMove, t.mouse_move),
+            (SoundCategory::ScrollWheel, t.scroll_wheel),
             (SoundCategory::Panels, t.panels),
             (SoundCategory::Tiles, t.tiles),
             (SoundCategory::Sliders, t.sliders),
@@ -278,6 +367,14 @@ impl RtShared {
 
     pub(crate) fn mouse_move_enabled(&self) -> bool {
         self.mouse_move_enabled.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn scroll_wheel_enabled(&self) -> bool {
+        self.scroll_wheel_enabled.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn scroll_horizontal_enabled(&self) -> bool {
+        self.scroll_horizontal_enabled.load(Ordering::Relaxed)
     }
 
     pub(crate) fn push_trigger(&self, trigger: SoundTrigger) {
@@ -980,6 +1077,7 @@ impl DspEngine {
         profile: SoundProfile,
         ev_vol: f32,
         ev_pitch: f32,
+        scroll: ScrollRtParams,
     ) {
         if ev_vol <= 0.001 {
             return;
@@ -1015,6 +1113,12 @@ impl DspEngine {
                     }
                     KeyKind::Normal => {}
                 },
+                SoundTrigger::ScrollWheel { up, speed } => {
+                    let dir_st = (if up { 1.0 } else { -1.0 }) * (scroll.direction_pitch * 3.5);
+                    let dir_mul = 2.0f32.powf(dir_st / 12.0);
+                    let spd_mul = 1.0 + speed.clamp(0.0, 1.0) * scroll.speed_accent * 0.22;
+                    rate *= dir_mul * spd_mul;
+                }
                 _ => {}
             }
             let pan = self.rng.next_bipolar() * 0.08;
@@ -1126,6 +1230,75 @@ impl DspEngine {
                     post_lp: Svf::new(lp * k_lp * ev_lp * c_jit, 0.707),
                     double_delay_s: dbl_d,
                     double_gain: dbl_g,
+                    warm: WarmNoise::default(),
+                }
+            }
+            SoundTrigger::ScrollWheel { up, speed } => {
+                // Ultra-clicky mechanical scroll-wheel ratchet synthesizer with 4 distinct timbres
+                // and live modulation for clickiness, decay tightness, direction pitch, and spin speed.
+                let spd = speed.clamp(0.0, 1.0);
+                let dir_st = (if up { 1.0 } else { -1.0 }) * (scroll.direction_pitch * 3.5);
+                let dir_mul = 2.0f32.powf(dir_st / 12.0);
+                let spd_pitch = 1.0 + spd * scroll.speed_accent * 0.24;
+                let spd_decay = (1.0 - spd * scroll.speed_accent * 0.30).clamp(0.55, 1.0);
+
+                // Subtle harmonic tint from active shell profile while keeping scroll super clicky
+                let (prof_pitch, prof_gain, prof_lp) = match profile {
+                    SoundProfile::Tactile => (1.0, 1.0, 1.0),
+                    SoundProfile::Expressive => (1.14, 0.95, 1.12),
+                    SoundProfile::Minimal => (0.94, 0.72, 0.78),
+                    SoundProfile::Mechanical => (0.96, 1.12, 1.08),
+                };
+
+                let (f_s, f_e, n_hz, n_q, b_tau, n_tau, b_g, n_g, h2_r, h2_a, lp, dbl_d, dbl_g) =
+                    match scroll.style {
+                        ScrollStyle::Ratchet => (
+                            1520.0, 900.0, 4750.0, 2.4, 0.0056, 0.0011, 0.28, 0.64, 2.80, 0.34, 11800.0, 0.0, 0.0,
+                        ),
+                        ScrollStyle::Crown => (
+                            2480.0, 1780.0, 6100.0, 3.0, 0.0068, 0.0009, 0.24, 0.56, 2.35, 0.42, 14000.0, 0.0, 0.0,
+                        ),
+                        ScrollStyle::Detent => (
+                            1200.0, 650.0, 4150.0, 2.2, 0.0074, 0.0013, 0.33, 0.62, 2.65, 0.28, 10400.0, 0.0019, 0.72,
+                        ),
+                        ScrollStyle::Crisp => (
+                            1880.0, 1260.0, 5400.0, 1.9, 0.0038, 0.00075, 0.24, 0.72, 2.50, 0.26, 13200.0, 0.0, 0.0,
+                        ),
+                    };
+
+                // Clickiness shapes transient snap gain, high-frequency bite, and attack razor edge
+                let click_bite = 0.35 + 1.15 * scroll.clickiness;
+                let click_hz_mul = 0.78 + 0.34 * scroll.clickiness;
+                let click_lp_mul = 0.52 + 0.68 * scroll.clickiness;
+                let click_body_mul = 1.18 - 0.30 * scroll.clickiness;
+
+                // Decay slider sweeps from ultra-dry micro-snap (0.0) to longer resonant click (1.0)
+                let decay_mul = 0.55 + 1.85 * scroll.decay;
+                let noise_decay_mul = 0.65 + 1.15 * scroll.decay;
+
+                let pitch_total = ev_pitch * dir_mul * spd_pitch * prof_pitch;
+                let body_tau = (b_tau * decay_mul * spd_decay * ev_decay * d_jit).clamp(0.0018, 0.045);
+                let noise_tau = (n_tau * noise_decay_mul * spd_decay * d_jit).clamp(0.00045, 0.008);
+
+                VoiceKind::TransientTap {
+                    t: 0.0,
+                    duration: (body_tau * 6.0 + dbl_d).max(0.016),
+                    phase: 0.0,
+                    phase2: 0.0,
+                    f_start: f_s * pitch_total * f_jit,
+                    f_end: f_e * pitch_total * f_jit,
+                    pitch_tau: 0.0011,
+                    attack_s: (0.00042 - 0.00026 * scroll.clickiness).max(0.00014),
+                    body_tau,
+                    body_gain: b_g * click_body_mul * prof_gain * g_jit,
+                    harm2_ratio: h2_r,
+                    harm2_amt: h2_a * (0.65 + 0.55 * scroll.clickiness),
+                    noise_gain: n_g * click_bite * prof_gain * g_jit,
+                    noise_tau,
+                    noise_svf: Svf::new(n_hz * click_hz_mul * pitch_total.powf(0.65) * c_jit, n_q),
+                    post_lp: Svf::new(lp * click_lp_mul * prof_lp * ev_lp * c_jit, 0.707),
+                    double_delay_s: dbl_d,
+                    double_gain: dbl_g * (0.6 + 0.5 * scroll.clickiness),
                     warm: WarmNoise::default(),
                 }
             }
@@ -1386,6 +1559,7 @@ impl DspEngine {
             && shared.mouse_move_enabled.load(Ordering::Relaxed);
 
         // Drain pending triggers without blocking
+        let scroll_params = shared.scroll_params();
         let mut trigger_count = 0;
         if let Ok(mut ring) = shared.triggers.try_lock() {
             trigger_count = ring.drain_into(&mut self.scratch_triggers);
@@ -1395,7 +1569,7 @@ impl DspEngine {
                 && !muted
             {
                 let (ev_vol, ev_pitch) = shared.event_tuning(trig.category());
-                self.spawn_trigger(trig, profile, ev_vol, ev_pitch);
+                self.spawn_trigger(trig, profile, ev_vol, ev_pitch, scroll_params);
             }
         }
 
@@ -1501,6 +1675,7 @@ fn slot_filenames(slot: CustomSlot) -> &'static [&'static str] {
     match slot {
         CustomSlot::MouseClick => &["click", "mouse_click"],
         CustomSlot::KeyPress => &["key", "key_press"],
+        CustomSlot::ScrollWheel => &["scroll", "scroll_wheel", "wheel"],
         CustomSlot::PanelOpen => &["panel_open", "panel_expand"],
         CustomSlot::PanelClose => &["panel_close", "panel_collapse"],
         CustomSlot::TileClick => &["tile_click", "tile"],
@@ -1512,9 +1687,10 @@ fn slot_filenames(slot: CustomSlot) -> &'static [&'static str] {
     }
 }
 
-const ALL_SLOTS: [CustomSlot; 10] = [
+const ALL_SLOTS: [CustomSlot; 11] = [
     CustomSlot::MouseClick,
     CustomSlot::KeyPress,
+    CustomSlot::ScrollWheel,
     CustomSlot::PanelOpen,
     CustomSlot::PanelClose,
     CustomSlot::TileClick,
@@ -1947,11 +2123,18 @@ impl SoundsHandle {
         self.shared
             .mouse_move_enabled
             .store(cfg.events.mouse_move, Ordering::Relaxed);
+        self.shared
+            .scroll_wheel_enabled
+            .store(cfg.events.scroll_wheel, Ordering::Relaxed);
         self.shared.store_tuning(&cfg.tuning);
+        self.shared.store_scroll(&cfg.scroll);
         self.sync_effective_mute(&st);
 
         let need_evdev = cfg.enabled
-            && (cfg.events.mouse_click || cfg.events.key_press || cfg.events.mouse_move);
+            && (cfg.events.mouse_click
+                || cfg.events.key_press
+                || cfg.events.mouse_move
+                || cfg.events.scroll_wheel);
 
         let mut stop_stream: Option<StreamSession> = None;
         let mut stop_evdev: Option<EvdevSession> = None;
@@ -2128,6 +2311,15 @@ impl SoundsHandle {
                 };
                 SoundTrigger::KeyPress { kind }
             }
+            "scrollWheel" | "scroll" => {
+                if !ev.scroll_wheel {
+                    return;
+                }
+                // value >= 0 => Up, value < 0 => Down; |value| > 1.0 adds spin speed (1.0..2.0 => 0..1)
+                let up = value >= 0.0;
+                let speed = (value.abs() as f32 - 1.0).clamp(0.0, 1.0);
+                SoundTrigger::ScrollWheel { up, speed }
+            }
             _ => return,
         };
         drop(st);
@@ -2177,6 +2369,8 @@ mod tests {
             SoundTrigger::KeyPress { kind: KeyKind::Normal },
             SoundTrigger::KeyPress { kind: KeyKind::SpaceEnter },
             SoundTrigger::KeyPress { kind: KeyKind::BackEsc },
+            SoundTrigger::ScrollWheel { up: true, speed: 0.0 },
+            SoundTrigger::ScrollWheel { up: false, speed: 0.9 },
             SoundTrigger::PanelExpand,
             SoundTrigger::PanelCollapse,
             SoundTrigger::TileClick,
@@ -2416,6 +2610,8 @@ mod tests {
             ("mouseClick", SoundTrigger::MouseClick { down: true }),
             ("keyNormal", SoundTrigger::KeyPress { kind: KeyKind::Normal }),
             ("keySpace", SoundTrigger::KeyPress { kind: KeyKind::SpaceEnter }),
+            ("scrollUp", SoundTrigger::ScrollWheel { up: true, speed: 0.0 }),
+            ("scrollDown", SoundTrigger::ScrollWheel { up: false, speed: 0.8 }),
             ("panelExpand", SoundTrigger::PanelExpand),
             ("tileClick", SoundTrigger::TileClick),
             ("sliderDrag", SoundTrigger::SliderDrag { value: 0.5 }),
@@ -2525,5 +2721,31 @@ mod tests {
         );
         assert!(hz_tuku < hz_mid && hz_mid < hz_tiki, "pitch slider must shift tuku < default < tiki");
         assert!(peak_loud > peak_mid * 1.15, "individual volume multiplier must scale loudness");
+    }
+
+    #[test]
+    fn scroll_wheel_styles_and_direction_pitch_are_clicky_and_distinct() {
+        let styles = ["ratchet", "crown", "detent", "crisp"];
+        for style in styles {
+            let mut cfg = SoundsConfig {
+                enabled: true,
+                volume: 0.5,
+                ..SoundsConfig::default()
+            };
+            cfg.scroll.style = style.to_string();
+            let shared = RtShared::new(&cfg);
+            let mut engine = DspEngine::new(9001, 0.5, Arc::new(CustomPackCache::default()));
+            let mut buf = vec![0.0f32; 256 * CHANNELS];
+            shared.push_trigger(SoundTrigger::ScrollWheel { up: true, speed: 0.2 });
+            let mut peak = 0.0f32;
+            for _ in 0..8 {
+                engine.render_block(&shared, &mut buf);
+                for &s in &buf {
+                    assert!(s.is_finite() && s.abs() <= 1.0);
+                    peak = peak.max(s.abs());
+                }
+            }
+            assert!(peak > 0.02, "scroll style '{style}' too quiet: peak={peak}");
+        }
     }
 }

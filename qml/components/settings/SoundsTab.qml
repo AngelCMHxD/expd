@@ -15,16 +15,54 @@ ColumnLayout {
     readonly property bool muteDnd: cfg.soundsMuteDnd !== undefined ? Boolean(cfg.soundsMuteDnd) : true
     readonly property var eventsMap: cfg.soundsEvents || ({})
     readonly property var tuningMap: cfg.soundsTuning || ({})
+    readonly property var scrollCfg: cfg.soundsScroll || ({})
+    readonly property string scrollStyle: (scrollCfg.style !== undefined && String(scrollCfg.style).length > 0) ? String(scrollCfg.style) : "ratchet"
+    readonly property real scrollClickiness: scrollCfg.clickiness !== undefined ? Number(scrollCfg.clickiness) : 0.78
+    readonly property real scrollDecay: scrollCfg.decay !== undefined ? Number(scrollCfg.decay) : 0.22
+    readonly property real scrollDirPitch: scrollCfg.directionPitch !== undefined ? Number(scrollCfg.directionPitch) : 0.35
+    readonly property real scrollSpeedAccent: scrollCfg.speedAccent !== undefined ? Number(scrollCfg.speedAccent) : 0.45
+    readonly property bool scrollHorizontal: scrollCfg.horizontal !== undefined ? Boolean(scrollCfg.horizontal) : true
+    readonly property bool isScrollCustom: scrollStyle !== "ratchet"
+        || Math.abs(scrollClickiness - 0.78) > 0.015
+        || Math.abs(scrollDecay - 0.22) > 0.015
+        || Math.abs(scrollDirPitch - 0.35) > 0.015
+        || Math.abs(scrollSpeedAccent - 0.45) > 0.015
+        || !scrollHorizontal
     readonly property bool evdevDenied: Boolean(snd.evdevPermissionDenied)
     readonly property int evdevCount: Number(snd.evdevDeviceCount || 0)
     readonly property var customPacks: snd.customPacks || []
     property bool cmdCopied: false
     property double _lastPreviewMs: 0
+    property bool _scrollDirPreviewUp: true
+    property int _scrollSpinStep: 0
 
     Timer {
         id: copiedReset
         interval: 1600
         onTriggered: root.cmdCopied = false
+    }
+
+    Timer {
+        id: scrollSpinTimer
+        interval: 34
+        repeat: true
+        onTriggered: {
+            const s = root._scrollSpinStep;
+            if (s >= 6) {
+                stop();
+                return;
+            }
+            const spd = Math.min(1.0, 0.2 + s * 0.16);
+            Core.playSound("scrollWheel", 1.0 + spd);
+            root._scrollSpinStep = s + 1;
+        }
+    }
+
+    function previewScrollSpin() {
+        if (!enabledVal) return;
+        _scrollSpinStep = 1;
+        Core.playSound("scrollWheel", 1.15);
+        scrollSpinTimer.restart();
     }
 
     function eventOn(key) {
@@ -57,11 +95,12 @@ ColumnLayout {
     }
 
     function isTuned(key) {
+        if (key === "scrollWheel" && isScrollCustom) return true;
         return Math.abs(eventVol(key) - 1.0) > 0.015 || Math.abs(eventPitch(key) - 1.0) > 0.015;
     }
 
     readonly property bool anyTuned: {
-        const keys = ["mouseClick", "keyPress", "mouseMove", "panels", "tiles", "sliders", "toggles", "settingsButtons", "hover"];
+        const keys = ["mouseClick", "keyPress", "mouseMove", "scrollWheel", "panels", "tiles", "sliders", "toggles", "settingsButtons", "hover"];
         for (let i = 0; i < keys.length; i++) {
             if (isTuned(keys[i])) return true;
         }
@@ -289,6 +328,7 @@ ColumnLayout {
                 model: [
                     { label: "Click",  ev: "mouseClick",   val: 1.0 },
                     { label: "Key",    ev: "keyPress",     val: 0.0 },
+                    { label: "Scroll", ev: "scrollWheel",  val: 1.0 },
                     { label: "Panel",  ev: "panelExpand",  val: 0.0 },
                     { label: "Tile",   ev: "tileClick",    val: 0.0 },
                     { label: "Toggle", ev: "toggleSwitch", val: 1.0 },
@@ -507,6 +547,7 @@ ColumnLayout {
                 { key: "mouseClick",      label: "Mouse clicks",       desc: "Global pointer click down & subtle release via evdev", preview: "mouseClick",     pval: 1.0, lowHint: "Deep",   highHint: "Crisp" },
                 { key: "keyPress",        label: "Keyboard typing",    desc: "Global key taps — slide pitch down for Tuku, up for Tiki", preview: "keyPress",  pval: 0.0, lowHint: "Tuku",   highHint: "Tiki" },
                 { key: "mouseMove",       label: "Wood cursor glide",  desc: "Continuous velocity-modulated smooth wooden desk surface", preview: "",          pval: 0.0, lowHint: "Walnut", highHint: "Maple" },
+                { key: "scrollWheel",     label: "Scroll wheel",       desc: "Global clicky mechanical wheel notches via evdev (supports hi-res & tilt)", preview: "scrollWheel", pval: 1.0, lowHint: "Deep", highHint: "Sharp" },
                 { key: "panels",          label: "Panels & overlays",  desc: "Soft ascending/descending whoosh for shades, dock & launcher", preview: "panelExpand", pval: 0.0, lowHint: "Deep", highHint: "Airy" },
                 { key: "tiles",           label: "Tiles & icons",      desc: "Tactile click for Quick Settings tiles, calendar, dock & launcher", preview: "tileClick", pval: 0.0, lowHint: "Warm", highHint: "Bright" },
                 { key: "sliders",         label: "Sliders",            desc: "Rate-limited pitch-mapped ticks when dragging sliders", preview: "sliderDrag",    pval: 0.6, lowHint: "Low",    highHint: "High" },
@@ -720,6 +761,307 @@ ColumnLayout {
                                     property: "value"
                                     value: sEvCard.evSt
                                     when: !evPitchSlider.pressed
+                                }
+                            }
+                        }
+                    }
+
+                    // Extended mechanical scroll-wheel configurator
+                    ColumnLayout {
+                        visible: sEvCard.modelData.key === "scrollWheel"
+                        Layout.fillWidth: true
+                        Layout.topMargin: 2
+                        spacing: 10
+                        opacity: sEvCard.isOn ? 1.0 : 0.42
+                        enabled: sEvCard.isOn
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            color: Theme.alpha(Theme.outlineVariant, 0.28)
+                        }
+
+                        // Wheel mechanism style selector
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text {
+                                text: "Wheel mechanism"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                                font.weight: Font.Medium
+                            }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 4
+                                columnSpacing: 6
+                                rowSpacing: 6
+                                Repeater {
+                                    model: [
+                                        { id: "ratchet", label: "Ratchet", desc: "Sharp wheel click" },
+                                        { id: "crown",   label: "Crown",   desc: "Watch-crown tick" },
+                                        { id: "detent",  label: "Detent",  desc: "Heavy tactile notch" },
+                                        { id: "crisp",   label: "Crisp",   desc: "Dry micro-snap" }
+                                    ]
+                                    delegate: Rectangle {
+                                        id: scrStyleCard
+                                        required property var modelData
+                                        readonly property bool sel: root.scrollStyle === modelData.id
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 44
+                                        radius: sel ? 12 : 10
+                                        color: sel
+                                            ? Theme.primaryContainer
+                                            : (scrStyleM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                                        border.width: sel ? 1 : 0
+                                        border.color: Theme.alpha(Theme.primary, 0.45)
+                                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                        ColumnLayout {
+                                            anchors.fill: parent
+                                            anchors.margins: 7
+                                            spacing: 1
+                                            Text {
+                                                text: scrStyleCard.modelData.label
+                                                color: scrStyleCard.sel ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 11
+                                                font.weight: Font.DemiBold
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                                text: scrStyleCard.modelData.desc
+                                                color: scrStyleCard.sel ? Theme.alpha(Theme.fgPrimaryContainer, 0.8) : Theme.fgSurfaceVariant
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 9
+                                            }
+                                        }
+                                        MouseArea {
+                                            id: scrStyleM
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onEntered: Core.playSound("hover", 0)
+                                            onClicked: {
+                                                Core.dispatch("sound.setScrollOptions", { style: scrStyleCard.modelData.id });
+                                                Core.playSound("scrollWheel", 1.0);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2x2 grid: Clickiness, Decay, Direction pitch, Speed accent
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: 14
+                            rowSpacing: 8
+
+                            // Clickiness
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text { text: "Clickiness (Soft ↔ Razor)"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    Text {
+                                        text: Math.round(root.scrollClickiness * 100) + "%"
+                                        color: Math.abs(root.scrollClickiness - 0.78) > 0.015 ? Theme.primary : Theme.fgSurfaceVariant
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                                M3ESlider {
+                                    id: scrClickSlider
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 22
+                                    from: 0.0; to: 1.0; stepSize: 0.05
+                                    value: root.scrollClickiness
+                                    playDragSound: false
+                                    onMoved: {
+                                        Core.dispatch("sound.setScrollOptions", { clickiness: value });
+                                        root.previewThrottled("scrollWheel", 1.0);
+                                    }
+                                    Binding {
+                                        target: scrClickSlider
+                                        property: "value"
+                                        value: root.scrollClickiness
+                                        when: !scrClickSlider.pressed
+                                    }
+                                }
+                            }
+
+                            // Decay
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text { text: "Decay (Dry ↔ Resonant)"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    Text {
+                                        text: Math.round(root.scrollDecay * 100) + "%"
+                                        color: Math.abs(root.scrollDecay - 0.22) > 0.015 ? Theme.primary : Theme.fgSurfaceVariant
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                                M3ESlider {
+                                    id: scrDecaySlider
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 22
+                                    from: 0.0; to: 1.0; stepSize: 0.05
+                                    value: root.scrollDecay
+                                    playDragSound: false
+                                    onMoved: {
+                                        Core.dispatch("sound.setScrollOptions", { decay: value });
+                                        root.previewThrottled("scrollWheel", 1.0);
+                                    }
+                                    Binding {
+                                        target: scrDecaySlider
+                                        property: "value"
+                                        value: root.scrollDecay
+                                        when: !scrDecaySlider.pressed
+                                    }
+                                }
+                            }
+
+                            // Direction pitch separation
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text { text: "Up / down pitch (Uniform ↔ ↑↓)"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    Text {
+                                        text: Math.round(root.scrollDirPitch * 100) + "%"
+                                        color: Math.abs(root.scrollDirPitch - 0.35) > 0.015 ? Theme.primary : Theme.fgSurfaceVariant
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                                M3ESlider {
+                                    id: scrDirSlider
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 22
+                                    from: 0.0; to: 1.0; stepSize: 0.05
+                                    value: root.scrollDirPitch
+                                    playDragSound: false
+                                    onMoved: {
+                                        Core.dispatch("sound.setScrollOptions", { directionPitch: value });
+                                        root._scrollDirPreviewUp = !root._scrollDirPreviewUp;
+                                        root.previewThrottled("scrollWheel", root._scrollDirPreviewUp ? 1.0 : -1.0);
+                                    }
+                                    Binding {
+                                        target: scrDirSlider
+                                        property: "value"
+                                        value: root.scrollDirPitch
+                                        when: !scrDirSlider.pressed
+                                    }
+                                }
+                            }
+
+                            // Speed accent
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text { text: "Fast-spin accent (Steady ↔ Dynamic)"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    Text {
+                                        text: Math.round(root.scrollSpeedAccent * 100) + "%"
+                                        color: Math.abs(root.scrollSpeedAccent - 0.45) > 0.015 ? Theme.primary : Theme.fgSurfaceVariant
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                                M3ESlider {
+                                    id: scrSpeedSlider
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 22
+                                    from: 0.0; to: 1.0; stepSize: 0.05
+                                    value: root.scrollSpeedAccent
+                                    playDragSound: false
+                                    onMoved: {
+                                        Core.dispatch("sound.setScrollOptions", { speedAccent: value });
+                                        root.previewThrottled("scrollWheel", 1.85);
+                                    }
+                                    Binding {
+                                        target: scrSpeedSlider
+                                        property: "value"
+                                        value: root.scrollSpeedAccent
+                                        when: !scrSpeedSlider.pressed
+                                    }
+                                }
+                            }
+                        }
+
+                        // Horizontal wheel toggle + Up / Down / Spin test buttons
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Text {
+                                text: "Horizontal / tilt wheel"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                            }
+
+                            TogglePill {
+                                checked: root.scrollHorizontal
+                                onToggled: Core.dispatch("sound.setScrollOptions", { horizontal: !root.scrollHorizontal })
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Repeater {
+                                model: [
+                                    { label: "↑ Up",   act: "up" },
+                                    { label: "↓ Down", act: "down" },
+                                    { label: "Spin",   act: "spin" }
+                                ]
+                                delegate: Rectangle {
+                                    id: sScrBtn
+                                    required property var modelData
+                                    Layout.preferredHeight: 26
+                                    Layout.preferredWidth: sScrLbl.implicitWidth + 16
+                                    radius: 13
+                                    opacity: root.enabledVal ? 1.0 : 0.45
+                                    color: sScrM.containsMouse ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                    Text {
+                                        id: sScrLbl
+                                        anchors.centerIn: parent
+                                        text: sScrBtn.modelData.label
+                                        color: sScrM.containsMouse ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 10
+                                        font.weight: Font.Medium
+                                    }
+                                    MouseArea {
+                                        id: sScrM
+                                        anchors.fill: parent
+                                        enabled: root.enabledVal
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onEntered: Core.playSound("hover", 0)
+                                        onClicked: {
+                                            if (sScrBtn.modelData.act === "up") Core.playSound("scrollWheel", 1.0);
+                                            else if (sScrBtn.modelData.act === "down") Core.playSound("scrollWheel", -1.0);
+                                            else root.previewScrollSpin();
+                                        }
+                                    }
                                 }
                             }
                         }
