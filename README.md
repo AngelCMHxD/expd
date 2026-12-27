@@ -31,7 +31,7 @@ cmake --install build
 
 ### Optional dependencies
 
-- `awww`: animated wallpaper daemon support
+- `awww`: optional low-RAM animated wallpaper backend
 - `fprintd`: fingerprint unlock support
 - `gnome-online-accounts` + `gnome-online-accounts-gtk`: Google Calendar sync
 - `polkit`: authentication agent support
