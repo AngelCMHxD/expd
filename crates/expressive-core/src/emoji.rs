@@ -211,21 +211,26 @@ pub fn has_wtype() -> bool {
 }
 
 use crate::clipboard::{wl_copy_bytes, wl_copy_clear, ClipboardEntry, ClipboardHandle};
-use std::sync::LazyLock;
-use std::time::Duration;
+use std::sync::{Condvar, LazyLock};
+use std::time::{Duration, Instant};
 
 struct PasteRestoreState {
     generation: u64,
+    ready_generation: u64,
     saved: Option<ClipboardEntry>,
     restore_pending: bool,
 }
 
-static PASTE_STATE: LazyLock<Mutex<PasteRestoreState>> = LazyLock::new(|| {
-    Mutex::new(PasteRestoreState {
-        generation: 0,
-        saved: None,
-        restore_pending: false,
-    })
+static PASTE_STATE: LazyLock<(Mutex<PasteRestoreState>, Condvar)> = LazyLock::new(|| {
+    (
+        Mutex::new(PasteRestoreState {
+            generation: 0,
+            ready_generation: 0,
+            saved: None,
+            restore_pending: false,
+        }),
+        Condvar::new(),
+    )
 });
 
 fn restore_clipboard_entry(entry: Option<ClipboardEntry>) {
@@ -253,16 +258,26 @@ pub fn prepare_paste(ch: &str, clipboard: &Arc<ClipboardHandle>) {
         return;
     }
     let emoji_bytes = ch.as_bytes().to_vec();
-    if let Ok(mut st) = PASTE_STATE.lock() {
+    let my_gen = {
+        let Ok(mut st) = PASTE_STATE.0.lock() else {
+            return;
+        };
         st.generation = st.generation.wrapping_add(1);
         if !st.restore_pending {
             st.saved = clipboard.latest_entry();
             st.restore_pending = true;
         }
-    }
-    clipboard.suppress_watch_for(Duration::from_millis(650));
+        st.generation
+    };
+    clipboard.suppress_watch_for(Duration::from_millis(800));
     std::thread::spawn(move || {
         let _ = wl_copy_bytes("text/plain;charset=utf-8", &emoji_bytes);
+        if let Ok(mut st) = PASTE_STATE.0.lock() {
+            if st.ready_generation < my_gen {
+                st.ready_generation = my_gen;
+            }
+            PASTE_STATE.1.notify_all();
+        }
     });
 }
 
@@ -270,28 +285,47 @@ pub fn type_emoji(ch: &str, clipboard: &Arc<ClipboardHandle>) {
     if ch.is_empty() {
         return;
     }
-    let my_gen = PASTE_STATE.lock().map(|s| s.generation).unwrap_or(0);
-    // Paste via Ctrl+V (works reliably across Chromium/Wayland Ozone, Electron,
-    // GTK, Qt, and XWayland where synthetic Unicode keysyms from `wtype -- <ch>`
-    // are dropped for non-BMP emojis).
-    let wtype_child = std::process::Command::new("wtype")
-        .args(["-M", "ctrl", "-k", "v", "-m", "ctrl"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok();
-
+    let my_gen = PASTE_STATE.0.lock().map(|s| s.generation).unwrap_or(0);
     let clip = Arc::clone(clipboard);
-    // Restore the user's original clipboard after the target app finishes reading
-    // the paste, unless another emoji pick superseded this generation.
+
+    // Wait briefly (if needed) for `wl-copy` to finish taking clipboard ownership
+    // before sending Ctrl+V via `wtype`, then restore the user's original clipboard.
     std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_millis(120);
+        if let Ok(mut st) = PASTE_STATE.0.lock() {
+            while st.ready_generation < my_gen {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                match PASTE_STATE.1.wait_timeout(st, rem) {
+                    Ok((guard, res)) => {
+                        st = guard;
+                        if res.timed_out() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+
+        // Paste via Ctrl+V (works reliably across Chromium/Wayland Ozone, Electron,
+        // GTK, Qt, and XWayland where synthetic Unicode keysyms from `wtype -- <ch>`
+        // are dropped for non-BMP emojis).
+        let wtype_child = std::process::Command::new("wtype")
+            .args(["-M", "ctrl", "-k", "v", "-m", "ctrl"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok();
+
         if let Some(mut child) = wtype_child {
             let _ = child.wait();
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(220));
         let to_restore = {
-            let Ok(mut st) = PASTE_STATE.lock() else {
+            let Ok(mut st) = PASTE_STATE.0.lock() else {
                 return;
             };
             if st.generation != my_gen || !st.restore_pending {

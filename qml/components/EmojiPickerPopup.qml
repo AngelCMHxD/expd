@@ -26,6 +26,7 @@ LayerWindow {
     property string sessionBuffer: ""
     property bool closing: false
     property bool yieldingFocus: false
+    property bool closeAfterPaste: false
     property bool toneMenuOpen: false
     property string pendingSelectCh: ""
     property string lastPickedCh: ""
@@ -33,6 +34,8 @@ LayerWindow {
     property string activePasteBatch: ""
     property string hoveredKw: ""
     property string hoveredCh: ""
+    property var items: []
+    property bool _suppressGridUpdate: false
 
     readonly property var skinTones: [
         { id: "",             sample: "👋",   label: "Default" },
@@ -57,9 +60,8 @@ LayerWindow {
     ]
 
     readonly property var resultsObj: Core.emojiResults || ({ items: [], recent: [], total: 0 })
-    readonly property var items: (resultsObj.items && resultsObj.items.length !== undefined) ? resultsObj.items : []
     readonly property var recentItems: (resultsObj.recent && resultsObj.recent.length !== undefined) ? resultsObj.recent : []
-    readonly property bool showRecentSection: activeCategory === "all" && query.trim().length === 0 && recentItems.length > 0
+    readonly property bool showRecentSection: activeCategory === "all" && query.trim().length === 0 && recentModel.count > 0
     readonly property int totalCount: Number(resultsObj.total || items.length)
     readonly property bool hasWtype: Boolean(resultsObj.hasWtype)
     readonly property string activeSkinTone: String(resultsObj.skinTone || "")
@@ -71,7 +73,58 @@ LayerWindow {
     }
     readonly property int cols: 8
 
+    ListModel { id: recentModel }
+
+    function syncRecentModel(rawList) {
+        const list = (rawList && rawList.length !== undefined) ? rawList : [];
+        for (let i = recentModel.count - 1; i >= list.length; i--) {
+            recentModel.remove(i);
+        }
+        for (let i = 0; i < list.length; i++) {
+            const it = list[i];
+            const ch = String((it && it.ch) || "");
+            const kw = String((it && it.kw) || "");
+            const cnt = Number((it && it.count) || 0);
+            if (i >= recentModel.count) {
+                recentModel.append({ ch: ch, kw: kw, count: cnt });
+            } else {
+                const row = recentModel.get(i);
+                if (row.ch !== ch) recentModel.setProperty(i, "ch", ch);
+                if (row.kw !== kw) recentModel.setProperty(i, "kw", kw);
+                if (row.count !== cnt) recentModel.setProperty(i, "count", cnt);
+            }
+        }
+    }
+
+    function sameItemList(a, b) {
+        if (!a || !b || a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+            if (!a[i] || !b[i] || a[i].ch !== b[i].ch) return false;
+        }
+        return true;
+    }
+
+    onResultsObjChanged: {
+        syncRecentModel(resultsObj.recent);
+        const nextItems = (resultsObj.items && resultsObj.items.length !== undefined) ? resultsObj.items : [];
+        if (_suppressGridUpdate) {
+            _suppressGridUpdate = false;
+            // Only replace GridView model if the visible emoji set/order actually changed;
+            // avoids destroying delegates and flickering on every emoji pick.
+            if (items.length > 0 && sameItemList(items, nextItems)) {
+                return;
+            }
+            if (items.length > 0) {
+                return;
+            }
+        }
+        if (!sameItemList(items, nextItems)) {
+            items = nextItems;
+        }
+    }
+
     function runSearch() {
+        _suppressGridUpdate = false;
         Core.dispatch("emoji.search", { query: query, category: activeCategory });
     }
 
@@ -111,14 +164,19 @@ LayerWindow {
         activePasteBatch = batch;
         lastPickedCh = batch;
         Core.dispatch("emoji.preparePaste", { ch: batch });
-        yieldDelayTimer.restart();
+        yieldingFocus = true;
+        typeSendTimer.restart();
     }
 
     function closeAnimated() {
         if (closing) return;
+        // If a paste is mid-flight, wait for focusRestoreTimer so we never abort Ctrl+V (ported from v1 4cea223).
+        if (yieldingFocus) {
+            closeAfterPaste = true;
+            return;
+        }
         closing = true;
-        pasteCoalesceTimer.stop();
-        if (pendingPasteBuffer.length > 0 && hasWtype && !yieldingFocus) {
+        if (pendingPasteBuffer.length > 0 && hasWtype) {
             const batch = pendingPasteBuffer;
             pendingPasteBuffer = "";
             activePasteBatch = batch;
@@ -126,7 +184,6 @@ LayerWindow {
             yieldingFocus = true;
             typeSendTimer.restart();
         } else {
-            yieldDelayTimer.stop();
             typeSendTimer.stop();
             focusRestoreTimer.stop();
             yieldingFocus = false;
@@ -137,18 +194,19 @@ LayerWindow {
 
     function pickEmoji(ch, fromKeyboard) {
         if (!ch) return;
+        _suppressGridUpdate = true;
         pendingSelectCh = ch;
         Core.dispatch("emoji.pick", { ch: ch, query: query, category: activeCategory });
         if (hasWtype) {
-            pendingPasteBuffer += ch;
-            lastPickedCh = pendingPasteBuffer;
-            if (fromKeyboard) {
-                // Keep exclusive keyboard focus while rapid Enter presses accumulate
-                // so a fast second/third Enter never leaks through to the chat app.
-                pasteCoalesceTimer.restart();
+            if (yieldingFocus) {
+                pendingPasteBuffer += ch;
+                lastPickedCh = ch;
             } else {
-                pasteCoalesceTimer.stop();
-                flushPendingPaste();
+                activePasteBatch = ch;
+                lastPickedCh = ch;
+                Core.dispatch("emoji.preparePaste", { ch: ch });
+                yieldingFocus = true;
+                typeSendTimer.restart();
             }
         } else {
             lastPickedCh = ch;
@@ -167,6 +225,10 @@ LayerWindow {
     }
 
     Component.onCompleted: {
+        syncRecentModel(resultsObj.recent);
+        if (resultsObj.items && resultsObj.items.length > 0) {
+            items = resultsObj.items;
+        }
         runSearch();
         card.opacity = 0.0;
         card.scale = 0.90;
@@ -181,26 +243,11 @@ LayerWindow {
         onTriggered: searchInput.forceActiveFocus()
     }
 
-    Timer {
-        id: pasteCoalesceTimer
-        interval: 220
-        repeat: false
-        onTriggered: emojiWin.flushPendingPaste()
-    }
-
-    Timer {
-        id: yieldDelayTimer
-        interval: 15
-        repeat: false
-        onTriggered: {
-            emojiWin.yieldingFocus = true;
-            typeSendTimer.restart();
-        }
-    }
-
+    // Match v1 (4cea223) timings: 40ms yield gives Umbriel time to return keyboard
+    // focus to the underlying window, and 35ms lets Ctrl+V land before reclaiming focus.
     Timer {
         id: typeSendTimer
-        interval: 20
+        interval: 40
         repeat: false
         onTriggered: {
             Core.dispatch("emoji.type", { ch: emojiWin.activePasteBatch });
@@ -210,14 +257,17 @@ LayerWindow {
 
     Timer {
         id: focusRestoreTimer
-        interval: 25
+        interval: 35
         repeat: false
         onTriggered: {
             emojiWin.yieldingFocus = false;
-            if (!emojiWin.closing) {
+            if (emojiWin.closeAfterPaste) {
+                emojiWin.closeAfterPaste = false;
+                emojiWin.closeAnimated();
+            } else if (!emojiWin.closing) {
                 searchInput.forceActiveFocus();
                 if (emojiWin.pendingPasteBuffer.length > 0) {
-                    pasteCoalesceTimer.restart();
+                    emojiWin.flushPendingPaste();
                 }
             }
         }
@@ -528,10 +578,12 @@ LayerWindow {
                     columnSpacing: 0
 
                     Repeater {
-                        model: emojiWin.recentItems
+                        model: recentModel
                         delegate: Item {
                             id: recCell
-                            required property var modelData
+                            required property string ch
+                            required property string kw
+                            required property int count
                             width: Math.floor((card.width - 32) / emojiWin.cols)
                             height: 38
 
@@ -546,7 +598,7 @@ LayerWindow {
 
                             Text {
                                 anchors.centerIn: parent
-                                text: String((recCell.modelData && recCell.modelData.ch) || "")
+                                text: recCell.ch
                                 font.pixelSize: 20
                                 scale: recM.pressed ? 0.86 : (recM.containsMouse ? 1.12 : 1.0)
                                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
@@ -558,12 +610,10 @@ LayerWindow {
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onEntered: {
-                                    emojiWin.hoveredCh = String((recCell.modelData && recCell.modelData.ch) || "");
-                                    const cnt = Number((recCell.modelData && recCell.modelData.count) || 0);
-                                    const kw = String((recCell.modelData && recCell.modelData.kw) || "");
-                                    emojiWin.hoveredKw = (cnt > 0 ? ("Used " + cnt + "× · ") : "") + kw;
+                                    emojiWin.hoveredCh = recCell.ch;
+                                    emojiWin.hoveredKw = (recCell.count > 0 ? ("Used " + recCell.count + "× · ") : "") + recCell.kw;
                                 }
-                                onClicked: emojiWin.pickEmoji(String((recCell.modelData && recCell.modelData.ch) || ""))
+                                onClicked: emojiWin.pickEmoji(recCell.ch, false)
                             }
                         }
                     }
@@ -762,6 +812,7 @@ LayerWindow {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 emojiWin.toneMenuOpen = false;
+                                emojiWin._suppressGridUpdate = false;
                                 Core.dispatch("emoji.setSkinTone", {
                                     tone: toneOpt.modelData.id,
                                     query: emojiWin.query,

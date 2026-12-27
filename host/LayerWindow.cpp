@@ -247,9 +247,17 @@ void LayerWindow::setKeyboardFocus(const QString &v)
     if (m_keyboardFocus == v) return;
     m_keyboardFocus = v;
     if (m_complete) {
-        applyLayerShell();
-        if (isVisible()) {
-            requestUpdate();
+        if (auto *lsw = LayerShellQt::Window::get(this)) {
+            if (m_keyboardFocus == QLatin1String("exclusive")) {
+                lsw->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityExclusive);
+            } else if (m_keyboardFocus == QLatin1String("ondemand")) {
+                lsw->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityOnDemand);
+            } else {
+                lsw->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+            }
+            if (isVisible()) {
+                requestUpdate();
+            }
         }
     }
     emit layoutPropsChanged();
