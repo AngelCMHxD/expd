@@ -170,7 +170,7 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "ipc") {
         const QString cmd = doc.object().value(QStringLiteral("command")).toString();
         if (cmd == QLatin1String("quit")) {
-            QGuiApplication::quit();
+            QCoreApplication::exit(0);
         } else {
             emit ipcCommand(cmd);
         }
@@ -563,5 +563,5 @@ void ShellBridge::restartShell() const
 
 void ShellBridge::quit() const
 {
-    QGuiApplication::quit();
+    QCoreApplication::exit(0);
 }
