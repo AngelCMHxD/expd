@@ -35,6 +35,274 @@ pub struct EmojiSearchResult {
     pub recent: Vec<RecentEmoji>,
     pub items: Vec<EmojiItem>,
     pub total: usize,
+    pub has_wtype: bool,
+    pub skin_tone: String,
+}
+
+fn skin_tone_char(tone: &str) -> Option<char> {
+    match tone {
+        "light" => Some('\u{1F3FB}'),
+        "medium-light" => Some('\u{1F3FC}'),
+        "medium" => Some('\u{1F3FD}'),
+        "medium-dark" => Some('\u{1F3FE}'),
+        "dark" => Some('\u{1F3FF}'),
+        _ => None,
+    }
+}
+
+fn normalize_tone_id(tone: &str) -> String {
+    match tone.trim() {
+        "light" | "medium-light" | "medium" | "medium-dark" | "dark" => tone.trim().to_string(),
+        _ => String::new(),
+    }
+}
+
+fn is_skin_tone_modifier(c: char) -> bool {
+    matches!(c as u32, 0x1F3FB..=0x1F3FF)
+}
+
+fn is_emoji_modifier_base(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x261D
+            | 0x26F9
+            | 0x270A..=0x270D
+            | 0x1F385
+            | 0x1F3C2..=0x1F3C4
+            | 0x1F3C7
+            | 0x1F3CA..=0x1F3CC
+            | 0x1F442..=0x1F443
+            | 0x1F446..=0x1F450
+            | 0x1F466..=0x1F478
+            | 0x1F47C
+            | 0x1F481..=0x1F483
+            | 0x1F485..=0x1F487
+            | 0x1F48F
+            | 0x1F491
+            | 0x1F4AA
+            | 0x1F574..=0x1F575
+            | 0x1F57A
+            | 0x1F590
+            | 0x1F595..=0x1F596
+            | 0x1F645..=0x1F647
+            | 0x1F64B..=0x1F64F
+            | 0x1F6A3
+            | 0x1F6B4..=0x1F6B6
+            | 0x1F6C0
+            | 0x1F6CC
+            | 0x1F90C
+            | 0x1F90F
+            | 0x1F918..=0x1F91F
+            | 0x1F926
+            | 0x1F930..=0x1F939
+            | 0x1F93C..=0x1F93E
+            | 0x1F977
+            | 0x1F9B5..=0x1F9B6
+            | 0x1F9B8..=0x1F9B9
+            | 0x1F9BB
+            | 0x1F9CD..=0x1F9CF
+            | 0x1F9D1..=0x1F9DD
+            | 0x1FAC3..=0x1FAC5
+            | 0x1FAF0..=0x1FAF8
+    )
+}
+
+fn apply_skin_tone(ch: &str, tone: &str) -> String {
+    let Some(mod_ch) = skin_tone_char(tone) else {
+        return ch.to_string();
+    };
+    if ch.chars().any(is_skin_tone_modifier) {
+        return ch.to_string();
+    }
+    let mut chars = ch.chars();
+    let Some(first) = chars.next() else {
+        return ch.to_string();
+    };
+    if !is_emoji_modifier_base(first as u32) {
+        return ch.to_string();
+    }
+    let rest: Vec<char> = chars.collect();
+    // Skip multi-person ZWJ sequences (e.g. family/handshake with multiple people) that break with single modifier
+    let zwj_count = rest.iter().filter(|&&c| c == '\u{200D}').count();
+    if zwj_count > 1 {
+        return ch.to_string();
+    }
+    let mut out = String::with_capacity(ch.len() + 4);
+    out.push(first);
+    let mut idx = 0;
+    // Replace immediate VS16 (U+FE0F) with the skin tone modifier
+    if rest.first() == Some(&'\u{FE0F}') {
+        idx = 1;
+    }
+    out.push(mod_ch);
+    for &c in &rest[idx..] {
+        out.push(c);
+    }
+    out
+}
+
+fn strip_skin_tone(ch: &str) -> String {
+    if !ch.chars().any(is_skin_tone_modifier) {
+        return ch.to_string();
+    }
+    // Check if stripping matches a base catalog entry (including VS16 variants like ✌️)
+    let stripped: String = ch.chars().filter(|&c| !is_skin_tone_modifier(c)).collect();
+    let all = catalog();
+    if all.iter().any(|e| e.ch == stripped) {
+        return stripped;
+    }
+    let mut chars = stripped.chars();
+    if let Some(first) = chars.next() {
+        let mut with_vs16 = String::with_capacity(stripped.len() + 3);
+        with_vs16.push(first);
+        with_vs16.push('\u{FE0F}');
+        for c in chars {
+            with_vs16.push(c);
+        }
+        if all.iter().any(|e| e.ch == with_vs16) {
+            return with_vs16;
+        }
+    }
+    stripped
+}
+
+fn prefs_path() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("expd")
+        .join("emoji-prefs.json")
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct EmojiPrefs {
+    #[serde(default)]
+    skin_tone: String,
+}
+
+fn load_prefs() -> EmojiPrefs {
+    let Ok(raw) = std::fs::read_to_string(prefs_path()) else {
+        return EmojiPrefs::default();
+    };
+    let mut prefs = serde_json::from_str::<EmojiPrefs>(&raw).unwrap_or_default();
+    prefs.skin_tone = normalize_tone_id(&prefs.skin_tone);
+    prefs
+}
+
+fn save_prefs(prefs: &EmojiPrefs) {
+    let p = prefs_path();
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(prefs) {
+        let _ = std::fs::write(p, json);
+    }
+}
+
+pub fn has_wtype() -> bool {
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let p = dir.join("wtype");
+            if p.is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+use crate::clipboard::{wl_copy_bytes, wl_copy_clear, ClipboardEntry, ClipboardHandle};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+struct PasteRestoreState {
+    generation: u64,
+    saved: Option<ClipboardEntry>,
+    restore_pending: bool,
+}
+
+static PASTE_STATE: LazyLock<Mutex<PasteRestoreState>> = LazyLock::new(|| {
+    Mutex::new(PasteRestoreState {
+        generation: 0,
+        saved: None,
+        restore_pending: false,
+    })
+});
+
+fn restore_clipboard_entry(entry: Option<ClipboardEntry>) {
+    match entry {
+        Some(e) if e.is_image => {
+            let p = e.image_path.trim_start_matches("file://");
+            if let Ok(bytes) = std::fs::read(p) {
+                let _ = wl_copy_bytes(&e.mime, &bytes);
+            }
+        }
+        Some(e) => {
+            let _ = wl_copy_bytes("text/plain;charset=utf-8", e.text.as_bytes());
+        }
+        None => {
+            let _ = wl_copy_clear();
+        }
+    }
+}
+
+/// Snapshot the user's latest clipboard entry from memory (zero Wayland IPC,
+/// never blocks the UI thread) and place the chosen emoji on the clipboard via
+/// `wl-copy` on a background thread while suppressing clipboard history updates.
+pub fn prepare_paste(ch: &str, clipboard: &Arc<ClipboardHandle>) {
+    if ch.is_empty() {
+        return;
+    }
+    let emoji_bytes = ch.as_bytes().to_vec();
+    if let Ok(mut st) = PASTE_STATE.lock() {
+        st.generation = st.generation.wrapping_add(1);
+        if !st.restore_pending {
+            st.saved = clipboard.latest_entry();
+            st.restore_pending = true;
+        }
+    }
+    clipboard.suppress_watch_for(Duration::from_millis(650));
+    std::thread::spawn(move || {
+        let _ = wl_copy_bytes("text/plain;charset=utf-8", &emoji_bytes);
+    });
+}
+
+pub fn type_emoji(ch: &str, clipboard: &Arc<ClipboardHandle>) {
+    if ch.is_empty() {
+        return;
+    }
+    let my_gen = PASTE_STATE.lock().map(|s| s.generation).unwrap_or(0);
+    // Paste via Ctrl+V (works reliably across Chromium/Wayland Ozone, Electron,
+    // GTK, Qt, and XWayland where synthetic Unicode keysyms from `wtype -- <ch>`
+    // are dropped for non-BMP emojis).
+    let wtype_child = std::process::Command::new("wtype")
+        .args(["-M", "ctrl", "-k", "v", "-m", "ctrl"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok();
+
+    let clip = Arc::clone(clipboard);
+    // Restore the user's original clipboard after the target app finishes reading
+    // the paste, unless another emoji pick superseded this generation.
+    std::thread::spawn(move || {
+        if let Some(mut child) = wtype_child {
+            let _ = child.wait();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let to_restore = {
+            let Ok(mut st) = PASTE_STATE.lock() else {
+                return;
+            };
+            if st.generation != my_gen || !st.restore_pending {
+                return;
+            }
+            st.restore_pending = false;
+            st.saved.take()
+        };
+        clip.suppress_watch_for(Duration::from_millis(500));
+        restore_clipboard_entry(to_restore);
+    });
 }
 
 fn extra_aliases(ch: &str) -> &'static str {
@@ -285,13 +553,31 @@ fn save_usage(map: &HashMap<String, u32>) {
 
 pub struct EmojiHandle {
     usage: Mutex<HashMap<String, u32>>,
+    skin_tone: Mutex<String>,
 }
 
 impl EmojiHandle {
     pub fn new() -> Arc<Self> {
+        let prefs = load_prefs();
         Arc::new(Self {
             usage: Mutex::new(load_usage()),
+            skin_tone: Mutex::new(prefs.skin_tone),
         })
+    }
+
+    pub fn set_skin_tone(&self, tone: &str) {
+        let norm = normalize_tone_id(tone);
+        if let Ok(mut g) = self.skin_tone.lock() {
+            *g = norm.clone();
+        }
+        save_prefs(&EmojiPrefs { skin_tone: norm });
+    }
+
+    pub fn skin_tone(&self) -> String {
+        self.skin_tone
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     pub fn record_recent(&self, ch: &str) {
@@ -299,13 +585,14 @@ impl EmojiHandle {
         if s.is_empty() {
             return;
         }
+        let key = strip_skin_tone(s);
         if let Ok(mut g) = self.usage.lock() {
-            *g.entry(s.to_string()).or_insert(0) += 1;
+            *g.entry(key).or_insert(0) += 1;
             save_usage(&g);
         }
     }
 
-    fn recent_sorted(&self, all: &[EmojiItem]) -> Vec<RecentEmoji> {
+    fn recent_sorted(&self, all: &[EmojiItem], tone: &str) -> Vec<RecentEmoji> {
         let usage = self.usage.lock().map(|g| g.clone()).unwrap_or_default();
         if usage.is_empty() {
             return Vec::new();
@@ -319,7 +606,12 @@ impl EmojiHandle {
                     .find(|e| e.ch == ch)
                     .map(|e| e.kw.clone())
                     .unwrap_or_default();
-                RecentEmoji { ch, kw, count }
+                let display_ch = apply_skin_tone(&ch, tone);
+                RecentEmoji {
+                    ch: display_ch,
+                    kw,
+                    count,
+                }
             })
             .collect();
         out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.ch.cmp(&b.ch)));
@@ -334,7 +626,8 @@ impl EmojiHandle {
             if c.is_empty() { "all".to_string() } else { c }
         };
         let all = catalog();
-        let recent = self.recent_sorted(all);
+        let tone = self.skin_tone();
+        let recent = self.recent_sorted(all, &tone);
         let usage_map = self.usage.lock().map(|g| g.clone()).unwrap_or_default();
 
         let tokens: Vec<&str> = q.split_whitespace().filter(|t| !t.is_empty()).collect();
@@ -385,7 +678,11 @@ impl EmojiHandle {
         let items = scored
             .into_iter()
             .take(MAX_RESULTS)
-            .map(|(_, _, _, e)| e.clone())
+            .map(|(_, _, _, e)| EmojiItem {
+                ch: apply_skin_tone(&e.ch, &tone),
+                kw: e.kw.clone(),
+                cat: e.cat,
+            })
             .collect();
 
         EmojiSearchResult {
@@ -394,6 +691,8 @@ impl EmojiHandle {
             recent,
             items,
             total,
+            has_wtype: has_wtype(),
+            skin_tone: tone,
         }
     }
 }

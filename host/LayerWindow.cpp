@@ -235,7 +235,12 @@ void LayerWindow::setKeyboardFocus(const QString &v)
 {
     if (m_keyboardFocus == v) return;
     m_keyboardFocus = v;
-    if (m_complete) applyLayerShell();
+    if (m_complete) {
+        applyLayerShell();
+        if (isVisible()) {
+            requestUpdate();
+        }
+    }
     emit layoutPropsChanged();
 }
 

@@ -17,7 +17,7 @@ LayerWindow {
     anchorRight: true
     exclusiveZone: -1
     layer: "overlay"
-    keyboardFocus: "exclusive"
+    keyboardFocus: yieldingFocus ? "none" : "exclusive"
     scope: "expressive-emoji"
 
     property string query: ""
@@ -25,8 +25,23 @@ LayerWindow {
     property int selectedIdx: 0
     property string sessionBuffer: ""
     property bool closing: false
+    property bool yieldingFocus: false
+    property bool toneMenuOpen: false
+    property string pendingSelectCh: ""
+    property string lastPickedCh: ""
+    property string pendingPasteBuffer: ""
+    property string activePasteBatch: ""
     property string hoveredKw: ""
     property string hoveredCh: ""
+
+    readonly property var skinTones: [
+        { id: "",             sample: "👋",   label: "Default" },
+        { id: "light",        sample: "👋🏻", label: "Light" },
+        { id: "medium-light", sample: "👋🏼", label: "Medium-Light" },
+        { id: "medium",       sample: "👋🏽", label: "Medium" },
+        { id: "medium-dark",  sample: "👋🏾", label: "Medium-Dark" },
+        { id: "dark",         sample: "👋🏿", label: "Dark" }
+    ]
 
     readonly property var categories: [
         { id: "all",        icon: "All", tip: "All" },
@@ -46,6 +61,14 @@ LayerWindow {
     readonly property var recentItems: (resultsObj.recent && resultsObj.recent.length !== undefined) ? resultsObj.recent : []
     readonly property bool showRecentSection: activeCategory === "all" && query.trim().length === 0 && recentItems.length > 0
     readonly property int totalCount: Number(resultsObj.total || items.length)
+    readonly property bool hasWtype: Boolean(resultsObj.hasWtype)
+    readonly property string activeSkinTone: String(resultsObj.skinTone || "")
+    readonly property string activeSkinToneSample: {
+        for (let i = 0; i < skinTones.length; i++) {
+            if (skinTones[i].id === activeSkinTone) return skinTones[i].sample;
+        }
+        return "👋";
+    }
     readonly property int cols: 8
 
     function runSearch() {
@@ -53,33 +76,85 @@ LayerWindow {
     }
 
     onQueryChanged: {
+        pendingSelectCh = "";
         selectedIdx = 0;
         runSearch();
         emojiGrid.positionViewAtBeginning();
     }
 
     onActiveCategoryChanged: {
+        pendingSelectCh = "";
         selectedIdx = 0;
         runSearch();
         emojiGrid.positionViewAtBeginning();
     }
 
     onItemsChanged: {
+        if (pendingSelectCh.length > 0) {
+            const target = pendingSelectCh;
+            pendingSelectCh = "";
+            for (let i = 0; i < items.length; i++) {
+                if (items[i] && String(items[i].ch) === target) {
+                    selectedIdx = i;
+                    emojiGrid.positionViewAtIndex(i, GridView.Contain);
+                    return;
+                }
+            }
+        }
         if (selectedIdx >= items.length) selectedIdx = 0;
+    }
+
+    function flushPendingPaste() {
+        if (pendingPasteBuffer.length === 0 || yieldingFocus) return;
+        const batch = pendingPasteBuffer;
+        pendingPasteBuffer = "";
+        activePasteBatch = batch;
+        lastPickedCh = batch;
+        Core.dispatch("emoji.preparePaste", { ch: batch });
+        yieldDelayTimer.restart();
     }
 
     function closeAnimated() {
         if (closing) return;
         closing = true;
+        pasteCoalesceTimer.stop();
+        if (pendingPasteBuffer.length > 0 && hasWtype && !yieldingFocus) {
+            const batch = pendingPasteBuffer;
+            pendingPasteBuffer = "";
+            activePasteBatch = batch;
+            Core.dispatch("emoji.preparePaste", { ch: batch });
+            yieldingFocus = true;
+            typeSendTimer.restart();
+        } else {
+            yieldDelayTimer.stop();
+            typeSendTimer.stop();
+            focusRestoreTimer.stop();
+            yieldingFocus = false;
+        }
         openAnim.stop();
         closeAnim.restart();
     }
 
-    function pickEmoji(ch) {
+    function pickEmoji(ch, fromKeyboard) {
         if (!ch) return;
+        pendingSelectCh = ch;
         Core.dispatch("emoji.pick", { ch: ch, query: query, category: activeCategory });
-        sessionBuffer += ch;
-        Core.copyToClipboard(sessionBuffer);
+        if (hasWtype) {
+            pendingPasteBuffer += ch;
+            lastPickedCh = pendingPasteBuffer;
+            if (fromKeyboard) {
+                // Keep exclusive keyboard focus while rapid Enter presses accumulate
+                // so a fast second/third Enter never leaks through to the chat app.
+                pasteCoalesceTimer.restart();
+            } else {
+                pasteCoalesceTimer.stop();
+                flushPendingPaste();
+            }
+        } else {
+            lastPickedCh = ch;
+            sessionBuffer += ch;
+            Core.copyToClipboard(sessionBuffer);
+        }
         copiedBadgeTimer.restart();
         copiedBadge.visible = true;
     }
@@ -88,7 +163,7 @@ LayerWindow {
         if (items.length === 0) return;
         const idx = Math.max(0, Math.min(items.length - 1, selectedIdx));
         const it = items[idx];
-        if (it && it.ch) pickEmoji(String(it.ch));
+        if (it && it.ch) pickEmoji(String(it.ch), true);
     }
 
     Component.onCompleted: {
@@ -104,6 +179,48 @@ LayerWindow {
         id: focusTimer
         interval: 30
         onTriggered: searchInput.forceActiveFocus()
+    }
+
+    Timer {
+        id: pasteCoalesceTimer
+        interval: 220
+        repeat: false
+        onTriggered: emojiWin.flushPendingPaste()
+    }
+
+    Timer {
+        id: yieldDelayTimer
+        interval: 15
+        repeat: false
+        onTriggered: {
+            emojiWin.yieldingFocus = true;
+            typeSendTimer.restart();
+        }
+    }
+
+    Timer {
+        id: typeSendTimer
+        interval: 20
+        repeat: false
+        onTriggered: {
+            Core.dispatch("emoji.type", { ch: emojiWin.activePasteBatch });
+            focusRestoreTimer.restart();
+        }
+    }
+
+    Timer {
+        id: focusRestoreTimer
+        interval: 25
+        repeat: false
+        onTriggered: {
+            emojiWin.yieldingFocus = false;
+            if (!emojiWin.closing) {
+                searchInput.forceActiveFocus();
+                if (emojiWin.pendingPasteBuffer.length > 0) {
+                    pasteCoalesceTimer.restart();
+                }
+            }
+        }
     }
 
     Timer {
@@ -198,13 +315,51 @@ LayerWindow {
                     Text {
                         id: cbTxt
                         anchors.centerIn: parent
-                        text: "Copied " + emojiWin.sessionBuffer
+                        text: emojiWin.hasWtype ? ("Inserted " + emojiWin.lastPickedCh) : ("Copied " + emojiWin.sessionBuffer)
                         color: Theme.fgPrimaryContainer
                         font.family: Theme.fontSans
                         font.pixelSize: 10
                         font.weight: Font.DemiBold
                         elide: Text.ElideLeft
                         width: Math.min(implicitWidth, 120)
+                    }
+                }
+
+                // Skin tone dropdown trigger
+                Rectangle {
+                    id: toneBtn
+                    Layout.preferredHeight: 26
+                    Layout.preferredWidth: toneRow.implicitWidth + 14
+                    radius: 13
+                    color: emojiWin.toneMenuOpen
+                        ? Theme.primaryContainer
+                        : (toneBtnM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    border.width: 1
+                    border.color: emojiWin.toneMenuOpen ? Theme.primary : Theme.glassBorder
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                    RowLayout {
+                        id: toneRow
+                        anchors.centerIn: parent
+                        spacing: 4
+                        Text {
+                            text: emojiWin.activeSkinToneSample
+                            font.pixelSize: 13
+                        }
+                        Text {
+                            text: emojiWin.toneMenuOpen ? "▴" : "▾"
+                            color: emojiWin.toneMenuOpen ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 10
+                        }
+                    }
+
+                    MouseArea {
+                        id: toneBtnM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: emojiWin.toneMenuOpen = !emojiWin.toneMenuOpen
                     }
                 }
 
@@ -266,9 +421,9 @@ LayerWindow {
                         clip: true
                         onTextChanged: emojiWin.query = text
 
-                        Keys.onEscapePressed: emojiWin.closeAnimated()
-                        Keys.onReturnPressed: emojiWin.pickCurrent()
-                        Keys.onEnterPressed: emojiWin.pickCurrent()
+                        Keys.onEscapePressed: { if (emojiWin.toneMenuOpen) emojiWin.toneMenuOpen = false; else emojiWin.closeAnimated(); }
+                        Keys.onReturnPressed: event => { event.accepted = true; if (!event.isAutoRepeat) emojiWin.pickCurrent(); }
+                        Keys.onEnterPressed: event => { event.accepted = true; if (!event.isAutoRepeat) emojiWin.pickCurrent(); }
                         Keys.onRightPressed: {
                             if (emojiWin.items.length > 0 && cursorPosition === text.length) {
                                 emojiWin.selectedIdx = Math.min(emojiWin.items.length - 1, emojiWin.selectedIdx + 1);
@@ -511,7 +666,7 @@ LayerWindow {
                     Layout.fillWidth: true
                     text: {
                         const kw = emojiWin.hoveredKw || (emojiWin.items[emojiWin.selectedIdx] ? String(emojiWin.items[emojiWin.selectedIdx].kw) : "");
-                        return kw.length > 0 ? kw : "Click or press Enter to copy";
+                        return kw.length > 0 ? kw : (emojiWin.hasWtype ? "Click or press Enter to insert" : "Click or press Enter to copy");
                     }
                     color: Theme.fgSurfaceVariant
                     font.family: Theme.fontSans
@@ -523,6 +678,99 @@ LayerWindow {
                     color: Theme.alpha(Theme.fgSurfaceVariant, 0.7)
                     font.family: Theme.fontMono
                     font.pixelSize: 9
+                }
+            }
+        }
+
+        // Click-outside overlay to dismiss skin tone dropdown
+        MouseArea {
+            visible: emojiWin.toneMenuOpen
+            anchors.fill: parent
+            z: 20
+            onClicked: emojiWin.toneMenuOpen = false
+        }
+
+        // Floating skin tone dropdown menu
+        Rectangle {
+            id: toneMenu
+            visible: emojiWin.toneMenuOpen
+            z: 25
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.topMargin: 48
+            anchors.rightMargin: 44
+            width: 158
+            height: toneCol.implicitHeight + 12
+            radius: 16
+            color: Theme.surfaceContainerHighest
+            border.width: 1
+            border.color: Theme.glassBorder
+
+            ColumnLayout {
+                id: toneCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: 6
+                spacing: 2
+
+                Repeater {
+                    model: emojiWin.skinTones
+                    delegate: Rectangle {
+                        id: toneOpt
+                        required property var modelData
+                        readonly property bool selected: emojiWin.activeSkinTone === modelData.id
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 30
+                        radius: 10
+                        color: selected
+                            ? Theme.primaryContainer
+                            : (toneOptM.containsMouse ? Theme.alpha(Theme.fgSurface, 0.08) : "transparent")
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            spacing: 8
+                            Text {
+                                text: toneOpt.modelData.sample
+                                font.pixelSize: 15
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: toneOpt.modelData.label
+                                color: toneOpt.selected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: toneOpt.selected ? Font.DemiBold : Font.Normal
+                            }
+                            Text {
+                                visible: toneOpt.selected
+                                text: "✓"
+                                color: Theme.fgPrimaryContainer
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                            }
+                        }
+
+                        MouseArea {
+                            id: toneOptM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                emojiWin.toneMenuOpen = false;
+                                Core.dispatch("emoji.setSkinTone", {
+                                    tone: toneOpt.modelData.id,
+                                    query: emojiWin.query,
+                                    category: emojiWin.activeCategory
+                                });
+                                searchInput.forceActiveFocus();
+                            }
+                        }
+                    }
                 }
             }
         }

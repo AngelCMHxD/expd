@@ -433,7 +433,27 @@ QtObject {
             emojiWin.closeAnimated();
             return;
         }
-        const obj = createLazy("components/EmojiPickerPopup.qml", {});
+        let targetOut = "";
+        const umb = Core.umbriel || ({});
+        const wins = umb.windows || [];
+        for (let i = 0; i < wins.length; i++) {
+            const w = wins[i];
+            if (w && w.active && w.focused && w.output) {
+                targetOut = String(w.output);
+                break;
+            }
+        }
+        if (targetOut.length === 0) {
+            const wss = umb.workspaces || [];
+            for (let i = 0; i < wss.length; i++) {
+                const ws = wss[i];
+                if (ws && ws.focused && ws.output) {
+                    targetOut = String(ws.output);
+                    break;
+                }
+            }
+        }
+        const obj = createLazy("components/EmojiPickerPopup.qml", targetOut.length > 0 ? { targetScreenName: targetOut } : {});
         if (obj) {
             obj.closedDone.connect(() => {
                 if (shellRoot.emojiWin === obj) shellRoot.emojiWin = null;

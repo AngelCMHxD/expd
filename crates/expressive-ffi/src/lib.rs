@@ -2524,6 +2524,26 @@ pub extern "C" fn es_core_dispatch(
                 }
             }
         }
+        "emoji.preparePaste" => {
+            if let Some(ch) = payload.get("ch").and_then(Value::as_str) {
+                expressive_core::emoji::prepare_paste(ch, &core.clipboard);
+            }
+        }
+        "emoji.type" => {
+            if let Some(ch) = payload.get("ch").and_then(Value::as_str) {
+                expressive_core::emoji::type_emoji(ch, &core.clipboard);
+            }
+        }
+        "emoji.setSkinTone" => {
+            let tone = payload.get("tone").and_then(Value::as_str).unwrap_or("");
+            core.emoji.set_skin_tone(tone);
+            let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let cat = payload.get("category").and_then(Value::as_str).unwrap_or("all");
+            let res = core.emoji.search(q, cat);
+            if let Ok(v) = serde_json::to_value(res) {
+                core.sink.emit("emoji", &v);
+            }
+        }
         "capture.notify" => {
             let title = payload.get("title").and_then(Value::as_str).unwrap_or("Capture").to_string();
             let body = payload.get("body").and_then(Value::as_str).unwrap_or("").to_string();

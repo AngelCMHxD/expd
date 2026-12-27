@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::runtime::Handle;
 use tracing::{info, warn};
 use wl_clipboard_rs::copy::{MimeType as CopyMimeType, Options as CopyOptions, Source as CopySource};
@@ -95,6 +98,13 @@ fn now_epoch() -> u64 {
         .unwrap_or(0)
 }
 
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 fn format_bytes(n: usize) -> String {
     if n < 1024 {
         format!("{n} B")
@@ -115,9 +125,40 @@ fn read_limited(mut reader: impl Read, max_bytes: usize) -> Option<Vec<u8>> {
     Some(buf)
 }
 
+/// Write bytes to the Wayland clipboard via the external `wl-copy` binary so
+/// the multi-threaded Qt+Tokio `expd` process never calls `fork()`.
+pub fn wl_copy_bytes(mime: &str, bytes: &[u8]) -> bool {
+    let Ok(mut child) = Command::new("wl-copy")
+        .args(["--type", mime])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(bytes);
+    }
+    child.wait().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Clear the Wayland clipboard via the external `wl-copy --clear` binary.
+pub fn wl_copy_clear() -> bool {
+    Command::new("wl-copy")
+        .arg("--clear")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 struct ClipboardInner {
     entries: Mutex<Vec<ClipboardEntry>>,
     cancel_handle: Mutex<Option<CancelHandle>>,
+    suppress_until_ms: AtomicU64,
     on_change: Arc<dyn Fn(Vec<ClipboardEntryView>) + Send + Sync>,
     runtime: Handle,
 }
@@ -191,6 +232,9 @@ fn spawn_native_watcher(inner: Arc<ClipboardInner>) {
                         ..
                     })) => {
                         if mime_types.is_empty() {
+                            continue;
+                        }
+                        if now_epoch_ms() < inner.suppress_until_ms.load(Ordering::Relaxed) {
                             continue;
                         }
                         // Never persist passwords hinted by password managers (KeePassXC, Bitwarden, etc.).
@@ -316,6 +360,7 @@ impl ClipboardHandle {
         let inner = Arc::new(ClipboardInner {
             entries: Mutex::new(initial),
             cancel_handle: Mutex::new(None),
+            suppress_until_ms: AtomicU64::new(0),
             on_change: Arc::new(on_change),
             runtime: runtime.clone(),
         });
@@ -328,9 +373,31 @@ impl ClipboardHandle {
         self.inner.emit();
     }
 
+    /// Ignore clipboard watcher updates for `duration` (used for ephemeral
+    /// clipboard writes such as emoji paste + restore so history stays clean).
+    pub fn suppress_watch_for(&self, duration: Duration) {
+        let deadline = now_epoch_ms().saturating_add(duration.as_millis() as u64);
+        self.inner
+            .suppress_until_ms
+            .fetch_max(deadline, Ordering::Relaxed);
+    }
+
+    /// Return the most recent recorded clipboard entry from memory without
+    /// performing synchronous Wayland IPC.
+    pub fn latest_entry(&self) -> Option<ClipboardEntry> {
+        self.inner
+            .entries
+            .lock()
+            .ok()
+            .and_then(|g| g.first().cloned())
+    }
+
     pub fn copy_text(&self, text: &str) {
         let bytes = text.as_bytes().to_vec();
         self.inner.runtime.spawn_blocking(move || {
+            if wl_copy_bytes("text/plain;charset=utf-8", &bytes) {
+                return;
+            }
             let mut opts = CopyOptions::new();
             opts.foreground(false);
             if let Err(err) = opts.copy(CopySource::Bytes(bytes.into()), CopyMimeType::Text) {
@@ -351,24 +418,34 @@ impl ClipboardHandle {
         };
 
         self.inner.runtime.spawn_blocking(move || {
-            let mut opts = CopyOptions::new();
-            opts.foreground(false);
             if entry.is_image {
                 let p = entry.image_path.trim_start_matches("file://");
                 let Ok(bytes) = std::fs::read(p) else {
                     return;
                 };
+                if wl_copy_bytes(&entry.mime, &bytes) {
+                    return;
+                }
+                let mut opts = CopyOptions::new();
+                opts.foreground(false);
                 if let Err(err) = opts.copy(
                     CopySource::Bytes(bytes.into()),
                     CopyMimeType::Specific(entry.mime),
                 ) {
                     warn!("clipboard: copy image failed: {err}");
                 }
-            } else if let Err(err) = opts.copy(
-                CopySource::Bytes(entry.text.into_bytes().into()),
-                CopyMimeType::Text,
-            ) {
-                warn!("clipboard: copy text failed: {err}");
+            } else {
+                if wl_copy_bytes("text/plain;charset=utf-8", entry.text.as_bytes()) {
+                    return;
+                }
+                let mut opts = CopyOptions::new();
+                opts.foreground(false);
+                if let Err(err) = opts.copy(
+                    CopySource::Bytes(entry.text.into_bytes().into()),
+                    CopyMimeType::Text,
+                ) {
+                    warn!("clipboard: copy text failed: {err}");
+                }
             }
         });
     }
