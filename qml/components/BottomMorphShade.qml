@@ -75,6 +75,7 @@ LayerWindow {
             botWin.morphBehaviorsEnabled = true;
             card.state = "open";
             botWin.focusActiveContent();
+            Core.playSound("panelExpand", 0);
         }
     }
 
@@ -93,6 +94,7 @@ LayerWindow {
                 morphSlideT = 0.0;
                 morphSlideAnim.start();
                 focusActiveContent();
+                Core.playSound("panelExpand", 0);
             } else {
                 morphSlideAnim.stop();
                 outgoingOverlay = "";
@@ -107,6 +109,9 @@ LayerWindow {
             }
         } else {
             openTrigger.stop();
+            if (card.state === "open") {
+                Core.playSound("panelCollapse", 0);
+            }
             card.state = "closed";
         }
     }

@@ -101,7 +101,11 @@ ColumnLayout {
         MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
-            onClicked: tp.toggled()
+            onClicked: {
+                const next = !tp.checked;
+                tp.toggled();
+                Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+            }
         }
     }
 

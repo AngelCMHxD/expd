@@ -18,9 +18,16 @@ LayerWindow {
     readonly property bool isFullscreen: Boolean(Core.umbriel && Core.umbriel.hasFullscreen)
 
     property bool hovered: false
+    property bool _soundReady: false
     readonly property bool revealed: !isOff
         && (!isPopupMode || (hovered && !isFullscreen && !suppressHover) || bottomOverlayOpen)
         && (!isFullscreen || bottomOverlayOpen)
+
+    onRevealedChanged: {
+        if (_soundReady && isPopupMode) {
+            Core.playSound(revealed ? "panelExpand" : "panelCollapse", 0);
+        }
+    }
 
     layerVisible: !isOff
     anchorBottom: true
@@ -137,7 +144,10 @@ LayerWindow {
             if (changed) dock.lastCycledWindowByApp = map;
         }
     }
-    Component.onCompleted: syncDockModels()
+    Component.onCompleted: {
+        syncDockModels();
+        Qt.callLater(function() { dock._soundReady = true; });
+    }
 
     function appWindows(appId) {
         const lo = String(appId || "").toLowerCase();
@@ -310,7 +320,10 @@ LayerWindow {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: dock.toggleLauncher()
+                        onClicked: {
+                            Core.playSound("tileClick", 0);
+                            dock.toggleLauncher();
+                        }
                     }
                 }
 
@@ -417,6 +430,7 @@ LayerWindow {
                             cursorShape: Qt.PointingHandCursor
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             onClicked: mouse => {
+                                Core.playSound("tileClick", 0);
                                 if (mouse.button === Qt.RightButton) {
                                     const pt = pinSlot.mapToItem(null, pinSlot.width / 2, 0);
                                     dock.requestAppMenu(pinSlot.appId, true, pinSlot.wins, pt.x);
@@ -532,6 +546,7 @@ LayerWindow {
                             cursorShape: Qt.PointingHandCursor
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             onClicked: mouse => {
+                                Core.playSound("tileClick", 0);
                                 if (mouse.button === Qt.RightButton) {
                                     const pt = runSlot.mapToItem(null, runSlot.width / 2, 0);
                                     dock.requestAppMenu(runSlot.appId, false, runSlot.wins, pt.x);

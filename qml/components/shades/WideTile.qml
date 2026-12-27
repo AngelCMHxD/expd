@@ -88,9 +88,11 @@ Rectangle {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: {
+            const nextOn = !wtile.active;
             wtile.squishBoost = true;
             wtileImpulse.restart();
             wtile.clicked();
+            Core.playSound("toggleSwitch", nextOn ? 1.0 : 0.0);
         }
     }
 }

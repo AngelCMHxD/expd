@@ -705,7 +705,11 @@ ColumnLayout {
         MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
-            onClicked: bt.toggled()
+            onClicked: {
+                const next = !bt.checked;
+                bt.toggled();
+                Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+            }
         }
     }
 
@@ -732,7 +736,12 @@ ColumnLayout {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: rb.shown ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: if (rb.shown) rb.clicked()
+            onClicked: {
+                if (rb.shown) {
+                    Core.playSound("settingsButton", 0);
+                    rb.clicked();
+                }
+            }
         }
     }
 

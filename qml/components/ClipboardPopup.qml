@@ -46,6 +46,7 @@ LayerWindow {
     function closeAnimated() {
         if (closing) return;
         closing = true;
+        Core.playSound("panelCollapse", 0);
         openAnim.stop();
         closeAnim.restart();
     }
@@ -62,12 +63,14 @@ LayerWindow {
 
     function pickEntry(entry) {
         if (!entry || !entry.id) return;
+        Core.playSound("tileClick", 0);
         Core.dispatch("clipboard.pick", { id: String(entry.id) });
         closeAnimated();
     }
 
     Component.onCompleted: {
         Core.dispatch("clipboard.list", {});
+        Core.playSound("panelExpand", 0);
         card.opacity = 0.0;
         card.scale = 0.92;
         cardTranslate.y = -16;

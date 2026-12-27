@@ -29,7 +29,11 @@ ColumnLayout {
             anchors.fill: parent
             enabled: tp.enabledPill
             cursorShape: tp.enabledPill ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: tp.toggled()
+            onClicked: {
+                const next = !tp.checked;
+                tp.toggled();
+                Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+            }
         }
     }
 
@@ -100,7 +104,10 @@ ColumnLayout {
                     Text { id: pTxt; anchors.centerIn: parent; text: modelData + "K"; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 10; font.weight: sel ? Font.DemiBold : Font.Medium }
                     MouseArea {
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                        onClicked: Core.dispatch("nightlight.apply", { enabled: root.enabledVal, temp: modelData })
+                        onClicked: {
+                            Core.playSound("settingsButton", 0);
+                            Core.dispatch("nightlight.apply", { enabled: root.enabledVal, temp: modelData });
+                        }
                     }
                 }
             }

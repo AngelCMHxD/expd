@@ -269,7 +269,10 @@ Item {
                     enabled: parent.shown
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.jumpToToday()
+                    onClicked: {
+                        Core.playSound("tileClick", 0);
+                        root.jumpToToday();
+                    }
                 }
             }
 
@@ -305,7 +308,7 @@ Item {
                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Text { anchors.centerIn: parent; text: "󰅁"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 15 }
-                MouseArea { id: prevM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.stepMonth(-1) }
+                MouseArea { id: prevM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { Core.playSound("tileClick", 0); root.stepMonth(-1); } }
             }
 
             Rectangle {
@@ -317,7 +320,7 @@ Item {
                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                 Behavior on color { ColorAnimation { duration: Motion.fast } }
                 Text { anchors.centerIn: parent; text: "󰅂"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 15 }
-                MouseArea { id: nextM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.stepMonth(1) }
+                MouseArea { id: nextM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { Core.playSound("tileClick", 0); root.stepMonth(1); } }
             }
         }
 
@@ -461,6 +464,7 @@ Item {
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
+                                    Core.playSound("tileClick", 0);
                                     if (modelData.inMonth) root.selectDay(modelData.day);
                                     else root.stepMonth(modelData.day > 15 ? -1 : 1);
                                 }
@@ -629,7 +633,10 @@ Item {
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.composerAllDay = !root.composerAllDay
+                            onClicked: {
+                                root.composerAllDay = !root.composerAllDay;
+                                Core.playSound("toggleSwitch", root.composerAllDay ? 1.0 : 0.0);
+                            }
                         }
                     }
 

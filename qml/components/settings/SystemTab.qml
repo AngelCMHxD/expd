@@ -173,7 +173,10 @@ ColumnLayout {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.openSysMon()
+                    onClicked: {
+                        Core.playSound("settingsButton", 0);
+                        root.openSysMon();
+                    }
                 }
             }
         }
@@ -227,7 +230,10 @@ ColumnLayout {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: Core.dispatch("deps.refresh", {})
+                    onClicked: {
+                        Core.playSound("settingsButton", 0);
+                        Core.dispatch("deps.refresh", {});
+                    }
                 }
             }
         }
@@ -315,7 +321,10 @@ ColumnLayout {
                             anchors.fill: parent; hoverEnabled: true
                             enabled: root.installingKey.length === 0
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: Core.dispatch("deps.install", { ids: [modelData.key] })
+                            onClicked: {
+                                Core.playSound("settingsButton", 0);
+                                Core.dispatch("deps.install", { ids: [modelData.key] });
+                            }
                         }
                     }
                     Text {

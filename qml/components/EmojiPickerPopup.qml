@@ -176,6 +176,7 @@ LayerWindow {
             return;
         }
         closing = true;
+        Core.playSound("panelCollapse", 0);
         if (pendingPasteBuffer.length > 0 && hasWtype) {
             const batch = pendingPasteBuffer;
             pendingPasteBuffer = "";
@@ -194,6 +195,7 @@ LayerWindow {
 
     function pickEmoji(ch, fromKeyboard) {
         if (!ch) return;
+        Core.playSound("tileClick", 0);
         _suppressGridUpdate = true;
         pendingSelectCh = ch;
         Core.dispatch("emoji.pick", { ch: ch, query: query, category: activeCategory });
@@ -230,6 +232,7 @@ LayerWindow {
             items = resultsObj.items;
         }
         runSearch();
+        Core.playSound("panelExpand", 0);
         card.opacity = 0.0;
         card.scale = 0.90;
         cardTrans.y = 14;
@@ -550,7 +553,10 @@ LayerWindow {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: emojiWin.activeCategory = catBtn.modelData.id
+                            onClicked: {
+                                Core.playSound("tileClick", 0);
+                                emojiWin.activeCategory = catBtn.modelData.id;
+                            }
                         }
                     }
                 }

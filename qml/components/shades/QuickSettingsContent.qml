@@ -360,6 +360,7 @@ Item {
             }
             onClicked: {
                 qsRoot.tooltipDismissed(hBtn, true);
+                Core.playSound("tileClick", 0);
                 hBtn.triggered();
             }
         }
@@ -447,6 +448,7 @@ Item {
                     }
                     onClicked: {
                         qsRoot.tooltipDismissed(pwrHdrBtn, true);
+                        Core.playSound("tileClick", 0);
                         qsRoot.openOverlay("session");
                     }
                 }
@@ -493,7 +495,11 @@ Item {
                         if (containsMouse) qsRoot.tooltipRequested(darkCircleBtn, qsRoot.isDark ? "Switch to light mode" : "Switch to dark mode");
                         else qsRoot.tooltipDismissed(darkCircleBtn, false);
                     }
-                    onClicked: Core.dispatch("theme.toggleDark", {})
+                    onClicked: {
+                        const nextDark = !qsRoot.isDark;
+                        Core.dispatch("theme.toggleDark", {});
+                        Core.playSound("toggleSwitch", nextDark ? 1.0 : 0.0);
+                    }
                 }
             }
         }
@@ -536,7 +542,10 @@ Item {
                         if (containsMouse) qsRoot.tooltipRequested(mixCircleBtn, "Audio mixer");
                         else qsRoot.tooltipDismissed(mixCircleBtn, false);
                     }
-                    onClicked: qsRoot.openSubPage("audio")
+                    onClicked: {
+                        Core.playSound("tileClick", 0);
+                        qsRoot.openSubPage("audio");
+                    }
                 }
             }
         }
@@ -711,8 +720,14 @@ Item {
                             }
                             onClicked: mouse => {
                                 qsRoot.tooltipDismissed(parent, true);
-                                if (mouse.button === Qt.RightButton && dynSlot.isSplit) qsRoot.openSubPage(dynSlot.modelData);
-                                else dynSlot.triggerToggle();
+                                if (mouse.button === Qt.RightButton && dynSlot.isSplit) {
+                                    Core.playSound("tileClick", 0);
+                                    qsRoot.openSubPage(dynSlot.modelData);
+                                } else {
+                                    const nextOn = !dynSlot.isActive;
+                                    dynSlot.triggerToggle();
+                                    Core.playSound("toggleSwitch", nextOn ? 1.0 : 0.0);
+                                }
                             }
                         }
                     }
@@ -802,7 +817,10 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: qsRoot.goBackPage()
+                    onClicked: {
+                        Core.playSound("tileClick", 0);
+                        qsRoot.goBackPage();
+                    }
                 }
             }
 
@@ -854,6 +872,7 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
+                        Core.playSound("tileClick", 0);
                         if (qsRoot.activePage === "wifi") Core.dispatch("network.scan", {});
                         else if (qsRoot.activePage === "sounds") Core.dispatch("sound.refreshPacks", {});
                         else Core.dispatch("bluetooth.setDiscovery", { on: !qsRoot.btDiscovering });
@@ -935,10 +954,12 @@ Item {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
+                        const nextOn = !parent.isOn;
                         if (qsRoot.activePage === "wifi") Core.dispatch("network.toggleWifi", {});
                         else if (qsRoot.activePage === "nightlight") Core.dispatch("nightlight.apply", { enabled: !qsRoot.nightLightOn, temp: qsRoot.nightLightTemp });
                         else if (qsRoot.activePage === "sounds") Core.dispatch("sound.setEnabled", { enabled: !qsRoot.soundsOn });
                         else Core.dispatch("bluetooth.togglePower", {});
+                        Core.playSound("toggleSwitch", nextOn ? 1.0 : 0.0);
                     }
                 }
             }
@@ -1794,6 +1815,7 @@ Item {
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: Qt.PointingHandCursor
                         onClicked: mouse => {
+                            Core.playSound("tileClick", 0);
                             if (netTile.active) {
                                 Core.dispatch("network.disconnect", {});
                             } else if (mouse.button === Qt.RightButton && netTile.secured) {
@@ -1924,6 +1946,7 @@ Item {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
+                            Core.playSound("tileClick", 0);
                             if (btTile.connected) Core.dispatch("bluetooth.disconnect", { path: btTile.path });
                             else Core.dispatch("bluetooth.connect", { path: btTile.path });
                         }
@@ -2064,7 +2087,10 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: Core.dispatch("audio.setDefaultSink", { name: sinkTile.modelData.name })
+                            onClicked: {
+                                Core.playSound("tileClick", 0);
+                                Core.dispatch("audio.setDefaultSink", { name: sinkTile.modelData.name });
+                            }
                         }
                     }
                 }
@@ -2236,7 +2262,10 @@ Item {
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: Core.dispatch("nightlight.apply", { enabled: true, temp: modelData })
+                                    onClicked: {
+                                        Core.playSound("tileClick", 0);
+                                        Core.dispatch("nightlight.apply", { enabled: true, temp: modelData });
+                                    }
                                 }
                             }
                         }

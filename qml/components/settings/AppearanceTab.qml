@@ -26,7 +26,15 @@ ColumnLayout {
             Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 } }
             Behavior on color { ColorAnimation { duration: Motion.fast } }
         }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: tp.toggled() }
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+                const next = !tp.checked;
+                tp.toggled();
+                Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+            }
+        }
     }
 
     component SettingCard: Rectangle {
@@ -175,7 +183,10 @@ ColumnLayout {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: Core.runCommand("widgets-edit")
+                    onClicked: {
+                        Core.playSound("settingsButton", 0);
+                        Core.runCommand("widgets-edit");
+                    }
                 }
             }
             TogglePill {
@@ -273,7 +284,10 @@ ColumnLayout {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: Core.dispatch("config.set", { resetMotion: true })
+                    onClicked: {
+                        Core.playSound("settingsButton", 0);
+                        Core.dispatch("config.set", { resetMotion: true });
+                    }
                 }
             }
         }

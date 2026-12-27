@@ -434,6 +434,7 @@ Item {
 
     function executeRow(row, shiftHeld) {
         if (!row) return;
+        Core.playSound("tileClick", 0);
         const kind = row.kind || "app";
         if (kind === "app") {
             const id = row.itemId || row.appId;
@@ -772,6 +773,7 @@ Item {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
+                                Core.playSound("tileClick", 0);
                                 launcher.activeCategory = catChip.modelData;
                                 searchInput.forceActiveFocus();
                             }
@@ -1492,7 +1494,10 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: launcher.executeSystemCommand(modelData.cmd)
+                                onClicked: {
+                                    Core.playSound("tileClick", 0);
+                                    launcher.executeSystemCommand(modelData.cmd);
+                                }
                             }
                         }
                     }

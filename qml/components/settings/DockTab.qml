@@ -110,7 +110,10 @@ ColumnLayout {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: Core.dispatch("dock.setMode", { mode: modeCard.modelData.id })
+                        onClicked: {
+                            Core.playSound("settingsButton", 0);
+                            Core.dispatch("dock.setMode", { mode: modeCard.modelData.id });
+                        }
                     }
                 }
             }
@@ -131,7 +134,14 @@ ColumnLayout {
                     Layout.preferredHeight: 28; Layout.preferredWidth: ttTxt.implicitWidth + 18; radius: 14
                     color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
                     Text { id: ttTxt; anchors.centerIn: parent; text: modelData.label; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: sel ? Font.DemiBold : Font.Medium }
-                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { dockTooltips: modelData.id }) }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            Core.playSound("settingsButton", 0);
+                            Core.dispatch("config.set", { dockTooltips: modelData.id });
+                        }
+                    }
                 }
             }
         }
@@ -211,7 +221,10 @@ ColumnLayout {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: Core.dispatch("dock.unpinApp", { appId: pinRow.modelData })
+                                onClicked: {
+                                    Core.playSound("settingsButton", 0);
+                                    Core.dispatch("dock.unpinApp", { appId: pinRow.modelData });
+                                }
                             }
                         }
                     }

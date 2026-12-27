@@ -50,6 +50,7 @@ Rectangle {
         cursorShape: Qt.PointingHandCursor
         onClicked: {
             stile.triggerSquish();
+            Core.playSound("tileClick", 0);
             stile.menuClicked();
         }
     }
@@ -100,8 +101,10 @@ Rectangle {
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
+                    const nextOn = !stile.active;
                     stile.triggerSquish();
                     stile.toggleClicked();
+                    Core.playSound("toggleSwitch", nextOn ? 1.0 : 0.0);
                 }
             }
         }

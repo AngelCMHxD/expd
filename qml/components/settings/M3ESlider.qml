@@ -63,6 +63,7 @@ Item {
             _dragValue = next;
             value = next;
             root.moved();
+            Core.playSound("sliderDrag", (next - from) / _span);
         }
     }
 

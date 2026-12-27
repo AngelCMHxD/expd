@@ -171,12 +171,14 @@ Item {
             slider.userDragging = true;
             slider.pendingEmitValue = -1.0;
             slider.valueEdited(v);
+            Core.playSound("sliderDrag", v);
         }
         onPositionChanged: mouse => {
             if (!pressed) return;
             const v = valueAt(mouse.x);
             slider.dragValue = v;
             slider.pendingEmitValue = v;
+            Core.playSound("sliderDrag", v);
             if (!emitTimer.running) {
                 emitTimer.start();
             }

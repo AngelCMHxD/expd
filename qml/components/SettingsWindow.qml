@@ -733,7 +733,10 @@ Window {
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: win.selectTab(navBtn.modelData.id)
+                                        onClicked: {
+                                            Core.playSound("settingsButton", 0);
+                                            win.selectTab(navBtn.modelData.id);
+                                        }
                                     }
                                 }
                             }
@@ -916,7 +919,10 @@ Window {
                                     MouseArea {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: sidebarSearchInput.text = ""
+                                        onClicked: {
+                                            Core.playSound("settingsButton", 0);
+                                            sidebarSearchInput.text = "";
+                                        }
                                     }
                                 }
                             }

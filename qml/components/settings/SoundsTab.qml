@@ -58,7 +58,11 @@ ColumnLayout {
             anchors.fill: parent
             enabled: tp.enabledPill
             cursorShape: tp.enabledPill ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: tp.toggled()
+            onClicked: {
+                const next = !tp.checked;
+                tp.toggled();
+                Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+            }
         }
     }
 
@@ -207,11 +211,7 @@ ColumnLayout {
             Item { Layout.fillWidth: true }
             TogglePill {
                 checked: root.enabledVal
-                onToggled: {
-                    const next = !root.enabledVal;
-                    Core.dispatch("sound.setEnabled", { enabled: next });
-                    if (next) Core.playSound("toggleSwitch", 1.0);
-                }
+                onToggled: Core.dispatch("sound.setEnabled", { enabled: !root.enabledVal })
             }
         }
 
@@ -453,11 +453,7 @@ ColumnLayout {
 
                 TogglePill {
                     checked: sEvRow.isOn
-                    onToggled: {
-                        const next = !sEvRow.isOn;
-                        Core.dispatch("sound.setEventEnabled", { event: sEvRow.modelData.key, enabled: next });
-                        Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
-                    }
+                    onToggled: Core.dispatch("sound.setEventEnabled", { event: sEvRow.modelData.key, enabled: !sEvRow.isOn })
                 }
             }
         }
@@ -484,11 +480,7 @@ ColumnLayout {
             Item { Layout.fillWidth: true }
             TogglePill {
                 checked: root.muteFullscreen
-                onToggled: {
-                    const next = !root.muteFullscreen;
-                    Core.dispatch("sound.setMuteOptions", { muteInFullscreen: next });
-                    Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
-                }
+                onToggled: Core.dispatch("sound.setMuteOptions", { muteInFullscreen: !root.muteFullscreen })
             }
         }
 
@@ -505,11 +497,7 @@ ColumnLayout {
             Item { Layout.fillWidth: true }
             TogglePill {
                 checked: root.muteDnd
-                onToggled: {
-                    const next = !root.muteDnd;
-                    Core.dispatch("sound.setMuteOptions", { muteInDnd: next });
-                    Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
-                }
+                onToggled: Core.dispatch("sound.setMuteOptions", { muteInDnd: !root.muteDnd })
             }
         }
     }

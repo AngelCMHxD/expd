@@ -141,6 +141,7 @@ LayerWindow {
         onTriggered: {
             shadeWin.morphBehaviorsEnabled = true;
             card.state = "open";
+            Core.playSound("panelExpand", 0);
         }
     }
 
@@ -187,6 +188,7 @@ LayerWindow {
                 inMorph = true;
                 morphSlideT = 0.0;
                 morphSlideAnim.start();
+                Core.playSound("panelExpand", 0);
             } else {
                 morphSlideAnim.stop();
                 outgoingShade = "";
@@ -209,6 +211,9 @@ LayerWindow {
             }
         } else {
             openTrigger.stop();
+            if (card.state === "open") {
+                Core.playSound("panelCollapse", 0);
+            }
             card.state = "closed";
         }
     }

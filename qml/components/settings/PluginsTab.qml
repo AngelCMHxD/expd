@@ -81,7 +81,11 @@ ColumnLayout {
             anchors.fill: parent
             enabled: tp.controlEnabled
             cursorShape: tp.controlEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: tp.toggled()
+            onClicked: {
+                const next = !tp.checked;
+                tp.toggled();
+                Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+            }
         }
     }
 
