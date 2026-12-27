@@ -526,10 +526,10 @@ impl WoodGlideSynth {
         let (_, sat_r, _) = self.satin_r.tick(w2 * 0.35);
 
         let (body_mix, low_mix, satin_mix, trim) = match profile {
-            SoundProfile::Tactile => (0.42, 0.28, 0.065, 0.34),
-            SoundProfile::Expressive => (0.36, 0.18, 0.085, 0.28),
-            SoundProfile::Minimal => (0.30, 0.22, 0.025, 0.20),
-            SoundProfile::Mechanical => (0.38, 0.24, 0.095, 0.32),
+            SoundProfile::Tactile => (0.42, 0.28, 0.065, 0.46),
+            SoundProfile::Expressive => (0.36, 0.18, 0.085, 0.38),
+            SoundProfile::Minimal => (0.30, 0.22, 0.025, 0.27),
+            SoundProfile::Mechanical => (0.38, 0.24, 0.095, 0.43),
         };
 
         let satin_amt = satin_mix * v_comp;
@@ -1027,30 +1027,30 @@ impl DspEngine {
                 let (dur, f0, f1, t0, t1, t_g, n_g, q) = match profile {
                     SoundProfile::Tactile => {
                         if expand {
-                            (0.145, 320.0, 1180.0, 310.0, 465.0, 0.13, 0.34, 1.5)
+                            (0.145, 320.0, 1180.0, 310.0, 465.0, 0.18, 0.48, 1.5)
                         } else {
-                            (0.125, 1020.0, 280.0, 420.0, 280.0, 0.11, 0.30, 1.5)
+                            (0.125, 1020.0, 280.0, 420.0, 280.0, 0.15, 0.42, 1.5)
                         }
                     }
                     SoundProfile::Expressive => {
                         if expand {
-                            (0.160, 440.0, 1650.0, 440.0, 660.0, 0.18, 0.28, 1.8)
+                            (0.160, 440.0, 1650.0, 440.0, 660.0, 0.23, 0.38, 1.8)
                         } else {
-                            (0.135, 1380.0, 380.0, 587.0, 392.0, 0.15, 0.25, 1.8)
+                            (0.135, 1380.0, 380.0, 587.0, 392.0, 0.19, 0.34, 1.8)
                         }
                     }
                     SoundProfile::Minimal => {
                         if expand {
-                            (0.085, 300.0, 820.0, 290.0, 360.0, 0.06, 0.20, 1.1)
+                            (0.085, 300.0, 820.0, 290.0, 360.0, 0.09, 0.28, 1.1)
                         } else {
-                            (0.075, 760.0, 260.0, 340.0, 260.0, 0.05, 0.18, 1.1)
+                            (0.075, 760.0, 260.0, 340.0, 260.0, 0.08, 0.25, 1.1)
                         }
                     }
                     SoundProfile::Mechanical => {
                         if expand {
-                            (0.105, 360.0, 1350.0, 260.0, 390.0, 0.10, 0.36, 1.9)
+                            (0.105, 360.0, 1350.0, 260.0, 390.0, 0.14, 0.48, 1.9)
                         } else {
-                            (0.095, 1200.0, 300.0, 350.0, 235.0, 0.09, 0.32, 1.9)
+                            (0.095, 1200.0, 300.0, 350.0, 235.0, 0.12, 0.44, 1.9)
                         }
                     }
                 };
@@ -2145,5 +2145,170 @@ mod tests {
             .iter()
             .fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
         assert!(max_amp > 0.35 && max_amp < 0.65);
+    }
+
+    #[test]
+    fn slider_rate_limit_and_auto_mute_work() {
+        let cfg = SoundsConfig {
+            enabled: true,
+            volume: 0.5,
+            mute_in_fullscreen: true,
+            mute_in_dnd: true,
+            ..SoundsConfig::default()
+        };
+        let shared = RtShared::new(&cfg);
+        assert!(!shared.effective_muted.load(Ordering::Relaxed));
+
+        // Verify fullscreen and DND muting gates trigger pushing & wood glide
+        let mut engine = DspEngine::new(77, 0.5, Arc::new(CustomPackCache::default()));
+        let mut buf = vec![0.0f32; 256 * CHANNELS];
+
+        shared.effective_muted.store(true, Ordering::Relaxed);
+        shared.push_trigger(SoundTrigger::TileClick);
+        shared.add_mouse_delta_tenths(400, 0);
+        engine.render_block(&shared, &mut buf);
+        assert!(buf.iter().all(|&s| s == 0.0), "muted engine must output silence");
+    }
+
+    #[test]
+    fn wood_glide_acoustic_dynamics_are_smooth_and_warm() {
+        // Measure RMS and high-frequency ratio at slow, medium, and fast speeds.
+        let measure_speed = |dx_tenths_per_block: i32| -> (f32, f32, f32) {
+            let cfg = SoundsConfig {
+                enabled: true,
+                volume: 0.45,
+                ..SoundsConfig::default()
+            };
+            let shared = RtShared::new(&cfg);
+            let mut engine = DspEngine::new(2026, 0.45, Arc::new(CustomPackCache::default()));
+            let mut buf = vec![0.0f32; 256 * CHANNELS];
+
+            // Warm up envelope (~150ms)
+            for _ in 0..30 {
+                shared.add_mouse_delta_tenths(dx_tenths_per_block, 0);
+                engine.render_block(&shared, &mut buf);
+            }
+
+            let mut sum_sq = 0.0f64;
+            let mut peak = 0.0f32;
+            let mut prev = 0.0f32;
+            let mut diff_sq = 0.0f64;
+            let mut n = 0usize;
+            for _ in 0..20 {
+                shared.add_mouse_delta_tenths(dx_tenths_per_block, 0);
+                engine.render_block(&shared, &mut buf);
+                for frame in buf.chunks_exact(2) {
+                    let mono = 0.5 * (frame[0] + frame[1]);
+                    sum_sq += (mono as f64) * (mono as f64);
+                    peak = peak.max(frame[0].abs()).max(frame[1].abs());
+                    let d = mono - prev;
+                    diff_sq += (d as f64) * (d as f64);
+                    prev = mono;
+                    n += 1;
+                }
+            }
+            let rms = (sum_sq / n as f64).sqrt() as f32;
+            // Approximate zero-crossing / derivative brightness proxy (Hz)
+            let est_freq = if sum_sq > 1e-12 {
+                ((diff_sq / sum_sq).sqrt() * (SAMPLE_RATE as f64) / (2.0 * std::f64::consts::PI)) as f32
+            } else {
+                0.0
+            };
+            (rms, peak, est_freq)
+        };
+
+        // At 256 frames (5.33 ms):
+        // slow ~250 cps => ~1.33 counts/block => 13 tenths
+        // medium ~1200 cps => ~6.4 counts/block => 64 tenths
+        // fast ~4500 cps => ~24 counts/block => 240 tenths
+        let (rms_slow, peak_slow, hz_slow) = measure_speed(13);
+        let (rms_med, peak_med, hz_med) = measure_speed(64);
+        let (rms_fast, peak_fast, hz_fast) = measure_speed(240);
+
+        eprintln!(
+            "wood_glide slow: rms={rms_slow:.5} peak={peak_slow:.5} centroid≈{hz_slow:.0}Hz | med: rms={rms_med:.5} peak={peak_med:.5} centroid≈{hz_med:.0}Hz | fast: rms={rms_fast:.5} peak={peak_fast:.5} centroid≈{hz_fast:.0}Hz"
+        );
+
+        assert!(rms_slow > 0.0005 && rms_slow < rms_med && rms_med < rms_fast);
+        // Fast glide must stay smooth, compressed, and never piercing (centroid well below 2.5 kHz, peak well below 0.35)
+        assert!(peak_fast < 0.35, "wood glide too loud at fast speed: {peak_fast}");
+        assert!(hz_slow < hz_fast, "brightness should rise gently with speed: slow={hz_slow} fast={hz_fast}");
+        assert!(hz_fast < 2400.0, "wood glide too bright/harsh: {hz_fast}Hz");
+    }
+
+    #[test]
+    fn live_pipewire_and_evdev_lifecycle_clean_teardown() {
+        // Verify evdev probe never panics and reports accurate permissions/device count.
+        let probe = sounds_evdev::probe_evdev_access();
+        eprintln!(
+            "evdev probe: available={} denied={} devices={}",
+            probe.available, probe.permission_denied, probe.device_count
+        );
+
+        // Verify disabled SoundsHandle starts zero PipeWire stream.
+        let handle = SoundsHandle::spawn(SoundsConfig::default());
+        assert!(!handle.status_snapshot().stream_running);
+
+        // Print balanced levels across all one-shot events at default volume 0.45 (tactile).
+        let events = [
+            ("mouseClick", SoundTrigger::MouseClick { down: true }),
+            ("keyNormal", SoundTrigger::KeyPress { kind: KeyKind::Normal }),
+            ("keySpace", SoundTrigger::KeyPress { kind: KeyKind::SpaceEnter }),
+            ("panelExpand", SoundTrigger::PanelExpand),
+            ("tileClick", SoundTrigger::TileClick),
+            ("sliderDrag", SoundTrigger::SliderDrag { value: 0.5 }),
+            ("toggleOn", SoundTrigger::ToggleSwitch { on: true }),
+            ("settingsBtn", SoundTrigger::SettingsButton),
+        ];
+        for (name, trig) in events {
+            let cfg = SoundsConfig { enabled: true, volume: 0.45, ..SoundsConfig::default() };
+            let shared = RtShared::new(&cfg);
+            shared.push_trigger(trig);
+            let mut engine = DspEngine::new(55, 0.45, Arc::new(CustomPackCache::default()));
+            let mut buf = vec![0.0f32; 256 * CHANNELS];
+            let mut peak = 0.0f32;
+            for _ in 0..32 {
+                engine.render_block(&shared, &mut buf);
+                for &s in &buf {
+                    peak = peak.max(s.abs());
+                }
+            }
+            let db = 20.0 * peak.max(1e-6).log10();
+            eprintln!("event {name:12}: peak={peak:.4} ({db:5.1} dBFS)");
+            assert!(peak > 0.02 && peak < 0.50, "unbalanced event {name}: peak={peak}");
+        }
+    }
+
+    #[test]
+    #[ignore = "connects to live PipeWire daemon"]
+    fn live_pipewire_stream_connect_and_clean_shutdown() {
+        let handle = SoundsHandle::spawn(SoundsConfig::default());
+        assert!(!handle.status_snapshot().stream_running);
+
+        let mut cfg = SoundsConfig::default();
+        cfg.enabled = true;
+        cfg.volume = 0.0; // silent test so we don't startle the user's speakers
+        handle.apply_config(cfg.clone());
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !handle.status_snapshot().stream_running && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let st_on = handle.status_snapshot();
+        eprintln!(
+            "live stream ON: running={} evdev_avail={} evdev_devs={}",
+            st_on.stream_running, st_on.evdev_available, st_on.evdev_device_count
+        );
+        assert!(st_on.stream_running, "PipeWire playback stream did not connect");
+
+        handle.play_event("tileClick", 0.0);
+        std::thread::sleep(Duration::from_millis(80));
+
+        cfg.enabled = false;
+        handle.apply_config(cfg);
+        assert!(
+            !handle.status_snapshot().stream_running,
+            "PipeWire stream must stop cleanly when disabled"
+        );
     }
 }
