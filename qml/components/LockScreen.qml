@@ -42,7 +42,10 @@ LayerWindow {
     readonly property int wifiStrength: (Core.network && Core.network.wifiStrength !== undefined) ? Core.network.wifiStrength : 0
 
     property bool localErrorCleared: false
-    readonly property bool isError: serverError && !localErrorCleared
+    property bool submitting: false
+    readonly property bool isAuthBusy: authenticating || submitting
+    readonly property bool isError: serverError && !localErrorCleared && !isAuthBusy
+    readonly property string statusMessage: isAuthBusy ? "Unlocking..." : (isError ? errorText : "")
     property bool activeView: false
     property bool revealStarted: false
     property bool unlocking: false
@@ -75,15 +78,19 @@ LayerWindow {
     }
 
     function submitPassword() {
-        if (authenticating || pwInput.text.length === 0) return;
+        if (isAuthBusy || pwInput.text.length === 0) return;
         localErrorCleared = false;
-        const val = pwInput.text;
-        pwInput.text = "";
-        Core.dispatch("lock.submit", { password: val });
+        submitting = true;
+        Core.dispatch("lock.submit", { password: pwInput.text });
+    }
+
+    onAuthenticatingChanged: {
+        if (!authenticating) submitting = false;
     }
 
     onShakeTickChanged: {
         if (shakeTick > 0) {
+            submitting = false;
             localErrorCleared = false;
             if (!isSecondary) {
                 pwInput.text = "";
@@ -94,6 +101,8 @@ LayerWindow {
 
     onIsLockedChanged: {
         if (!isLocked && !unlocking) {
+            submitting = false;
+            pwInput.text = "";
             unlocking = true;
             activeView = false;
             revealFallbackTimer.stop();
@@ -461,7 +470,8 @@ LayerWindow {
                 id: authCard
                 visible: lockWin.showFullUi
                 readonly property bool authVisible: pwInput.text.length > 0
-                    || lockWin.authenticating
+                    || lockWin.isAuthBusy
+                    || lockWin.statusMessage.length > 0
                     || lockWin.isError
                 onAuthVisibleChanged: {
                     if (!lockWin.unlocking && lockWin.isLocked) {
@@ -586,7 +596,7 @@ LayerWindow {
                                     anchors.fill: parent
                                     echoMode: TextInput.Password
                                     opacity: 0
-                                    enabled: !lockWin.isSecondary && !lockWin.authenticating
+                                    enabled: !lockWin.isSecondary && !lockWin.isAuthBusy
 
                                     onTextChanged: {
                                         dotsArea.syncDots(text.length);
@@ -715,20 +725,21 @@ LayerWindow {
                                 }
                             }
 
-                            // Submit button (morphs circle -> squircle while authenticating)
+                            // Submit button (morphs circle -> squircle + M3 arc spinner while authenticating)
                             Rectangle {
                                 Layout.preferredWidth: 34
                                 Layout.preferredHeight: 34
-                                radius: lockWin.authenticating ? 10 : 17
+                                radius: lockWin.isAuthBusy ? 10 : 17
                                 color: lockWin.isError
                                     ? Theme.error
-                                    : ((pwInput.text.length > 0 || lockWin.authenticating) ? Theme.primary : Theme.surfaceContainerHighest)
+                                    : ((pwInput.text.length > 0 || lockWin.isAuthBusy) ? Theme.primary : Theme.surfaceContainerHighest)
                                 scale: subM.pressed ? 0.90 : 1.0
                                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                                 Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
                                 Behavior on color { ColorAnimation { duration: Motion.fast } }
 
                                 Text {
+                                    visible: !lockWin.isAuthBusy
                                     anchors.centerIn: parent
                                     text: lockWin.isError ? "󰀦" : "󰁔"
                                     color: lockWin.isError
@@ -738,10 +749,43 @@ LayerWindow {
                                     font.pixelSize: 16
                                 }
 
+                                // Pixel-centered Material 3 arc spinner (visible while PAM verifies)
+                                Canvas {
+                                    id: spinnerArc
+                                    visible: lockWin.isAuthBusy
+                                    anchors.centerIn: parent
+                                    width: 18
+                                    height: 18
+                                    property color strokeColor: Theme.fgPrimary
+
+                                    onStrokeColorChanged: requestPaint()
+                                    onVisibleChanged: if (visible) requestPaint()
+                                    Component.onCompleted: requestPaint()
+
+                                    onPaint: {
+                                        const ctx = getContext("2d");
+                                        ctx.clearRect(0, 0, width, height);
+                                        ctx.beginPath();
+                                        ctx.arc(width / 2, height / 2, 6.5, 0, Math.PI * 1.45);
+                                        ctx.strokeStyle = strokeColor;
+                                        ctx.lineWidth = 2.2;
+                                        ctx.lineCap = "round";
+                                        ctx.stroke();
+                                    }
+
+                                    RotationAnimator on rotation {
+                                        from: 0
+                                        to: 360
+                                        duration: 700
+                                        loops: Animation.Infinite
+                                        running: lockWin.isAuthBusy
+                                    }
+                                }
+
                                 MouseArea {
                                     id: subM
                                     anchors.fill: parent
-                                    enabled: !lockWin.authenticating
+                                    enabled: !lockWin.isAuthBusy
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: lockWin.submitPassword()
                                 }
@@ -749,15 +793,38 @@ LayerWindow {
                         }
                     }
 
-                    // Error text inside card
-                    Text {
-                        visible: lockWin.isError && lockWin.errorText.length > 0
+                    // Smoothly animated M3 status / error chip ("Unlocking..." or error)
+                    Rectangle {
+                        visible: lockWin.statusMessage.length > 0
                         Layout.alignment: Qt.AlignHCenter
-                        text: lockWin.errorText
-                        color: Theme.error
-                        font.family: Theme.fontSans
-                        font.pixelSize: 11
-                        font.weight: Font.Medium
+                        Layout.preferredHeight: 26
+                        Layout.preferredWidth: statusRow.implicitWidth + 20
+                        radius: 13
+                        color: lockWin.isError
+                            ? Theme.alpha(Theme.error, 0.2)
+                            : Theme.alpha(Theme.primaryContainer, 0.65)
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        RowLayout {
+                            id: statusRow
+                            anchors.centerIn: parent
+                            spacing: 6
+
+                            Text {
+                                text: lockWin.isError ? "󰀦" : "󰌾"
+                                color: lockWin.isError ? Theme.error : Theme.fgPrimaryContainer
+                                font.family: Theme.fontMono
+                                font.pixelSize: 12
+                            }
+
+                            Text {
+                                text: lockWin.statusMessage
+                                color: lockWin.isError ? Theme.error : Theme.fgPrimaryContainer
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                            }
+                        }
                     }
                 }
             }
