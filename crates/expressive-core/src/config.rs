@@ -429,7 +429,7 @@ impl Default for WallpaperConfig {
         Self {
             dir: "~/Pictures/Wallpapers".to_string(),
             current: String::new(),
-            use_awww: true,
+            use_awww: false,
             animate: true,
             transition: "grow".to_string(),
             auto_rotate: false,
