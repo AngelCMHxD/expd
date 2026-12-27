@@ -15,10 +15,38 @@ Item {
     Layout.fillWidth: true
     Layout.preferredHeight: 40
 
-    property real animValue: Math.max(0.0, Math.min(1.0, value))
+    property bool userDragging: false
+    property real dragValue: 0.0
+    property real pendingEmitValue: -1.0
+
+    property real animValue: userDragging ? dragValue : Math.max(0.0, Math.min(1.0, value))
     Behavior on animValue {
-        enabled: !dragArea.isDragging
-        NumberAnimation { duration: 280; easing.type: Easing.OutCubic }
+        enabled: !slider.userDragging
+        NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+    }
+
+    Timer {
+        id: emitTimer
+        interval: 28
+        repeat: false
+        onTriggered: {
+            if (slider.pendingEmitValue >= 0) {
+                const v = slider.pendingEmitValue;
+                slider.pendingEmitValue = -1.0;
+                slider.valueEdited(v);
+            }
+        }
+    }
+
+    Timer {
+        id: settleTimer
+        interval: 220
+        repeat: false
+        onTriggered: {
+            if (!dragArea.pressed) {
+                slider.userDragging = false;
+            }
+        }
     }
 
     readonly property real handleW: 4
@@ -95,7 +123,7 @@ Item {
         iconSize: 16
         color: Theme.fgSurface
         errorColor: Theme.fgSurface
-        stateVolume: slider.value
+        stateVolume: slider.animValue
         stateMuted: slider.muted
         opacity: slider.iconOnLeft ? 0.0 : 1.0
         Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
@@ -108,7 +136,7 @@ Item {
         iconSize: 16
         color: slider.muted ? Theme.fgSurface : Theme.fgPrimary
         errorColor: slider.muted ? Theme.fgSurface : Theme.fgPrimary
-        stateVolume: slider.value
+        stateVolume: slider.animValue
         stateMuted: slider.muted
         opacity: slider.iconOnLeft ? 1.0 : 0.0
         Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
@@ -119,27 +147,41 @@ Item {
         id: dragArea
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        property bool isDragging: false
-        property real pressX: 0
 
-        function updateFromX(mx) {
+        function valueAt(mx) {
             const span = Math.max(1, slider.maxX - slider.minX);
-            const v = Math.max(0, Math.min(1, (mx - slider.minX) / span));
-            slider.valueEdited(v);
+            return Math.max(0, Math.min(1, (mx - slider.minX) / span));
         }
+
+        function flushAndSettle() {
+            emitTimer.stop();
+            if (slider.pendingEmitValue >= 0) {
+                const v = slider.pendingEmitValue;
+                slider.pendingEmitValue = -1.0;
+                slider.valueEdited(v);
+            }
+            settleTimer.restart();
+        }
+
         onPressed: mouse => {
-            isDragging = false;
-            pressX = mouse.x;
-            updateFromX(mouse.x);
+            settleTimer.stop();
+            emitTimer.stop();
+            const v = valueAt(mouse.x);
+            slider.dragValue = v;
+            slider.userDragging = true;
+            slider.pendingEmitValue = -1.0;
+            slider.valueEdited(v);
         }
         onPositionChanged: mouse => {
             if (!pressed) return;
-            if (!isDragging && Math.abs(mouse.x - pressX) > 4) {
-                isDragging = true;
+            const v = valueAt(mouse.x);
+            slider.dragValue = v;
+            slider.pendingEmitValue = v;
+            if (!emitTimer.running) {
+                emitTimer.start();
             }
-            if (isDragging) updateFromX(mouse.x);
         }
-        onReleased: isDragging = false
-        onCanceled: isDragging = false
+        onReleased: flushAndSettle()
+        onCanceled: flushAndSettle()
     }
 }
