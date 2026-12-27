@@ -56,6 +56,50 @@ Item {
     readonly property bool isDark: Boolean(Core.config && Core.config.darkMode)
     readonly property bool nightLightOn: Boolean(Core.config && Core.config.nightLightEnabled)
     readonly property int nightLightTemp: Number((Core.config && Core.config.nightLightTemp) || 4000)
+    readonly property bool soundsOn: Boolean(Core.config && Core.config.soundsEnabled)
+    readonly property real soundsVolume: (Core.config && Core.config.soundsVolume !== undefined) ? Number(Core.config.soundsVolume) : 0.45
+    readonly property string soundsProfile: (Core.config && Core.config.soundsProfile) ? String(Core.config.soundsProfile) : "tactile"
+    readonly property bool soundsMuteFullscreen: (Core.config && Core.config.soundsMuteFullscreen !== undefined) ? Boolean(Core.config.soundsMuteFullscreen) : true
+    readonly property bool soundsMuteDnd: (Core.config && Core.config.soundsMuteDnd !== undefined) ? Boolean(Core.config.soundsMuteDnd) : true
+    readonly property var soundsEvents: (Core.config && Core.config.soundsEvents) ? Core.config.soundsEvents : ({})
+    readonly property bool soundsEvdevDenied: Boolean(Core.sounds && Core.sounds.evdevPermissionDenied)
+    readonly property int soundsEvdevCount: Number((Core.sounds && Core.sounds.evdevDeviceCount) || 0)
+    readonly property bool soundsMutedByFs: Boolean(Core.sounds && Core.sounds.mutedByFullscreen)
+    readonly property bool soundsMutedByDnd: Boolean(Core.sounds && Core.sounds.mutedByDnd)
+    readonly property var soundsCustomPacks: (Core.sounds && Core.sounds.customPacks) ? Core.sounds.customPacks : []
+    readonly property var soundsAllProfiles: {
+        const list = [
+            { id: "tactile", label: "Tactile" },
+            { id: "expressive", label: "Expressive" },
+            { id: "minimal", label: "Minimal" },
+            { id: "mechanical", label: "Mechanical" }
+        ];
+        const packs = soundsCustomPacks || [];
+        for (let i = 0; i < packs.length; i++) {
+            list.push({ id: String(packs[i]), label: String(packs[i]), custom: true });
+        }
+        return list;
+    }
+    readonly property string soundsProfileLabel: {
+        const p = soundsProfile;
+        if (p === "tactile") return "Tactile";
+        if (p === "expressive") return "Expressive";
+        if (p === "minimal") return "Minimal";
+        if (p === "mechanical") return "Mechanical";
+        return p;
+    }
+    property bool soundsCmdCopied: false
+
+    Timer {
+        id: soundsCmdCopiedTimer
+        interval: 1600
+        onTriggered: qsRoot.soundsCmdCopied = false
+    }
+
+    function soundEventOn(key) {
+        return soundsEvents[key] !== undefined ? Boolean(soundsEvents[key]) : true;
+    }
+
     readonly property bool isDnd: Boolean(Core.notifications && Core.notifications.dnd)
     readonly property bool vizOn: Boolean(Core.config && Core.config.visualizerEnabled)
     readonly property string dockMode: (Core.config && Core.config.dockMode) ? Core.config.dockMode : "popup"
@@ -122,6 +166,8 @@ Item {
             syncBtModel();
         } else if (page === "audio") {
             syncAudioAppsModel();
+        } else if (page === "sounds") {
+            Core.dispatch("sound.refreshPacks", {});
         }
         subPageSlideAnim.restart();
     }
@@ -532,6 +578,7 @@ Item {
                         if (modelData === "dnd") return "bell";
                         if (modelData === "ppd") return "powerProfile";
                         if (modelData === "audio") return "volume";
+                        if (modelData === "sounds") return "sounds";
                         return "visualizer";
                     }
                     readonly property bool isActive: {
@@ -543,6 +590,7 @@ Item {
                         if (modelData === "dnd") return qsRoot.isDnd;
                         if (modelData === "ppd") return qsRoot.powerProfile !== "balanced";
                         if (modelData === "audio") return !qsRoot.muted;
+                        if (modelData === "sounds") return qsRoot.soundsOn;
                         return qsRoot.vizOn;
                     }
                     readonly property string tileLabel: {
@@ -554,6 +602,7 @@ Item {
                         if (modelData === "dnd") return "Do Not Disturb";
                         if (modelData === "ppd") return "Power";
                         if (modelData === "audio") return "Sound";
+                        if (modelData === "sounds") return "Shell Sounds";
                         return "Visualizer";
                     }
                     readonly property string tileSublabel: {
@@ -564,10 +613,11 @@ Item {
                         if (modelData === "dnd") return qsRoot.isDnd ? "Notifications muted" : "Notifications on";
                         if (modelData === "ppd") return qsRoot.powerProfileLabel;
                         if (modelData === "audio") return qsRoot.muted ? "Muted" : (Math.round(qsRoot.volume * 100) + "%");
+                        if (modelData === "sounds") return qsRoot.soundsOn ? (qsRoot.soundsProfileLabel + " · " + Math.round(qsRoot.soundsVolume * 100) + "%") : "Off";
                         if (modelData === "visualizer") return qsRoot.vizOn ? "Top bar bars" : "Off";
                         return "";
                     }
-                    readonly property bool isSplit: modelData === "wifi" || modelData === "bluetooth" || modelData === "audio" || modelData === "nightlight"
+                    readonly property bool isSplit: modelData === "wifi" || modelData === "bluetooth" || modelData === "audio" || modelData === "nightlight" || modelData === "sounds"
 
                     function triggerToggle() {
                         if (modelData === "wifi") { if (qsRoot.hasWifi) Core.dispatch("network.toggleWifi", {}); else if (qsRoot.primaryEthernet) Core.dispatch("network.toggleEthernet", { device: qsRoot.primaryEthernet.device, connected: Boolean(qsRoot.primaryEthernet.connected) }); }
@@ -578,6 +628,7 @@ Item {
                         else if (modelData === "dnd") Core.dispatch("notifications.toggleDnd", {});
                         else if (modelData === "ppd") Core.dispatch("power.cycle", {});
                         else if (modelData === "audio") Core.dispatch("audio.toggleMute", {});
+                        else if (modelData === "sounds") Core.dispatch("sound.setEnabled", { enabled: !qsRoot.soundsOn });
                         else if (modelData === "visualizer") Core.dispatch("media.setVisualizer", { enabled: !qsRoot.vizOn });
                     }
 
@@ -586,7 +637,7 @@ Item {
                         visible: dynSlot.isWide && dynSlot.isSplit
                         anchors.fill: parent
                         iconName: dynSlot.iconName
-                        iconEnabled: qsRoot.wifiEnabled
+                        iconEnabled: dynSlot.modelData === "sounds" ? qsRoot.soundsOn : qsRoot.wifiEnabled
                         iconConnected: dynSlot.modelData === "bluetooth" ? qsRoot.btConnectedName.length > 0 : qsRoot.wifiConnected
                         iconStrength: qsRoot.wifiStrength
                         iconPowered: qsRoot.btPowered
@@ -637,7 +688,7 @@ Item {
                             name: dynSlot.iconName
                             iconSize: 18
                             color: dynSlot.isActive ? Theme.fgPrimaryContainer : Theme.fgSurface
-                            stateEnabled: qsRoot.wifiEnabled
+                            stateEnabled: dynSlot.modelData === "sounds" ? qsRoot.soundsOn : qsRoot.wifiEnabled
                             stateConnected: dynSlot.modelData === "bluetooth" ? qsRoot.btConnectedName.length > 0 : qsRoot.wifiConnected
                             stateStrength: qsRoot.wifiStrength
                             statePowered: qsRoot.btPowered
@@ -761,17 +812,19 @@ Item {
                     ? (qsRoot.hasWifi ? "Wi-Fi" : "Ethernet")
                     : (qsRoot.activePage === "bluetooth" ? "Bluetooth"
                         : (qsRoot.activePage === "nightlight" ? "Night Light"
-                            : (qsRoot.activePage === "sysmon" ? "System" : "Sound & Mixer")))
+                            : (qsRoot.activePage === "sounds" ? "Shell Sounds"
+                                : (qsRoot.activePage === "sysmon" ? "System" : "Sound & Mixer"))))
                 color: qsRoot.activePage === "sysmon" ? Theme.primary : Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 15
                 font.weight: Font.DemiBold
             }
 
-            // Scan button for Wi-Fi / Bluetooth
+            // Scan / refresh button for Wi-Fi / Bluetooth / Shell Sounds
             Rectangle {
                 visible: (qsRoot.activePage === "wifi" && qsRoot.hasWifi && qsRoot.wifiEnabled)
                     || (qsRoot.activePage === "bluetooth" && qsRoot.btAvailable && qsRoot.btPowered)
+                    || qsRoot.activePage === "sounds"
                 Layout.preferredWidth: 32
                 Layout.preferredHeight: 32
                 radius: 16
@@ -802,6 +855,7 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         if (qsRoot.activePage === "wifi") Core.dispatch("network.scan", {});
+                        else if (qsRoot.activePage === "sounds") Core.dispatch("sound.refreshPacks", {});
                         else Core.dispatch("bluetooth.setDiscovery", { on: !qsRoot.btDiscovering });
                     }
                 }
@@ -851,14 +905,16 @@ Item {
                 }
             }
 
-            // Power toggle pill for Wi-Fi / Bluetooth / Night Light
+            // Power toggle pill for Wi-Fi / Bluetooth / Night Light / Shell Sounds
             Rectangle {
                 visible: (qsRoot.activePage === "wifi" && qsRoot.hasWifi)
                     || (qsRoot.activePage === "bluetooth" && qsRoot.btAvailable)
                     || qsRoot.activePage === "nightlight"
+                    || qsRoot.activePage === "sounds"
                 readonly property bool isOn: qsRoot.activePage === "wifi"
                     ? qsRoot.wifiEnabled
-                    : (qsRoot.activePage === "nightlight" ? qsRoot.nightLightOn : qsRoot.btPowered)
+                    : (qsRoot.activePage === "nightlight" ? qsRoot.nightLightOn
+                        : (qsRoot.activePage === "sounds" ? qsRoot.soundsOn : qsRoot.btPowered))
                 Layout.preferredWidth: 46
                 Layout.preferredHeight: 26
                 radius: 13
@@ -881,6 +937,7 @@ Item {
                     onClicked: {
                         if (qsRoot.activePage === "wifi") Core.dispatch("network.toggleWifi", {});
                         else if (qsRoot.activePage === "nightlight") Core.dispatch("nightlight.apply", { enabled: !qsRoot.nightLightOn, temp: qsRoot.nightLightTemp });
+                        else if (qsRoot.activePage === "sounds") Core.dispatch("sound.setEnabled", { enabled: !qsRoot.soundsOn });
                         else Core.dispatch("bluetooth.togglePower", {});
                     }
                 }
@@ -2180,6 +2237,450 @@ Item {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: Core.dispatch("nightlight.apply", { enabled: true, temp: modelData })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Shell Sounds Subpage ──
+        Flickable {
+            id: soundsSubFlick
+            visible: qsRoot.activePage === "sounds"
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(470, soundsSubCol.implicitHeight)
+            contentWidth: width
+            contentHeight: soundsSubCol.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            ColumnLayout {
+                id: soundsSubCol
+                width: soundsSubFlick.width
+                spacing: 10
+
+                // Auto-mute status badge (only when currently paused by fullscreen / DND)
+                Rectangle {
+                    visible: qsRoot.soundsOn && (qsRoot.soundsMutedByFs || qsRoot.soundsMutedByDnd)
+                    Layout.fillWidth: true
+                    implicitHeight: 30
+                    radius: 15
+                    color: Theme.alpha(Theme.tertiary, 0.16)
+                    border.width: 1
+                    border.color: Theme.alpha(Theme.tertiary, 0.35)
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 6
+                        VectorIcon { name: "bell"; iconSize: 13; color: Theme.tertiary; stateDnd: true }
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            text: qsRoot.soundsMutedByDnd
+                                ? "Auto-muted · Do Not Disturb is active"
+                                : "Auto-muted · Fullscreen window active"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 10
+                            font.weight: Font.Medium
+                        }
+                    }
+                }
+
+                // Discrete evdev input-group permission hint (never blocks UI sounds)
+                Rectangle {
+                    visible: qsRoot.soundsEvdevDenied
+                    Layout.fillWidth: true
+                    implicitHeight: evdevBannerCol.implicitHeight + 20
+                    radius: 18
+                    color: Theme.alpha(Theme.primaryContainer, 0.42)
+                    border.width: 1
+                    border.color: Theme.alpha(Theme.primary, 0.35)
+
+                    ColumnLayout {
+                        id: evdevBannerCol
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 6
+
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: "Global mouse & keyboard sounds need access to /dev/input. Shell UI sounds still work."
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 10
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 26
+                                radius: 10
+                                color: Theme.surfaceContainer
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    elide: Text.ElideRight
+                                    text: "sudo usermod -aG input $USER"
+                                    color: Theme.primary
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.preferredHeight: 26
+                                Layout.preferredWidth: copyCmdTxt.implicitWidth + 16
+                                radius: 13
+                                color: qsRoot.soundsCmdCopied ? Theme.primary : Theme.surfaceContainerHighest
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                Text {
+                                    id: copyCmdTxt
+                                    anchors.centerIn: parent
+                                    text: qsRoot.soundsCmdCopied ? "Copied" : "Copy"
+                                    color: qsRoot.soundsCmdCopied ? Theme.fgPrimary : Theme.fgSurface
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        Core.copyToClipboard("sudo usermod -aG input $USER");
+                                        qsRoot.soundsCmdCopied = true;
+                                        soundsCmdCopiedTimer.restart();
+                                        Core.playSound("settingsButton", 0);
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Log out and back in after adding your user to the input group."
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 9
+                        }
+                    }
+                }
+
+                // Volume + Profile Card
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: sndMainCardCol.implicitHeight + 24
+                    radius: 20
+                    color: Theme.surfaceContainerHigh
+
+                    ColumnLayout {
+                        id: sndMainCardCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 10
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Effect volume"
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                            }
+                            Text {
+                                text: qsRoot.soundsOn ? (Math.round(qsRoot.soundsVolume * 100) + "%") : "Off"
+                                color: qsRoot.soundsOn ? Theme.primary : Theme.fgSurfaceVariant
+                                font.family: Theme.fontMono
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                            }
+                        }
+
+                        A17Slider {
+                            Layout.fillWidth: true
+                            iconName: "sounds"
+                            value: qsRoot.soundsVolume
+                            muted: !qsRoot.soundsOn
+                            onValueEdited: v => {
+                                Core.dispatch("sound.setVolume", { volume: v });
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            color: Theme.alpha(Theme.outlineVariant, 0.3)
+                        }
+
+                        Text {
+                            text: "Sound profile"
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Repeater {
+                                model: qsRoot.soundsAllProfiles
+                                delegate: Rectangle {
+                                    id: profPill
+                                    required property var modelData
+                                    readonly property bool sel: qsRoot.soundsProfile === modelData.id
+                                    height: 28
+                                    width: profTxt.implicitWidth + 20
+                                    radius: 14
+                                    color: sel
+                                        ? Theme.primary
+                                        : (profM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainer)
+                                    scale: profM.pressed ? 0.94 : 1.0
+                                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                    Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                                    Text {
+                                        id: profTxt
+                                        anchors.centerIn: parent
+                                        text: profPill.modelData.custom ? ("★ " + profPill.modelData.label) : profPill.modelData.label
+                                        color: profPill.sel ? Theme.fgPrimary : Theme.fgSurface
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 11
+                                        font.weight: profPill.sel ? Font.DemiBold : Font.Medium
+                                    }
+
+                                    MouseArea {
+                                        id: profM
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            Core.dispatch("sound.setProfile", { profile: profPill.modelData.id });
+                                            Core.playSound("tileClick", 0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Individual Event Categories Card
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: sndCatCol.implicitHeight + 22
+                    radius: 20
+                    color: Theme.surfaceContainerHigh
+
+                    ColumnLayout {
+                        id: sndCatCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 7
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Sound events"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                visible: !qsRoot.soundsEvdevDenied && qsRoot.soundsEvdevCount > 0
+                                text: qsRoot.soundsEvdevCount + " input dev"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontMono
+                                font.pixelSize: 9
+                            }
+                        }
+
+                        Repeater {
+                            model: [
+                                { key: "mouseClick",      label: "Mouse clicks",        tag: "Global", preview: "mouseClick",     pval: 1.0 },
+                                { key: "keyPress",        label: "Keyboard typing",     tag: "Global", preview: "keyPress",       pval: 0.0 },
+                                { key: "mouseMove",       label: "Wood cursor glide",   tag: "Global", preview: "",               pval: 0.0 },
+                                { key: "panels",          label: "Panels & overlays",   tag: "Shell",  preview: "panelExpand",    pval: 0.0 },
+                                { key: "tiles",           label: "Tiles & icons",       tag: "Shell",  preview: "tileClick",      pval: 0.0 },
+                                { key: "sliders",         label: "Sliders",             tag: "Shell",  preview: "sliderDrag",     pval: 0.65 },
+                                { key: "toggles",         label: "Toggles & switches",  tag: "Shell",  preview: "toggleSwitch",   pval: 1.0 },
+                                { key: "settingsButtons", label: "Settings buttons",    tag: "Shell",  preview: "settingsButton", pval: 0.0 }
+                            ]
+
+                            delegate: RowLayout {
+                                id: evRow
+                                required property var modelData
+                                readonly property bool checked: qsRoot.soundEventOn(modelData.key)
+                                readonly property bool globalBlocked: modelData.tag === "Global" && qsRoot.soundsEvdevDenied
+                                Layout.fillWidth: true
+                                spacing: 8
+                                opacity: globalBlocked ? 0.52 : 1.0
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    text: evRow.modelData.label
+                                    color: Theme.fgSurface
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
+                                }
+
+                                Rectangle {
+                                    height: 16
+                                    width: tagLbl.implicitWidth + 10
+                                    radius: 8
+                                    color: evRow.modelData.tag === "Global"
+                                        ? Theme.alpha(Theme.primary, 0.16)
+                                        : Theme.surfaceContainer
+                                    Text {
+                                        id: tagLbl
+                                        anchors.centerIn: parent
+                                        text: evRow.modelData.tag
+                                        color: evRow.modelData.tag === "Global" ? Theme.primary : Theme.fgSurfaceVariant
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 9
+                                        font.weight: Font.Medium
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.preferredWidth: 38
+                                    Layout.preferredHeight: 22
+                                    radius: 11
+                                    color: evRow.checked ? Theme.primary : Theme.surfaceContainerHighest
+                                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                                    Rectangle {
+                                        width: 16
+                                        height: 16
+                                        radius: 8
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        x: evRow.checked ? (parent.width - width - 3) : 3
+                                        color: evRow.checked ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                                        Behavior on x { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            const next = !evRow.checked;
+                                            Core.dispatch("sound.setEventEnabled", { event: evRow.modelData.key, enabled: next });
+                                            Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Smart Muting Card
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: sndMuteCol.implicitHeight + 22
+                    radius: 20
+                    color: Theme.surfaceContainerHigh
+
+                    ColumnLayout {
+                        id: sndMuteCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 8
+
+                        Text {
+                            text: "Smart muting"
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Mute in fullscreen"
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 38
+                                Layout.preferredHeight: 22
+                                radius: 11
+                                color: qsRoot.soundsMuteFullscreen ? Theme.primary : Theme.surfaceContainerHighest
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                Rectangle {
+                                    width: 16; height: 16; radius: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    x: qsRoot.soundsMuteFullscreen ? (parent.width - width - 3) : 3
+                                    color: qsRoot.soundsMuteFullscreen ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                                    Behavior on x { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        const next = !qsRoot.soundsMuteFullscreen;
+                                        Core.dispatch("sound.setMuteOptions", { muteInFullscreen: next });
+                                        Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Mute in Do Not Disturb"
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 38
+                                Layout.preferredHeight: 22
+                                radius: 11
+                                color: qsRoot.soundsMuteDnd ? Theme.primary : Theme.surfaceContainerHighest
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                Rectangle {
+                                    width: 16; height: 16; radius: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    x: qsRoot.soundsMuteDnd ? (parent.width - width - 3) : 3
+                                    color: qsRoot.soundsMuteDnd ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                                    Behavior on x { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        const next = !qsRoot.soundsMuteDnd;
+                                        Core.dispatch("sound.setMuteOptions", { muteInDnd: next });
+                                        Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+                                    }
                                 }
                             }
                         }

@@ -1089,6 +1089,64 @@ Item {
         ctx.stroke();
     }
 
+    function drawSounds(ctx, fg, accent, enabled) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+
+        function paintPulse(aMul) {
+            // Soft tactile acoustic core
+            ctx.fillStyle = rgba(enabled ? accent : fg, (enabled ? 0.30 : 0.16) * aMul);
+            ctx.beginPath();
+            ctx.arc(0, 0, 2.05, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = rgba(fg, 0.94 * aMul);
+            ctx.lineWidth = 1.32;
+            ctx.beginPath();
+            ctx.arc(0, 0, 2.05, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Symmetrical inner & outer acoustic ripples
+            const radii = [4.15, 6.25];
+            const spans = [0.27 * Math.PI, 0.23 * Math.PI];
+            const alphas = [0.90, 0.64];
+            ctx.lineWidth = 1.36;
+            for (let i = 0; i < radii.length; i++) {
+                ctx.strokeStyle = rgba(fg, alphas[i] * aMul);
+                ctx.beginPath();
+                ctx.arc(0, 0, radii[i], -spans[i], spans[i]);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.arc(0, 0, radii[i], Math.PI - spans[i], Math.PI + spans[i]);
+                ctx.stroke();
+            }
+        }
+
+        if (enabled) {
+            paintPulse(1.0);
+        } else {
+            paintPulse(0.62);
+            ctx.save();
+            ctx.globalCompositeOperation = "destination-out";
+            ctx.lineCap = "round";
+            ctx.lineWidth = 2.9;
+            ctx.strokeStyle = "rgba(0,0,0,1)";
+            ctx.beginPath();
+            ctx.moveTo(-5.0, -4.8);
+            ctx.lineTo(5.0, 4.8);
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.strokeStyle = rgba(fg, 0.88);
+            ctx.lineCap = "round";
+            ctx.lineWidth = 1.38;
+            ctx.beginPath();
+            ctx.moveTo(-5.0, -4.8);
+            ctx.lineTo(5.0, 4.8);
+            ctx.stroke();
+        }
+    }
+
     Canvas {
         id: iconCanvas
         width: Math.max(1, Math.round(iconRoot.iconSize * iconRoot.dpr))
@@ -1147,6 +1205,7 @@ Item {
             else if (n === "screenshot") iconRoot.drawScreenshot(ctx, iconRoot.color);
             else if (n === "plugin") iconRoot.drawPlugin(ctx, iconRoot.color);
             else if (n === "umbriel") iconRoot.drawUmbriel(ctx, iconRoot.color);
+            else if (n === "sounds") iconRoot.drawSounds(ctx, iconRoot.color, iconRoot.accentColor, iconRoot.stateEnabled);
 
             ctx.restore();
         }

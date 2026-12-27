@@ -42,6 +42,7 @@ Window {
             { id: "wallpapers", label: "Wallpapers", icon: "wallpaper" },
             { id: "templates", label: "Templates", icon: "template" },
             { id: "nightLight", label: "Night Light", icon: "moon" },
+            { id: "sounds", label: "Sounds", icon: "sounds" },
             { id: "screenshots", label: "Screenshots", icon: "screenshot" },
             { id: "power", label: "Power", icon: "bolt" }
         ];
@@ -65,6 +66,7 @@ Window {
         wallpapers:  "wallpapers wallpaper background image picker folder awww transitions",
         templates:   "templates noctalia themes apps chromium kitty hyprland colors",
         nightLight:  "night light temperature kelvin warmth blue light schedule sunset gamma",
+        sounds:      "sounds shell audio dsp procedural tactile expressive minimal mechanical click keyboard mouse glide wood evdev fullscreen dnd mute custom packs",
         screenshots: "screenshots screenshot screen capture record video region format directory copy instant release window snap hover",
         power:       "power profile battery threshold idle timeout dim lock suspend sleep experimental session",
         system:      "system dependencies install optional awww wf-recorder goa gnome online accounts memory pss rss ram sysmon monitor diagnostics restart reload shell"
@@ -104,6 +106,7 @@ Window {
             case "wallpapers": return tabWallpapers;
             case "templates": return tabTemplates;
             case "nightLight": return tabNightLight;
+            case "sounds": return tabSounds;
             case "screenshots": return tabScreenshots;
             case "power": return tabPower;
             case "plugins": return tabPlugins;
@@ -301,6 +304,7 @@ Window {
             { id: "wallpapers",  item: tabWallpapers },
             { id: "templates",   item: tabTemplates },
             { id: "nightLight",  item: tabNightLight },
+            { id: "sounds",      item: tabSounds },
             { id: "screenshots", item: tabScreenshots },
             { id: "power",       item: tabPower },
             { id: "plugins",     item: tabPlugins },
@@ -479,6 +483,7 @@ Window {
         if (low === "bardock" || low === "bar" || low === "topbar") id = "bar";
         else if (low === "dock" || low === "taskbar") id = "dock";
         else if (low === "nightlight" || low === "night") id = "nightLight";
+        else if (low === "sound" || low === "sounds" || low === "audio") id = "sounds";
         else if (low === "screenshot" || low === "screenshots") id = "screenshots";
         else if (low === "template" || low === "templates") id = "templates";
         else if (low === "umbriel" || low === "compositor") id = "compositor";
@@ -958,6 +963,12 @@ Window {
                             NightLightTab {
                                 id: tabNightLight
                                 visible: win.searching ? (win._matchedTabIds.indexOf("nightLight") !== -1) : (win.activeTab === "nightLight")
+                                Layout.fillWidth: true
+                            }
+
+                            SoundsTab {
+                                id: tabSounds
+                                visible: win.searching ? (win._matchedTabIds.indexOf("sounds") !== -1) : (win.activeTab === "sounds")
                                 Layout.fillWidth: true
                             }
 
