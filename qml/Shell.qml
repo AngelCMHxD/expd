@@ -142,6 +142,7 @@ QtObject {
         else if (low === "nightlight" || low === "night") t = "nightLight";
         else if (low === "screenshot" || low === "screenshots") t = "screenshots";
         else if (low === "template" || low === "templates") t = "templates";
+        else if (low === "umbriel" || low === "compositor") t = "compositor";
         if (!settingsWin) {
             const obj = createLazy("components/SettingsWindow.qml", { activeTab: t });
             if (obj) {
@@ -159,6 +160,14 @@ QtObject {
             settingsWin.selectTab(t);
             settingsWin.raise();
             settingsWin.requestActivate();
+            const wins = (Core.umbriel && Core.umbriel.windows) ? Core.umbriel.windows : [];
+            for (let i = 0; i < wins.length; i++) {
+                const w = wins[i];
+                if (w && (String(w.title || "") === "expd Settings" || String(w.appId || "").toLowerCase() === "expd")) {
+                    Core.dispatch("umbriel.focusWindow", { id: w.id });
+                    break;
+                }
+            }
         }
     }
 
