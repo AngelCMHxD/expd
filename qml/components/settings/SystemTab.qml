@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import ".."
 import "../../theme"
 
 ColumnLayout {
@@ -77,12 +78,55 @@ ColumnLayout {
     }
 
     SettingCard {
-        Text {
-            text: "expd"
-            color: Theme.fgSurface
-            font.family: Theme.fontSans
-            font.pixelSize: 13
-            font.weight: Font.DemiBold
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Text {
+                text: "expd"
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+            }
+            Item { Layout.fillWidth: true }
+            Rectangle {
+                Layout.preferredWidth: sysRestartRow.implicitWidth + 20
+                Layout.preferredHeight: 28
+                radius: 14
+                color: sysRestartM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                scale: sysRestartM.pressed ? 0.95 : 1.0
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                Row {
+                    id: sysRestartRow
+                    anchors.centerIn: parent
+                    spacing: 6
+                    VectorIcon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "refresh"
+                        iconSize: 13
+                        color: Theme.fgSurface
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Restart"
+                        color: Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                }
+
+                MouseArea {
+                    id: sysRestartM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: Core.restartShell()
+                }
+            }
         }
         InfoRow { label: "Memory (PSS)"; value: root.stats.pss ? (Number(root.stats.pss).toFixed(1) + " MiB") : "…" }
         InfoRow { label: "Memory (RSS)"; value: root.stats.rss ? (Number(root.stats.rss).toFixed(1) + " MiB") : "…" }

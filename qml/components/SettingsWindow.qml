@@ -67,7 +67,7 @@ Window {
         nightLight:  "night light temperature kelvin warmth blue light schedule sunset gamma",
         screenshots: "screenshots screenshot screen capture record video region format directory copy instant release window snap hover",
         power:       "power profile battery threshold idle timeout dim lock suspend sleep experimental session",
-        system:      "system dependencies install optional awww wf-recorder goa gnome online accounts memory pss rss ram sysmon monitor diagnostics"
+        system:      "system dependencies install optional awww wf-recorder goa gnome online accounts memory pss rss ram sysmon monitor diagnostics restart reload shell"
     })
 
     function collectSearchText(item) {
@@ -736,6 +736,44 @@ Window {
                     }
 
                     Item { Layout.fillHeight: true }
+
+                    // Restart shell pill at bottom of sidebar (ported from v1)
+                    Rectangle {
+                        id: restartShellBtn
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 34
+                        radius: 17
+                        color: restartShellM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                        scale: restartShellM.pressed ? 0.96 : 1.0
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                        RowLayout {
+                            anchors.centerIn: parent
+                            spacing: 7
+
+                            VectorIcon {
+                                name: "refresh"
+                                iconSize: 14
+                                color: Theme.fgSurface
+                            }
+                            Text {
+                                text: "Restart shell"
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                            }
+                        }
+
+                        MouseArea {
+                            id: restartShellM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Core.restartShell()
+                        }
+                    }
 
                     // Live memory pill at bottom of sidebar
                     Rectangle {

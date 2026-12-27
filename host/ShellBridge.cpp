@@ -551,6 +551,16 @@ void ShellBridge::trimHeap() const
 #endif
 }
 
+void ShellBridge::restartShell() const
+{
+    QStringList args;
+    args << QStringLiteral("--replace");
+    if (m_sideBySide) {
+        args << QStringLiteral("--side-by-side");
+    }
+    QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
+}
+
 void ShellBridge::quit() const
 {
     QGuiApplication::quit();

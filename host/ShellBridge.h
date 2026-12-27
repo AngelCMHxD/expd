@@ -90,6 +90,7 @@ public:
     Q_INVOKABLE void trimHeap() const;
     Q_INVOKABLE void clearQmlCache();
     Q_INVOKABLE void runCommand(const QString &command);
+    Q_INVOKABLE void restartShell() const;
     Q_INVOKABLE void quit() const;
 
 signals:
