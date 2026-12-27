@@ -124,10 +124,30 @@ fn has_bin(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn lock_state_path() -> std::path::PathBuf {
+    let base = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/tmp".to_string());
+    std::path::PathBuf::from(base).join("expd-lock-state")
+}
+
+fn write_lock_state_file(locked: bool) {
+    let path = lock_state_path();
+    let _ = std::fs::write(&path, if locked { "1" } else { "0" });
+}
+
+fn read_lock_state_file() -> bool {
+    std::fs::read_to_string(lock_state_path())
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false)
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LockState {
     pub locked: bool,
+    pub restored: bool,
     pub authenticating: bool,
     pub fprint_active: bool,
     pub hint: String,
@@ -172,11 +192,13 @@ impl LockInner {
                 return;
             }
             st.locked = false;
+            st.restored = false;
             st.authenticating = false;
             st.hint.clear();
             st.error.clear();
             st.is_error = false;
         }
+        write_lock_state_file(false);
         info!("lock: session unlocked");
         self.emit();
     }
@@ -265,10 +287,14 @@ impl Drop for LockHandle {
 impl LockHandle {
     pub fn spawn(
         runtime: &Handle,
+        restore_on_boot: bool,
         on_change: impl Fn(LockState) + Send + Sync + 'static,
     ) -> Arc<Self> {
+        let restored = restore_on_boot && read_lock_state_file();
         let inner = Arc::new(LockInner {
             state: Mutex::new(LockState {
+                locked: restored,
+                restored,
                 user: current_username(),
                 ..Default::default()
             }),
@@ -276,7 +302,19 @@ impl LockHandle {
             on_change: Arc::new(on_change),
             runtime: runtime.clone(),
         });
+        if restored {
+            info!("lock: restored locked state across restart");
+            spawn_fprint(Arc::clone(&inner));
+        }
         Arc::new(Self { inner })
+    }
+
+    pub fn snapshot(&self) -> LockState {
+        self.inner
+            .state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     pub fn is_locked(&self) -> bool {
@@ -292,12 +330,14 @@ impl LockHandle {
                 return;
             }
             st.locked = true;
+            st.restored = false;
             st.authenticating = false;
             st.hint.clear();
             st.error.clear();
             st.is_error = false;
             st.user = current_username();
         }
+        write_lock_state_file(true);
         info!("lock: session locked");
         self.inner.emit();
         spawn_fprint(Arc::clone(&self.inner));

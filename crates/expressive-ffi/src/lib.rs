@@ -513,7 +513,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     );
     let lock_handle = {
         let s = sink;
-        expressive_core::lock::LockHandle::spawn(&h, move |st| {
+        expressive_core::lock::LockHandle::spawn(&h, !side_by_side, move |st| {
             if let Ok(v) = serde_json::to_value(st) {
                 s.emit("lock", &v);
             }
@@ -545,6 +545,9 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     }
     sink.emit("apps", &apps_json(&initial_catalog));
     sink.emit("plugins", &plugins_mgr.snapshot());
+    if let Ok(v) = serde_json::to_value(lock_handle.snapshot()) {
+        sink.emit("lock", &v);
+    }
 
     let cfg_arc = Arc::new(Mutex::new(cfg));
     let session_locking = Arc::new(AtomicBool::new(false));
