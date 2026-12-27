@@ -207,6 +207,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "idleLockSec": c.power.idle_lock_sec,
         "idleSuspendSec": c.power.idle_suspend_sec,
         "experimentalLock": c.power.experimental_lock,
+        "secondaryLockDisplay": c.power.secondary_lock_display,
         "plugins": plugins::plugins_config_json(&c.plugins),
     })
 }
@@ -2095,6 +2096,11 @@ pub extern "C" fn es_core_dispatch(
                 }
                 if let Some(v) = payload.get("experimentalLock").and_then(Value::as_bool) {
                     c.power.experimental_lock = v;
+                }
+                if let Some(v) = payload.get("secondaryLockDisplay").and_then(Value::as_str)
+                    && matches!(v, "clock" | "wallpaper" | "mirror" | "black")
+                {
+                    c.power.secondary_lock_display = v.to_string();
                 }
                 if idle_dirty {
                     core.idle.apply(c.power.idle_lock_sec, c.power.idle_suspend_sec);

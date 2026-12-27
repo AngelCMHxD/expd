@@ -38,7 +38,7 @@ QtObject {
             id: wpWin
             required property var modelData
 
-            targetScreen: modelData
+            targetScreenName: modelData ? String(modelData.name || "") : ""
             layerVisible: wpMgr.shouldShow
             anchorTop: true
             anchorBottom: true

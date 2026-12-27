@@ -14,6 +14,7 @@ ColumnLayout {
     readonly property int lockSec: Number(cfg.idleLockSec !== undefined ? cfg.idleLockSec : 300)
     readonly property int suspendSec: Number(cfg.idleSuspendSec !== undefined ? cfg.idleSuspendSec : 900)
     readonly property bool experimentalLock: Boolean(cfg.experimentalLock)
+    readonly property string secondaryLockDisplay: String(cfg.secondaryLockDisplay || "clock")
 
     component TogglePill: Rectangle {
         id: tp

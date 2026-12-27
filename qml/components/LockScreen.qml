@@ -12,8 +12,15 @@ LayerWindow {
 
     signal unlockedDone()
 
+    property bool isSecondary: false
+    readonly property string secondaryMode: String((Core.config && Core.config.secondaryLockDisplay) || "clock")
+    readonly property bool showFullUi: !isSecondary || secondaryMode === "mirror"
+    readonly property bool showClock: !isSecondary || secondaryMode === "clock" || secondaryMode === "mirror"
+    readonly property bool showWallpaper: !isSecondary || secondaryMode !== "black"
+
     readonly property var st: Core.lockState || ({})
     readonly property bool isLocked: Boolean(st.locked)
+    readonly property bool isRestored: Boolean(st.restored)
     readonly property bool authenticating: Boolean(st.authenticating)
     readonly property bool fprintActive: Boolean(st.fprintActive)
     readonly property string hint: String(st.hint || "")
@@ -58,7 +65,7 @@ LayerWindow {
     anchorRight: true
     exclusiveZone: -1
     layer: "overlay"
-    keyboardFocus: "exclusive"
+    keyboardFocus: isSecondary ? "none" : "exclusive"
     scope: "expressive-lock"
 
     function updateClock() {
@@ -78,8 +85,10 @@ LayerWindow {
     onShakeTickChanged: {
         if (shakeTick > 0) {
             localErrorCleared = false;
-            pwInput.text = "";
-            pwInput.forceActiveFocus();
+            if (!isSecondary) {
+                pwInput.text = "";
+                pwInput.forceActiveFocus();
+            }
         }
     }
 
@@ -96,10 +105,16 @@ LayerWindow {
 
     Component.onCompleted: {
         updateClock();
+        if (!isSecondary) focusTimer.restart();
+        if (isRestored) {
+            revealStarted = true;
+            root.opacity = 1.0;
+            activeView = true;
+            return;
+        }
         root.opacity = 0.0;
         activeView = false;
-        focusTimer.restart();
-        if (wallPath.length === 0 || lockBgImg.status === Image.Ready || lockBgImg.status === Image.Error) {
+        if (!showWallpaper || wallPath.length === 0 || lockBgImg.status === Image.Ready || lockBgImg.status === Image.Error) {
             startReveal();
         } else {
             revealFallbackTimer.restart();
@@ -155,18 +170,25 @@ LayerWindow {
         anchors.fill: parent
         opacity: 0.0
 
+        // Solid black backdrop for secondary "black" mode
+        Rectangle {
+            anchors.fill: parent
+            visible: !lockWin.showWallpaper
+            color: "#000000"
+        }
+
         // Wallpaper backdrop
         Rectangle {
             anchors.fill: parent
-            visible: lockBgImg.status !== Image.Ready
+            visible: lockWin.showWallpaper && lockBgImg.status !== Image.Ready
             color: Theme.surface
         }
 
         Image {
             id: lockBgImg
             anchors.fill: parent
-            visible: lockWin.wallPath.length > 0
-            source: (lockWin.wallPath.length > 0 && lockWin.width > 0 && lockWin.height > 0)
+            visible: lockWin.showWallpaper && lockWin.wallPath.length > 0
+            source: (lockWin.showWallpaper && lockWin.wallPath.length > 0 && lockWin.width > 0 && lockWin.height > 0)
                 ? ("file://" + lockWin.wallPath)
                 : ""
             sourceSize: Qt.size(Math.max(1, lockWin.width), Math.max(1, lockWin.height))
@@ -195,11 +217,13 @@ LayerWindow {
         // Atmospheric scrim
         Rectangle {
             anchors.fill: parent
+            visible: lockWin.showWallpaper
             color: Qt.rgba(0, 0, 0, 0.44)
         }
 
         // Top-right live status readout
         RowLayout {
+            visible: lockWin.showFullUi
             anchors.top: parent.top
             anchors.right: parent.right
             anchors.topMargin: 22
@@ -358,6 +382,7 @@ LayerWindow {
 
             // Top: Pulsing fingerprint icon + Giant M3E Clock & Date
             ColumnLayout {
+                visible: lockWin.showClock
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: Math.round(parent.height * 0.14)
                 spacing: 2
@@ -371,8 +396,8 @@ LayerWindow {
                         id: fpTopRow
                         anchors.centerIn: parent
                         spacing: 8
-                        readonly property bool fpShown: lockWin.fprintActive || lockWin.hint.length > 0
-                        visible: opacity > 0.01
+                        readonly property bool fpShown: lockWin.showFullUi && (lockWin.fprintActive || lockWin.hint.length > 0)
+                        visible: lockWin.showFullUi && opacity > 0.01
                         opacity: fpShown ? 1.0 : 0.0
                         Behavior on opacity { NumberAnimation { duration: Motion.fast } }
 
@@ -406,7 +431,8 @@ LayerWindow {
 
                     MouseArea {
                         anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
+                        enabled: lockWin.showFullUi
+                        cursorShape: lockWin.showFullUi ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: Core.dispatch("lock.retryFprint", {})
                     }
                 }
@@ -433,6 +459,7 @@ LayerWindow {
             // Middle: Frosted M3E Unlock Card (hidden until typing, authenticating, or error)
             Rectangle {
                 id: authCard
+                visible: lockWin.showFullUi
                 readonly property bool authVisible: pwInput.text.length > 0
                     || lockWin.authenticating
                     || lockWin.isError
@@ -559,7 +586,7 @@ LayerWindow {
                                     anchors.fill: parent
                                     echoMode: TextInput.Password
                                     opacity: 0
-                                    enabled: !lockWin.authenticating
+                                    enabled: !lockWin.isSecondary && !lockWin.authenticating
 
                                     onTextChanged: {
                                         dotsArea.syncDots(text.length);
@@ -739,6 +766,7 @@ LayerWindow {
         // Bottom-right circular power icon pills (with "Are you sure?" confirmation bubble)
         RowLayout {
             id: powerRow
+            visible: lockWin.showFullUi
             anchors.bottom: parent.bottom
             anchors.right: parent.right
             anchors.bottomMargin: 24

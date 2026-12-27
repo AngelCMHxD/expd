@@ -220,6 +220,8 @@ pub struct PowerConfig {
     pub idle_lock_sec: u32,
     pub idle_suspend_sec: u32,
     pub experimental_lock: bool,
+    /// What to display on secondary monitors while locked: "clock", "wallpaper", "mirror", or "black".
+    pub secondary_lock_display: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -405,6 +407,7 @@ impl Default for PowerConfig {
             idle_lock_sec: 300,
             idle_suspend_sec: 900,
             experimental_lock: false,
+            secondary_lock_display: "clock".to_string(),
         }
     }
 }

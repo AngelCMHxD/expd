@@ -55,7 +55,60 @@ QtObject {
     property var polkitWin: null
     property var clipWin: null
     property var emojiWin: null
-    property var lockWin: null
+    property var lockWins: []
+
+    function ensureLockScreens() {
+        if (shellRoot.lockWins && shellRoot.lockWins.length > 0) return;
+        shellRoot.closeOverlay();
+        if (shellRoot.menuWin) shellRoot.menuWin.closeMenu();
+        const screens = Qt.application.screens;
+        const created = [];
+        const count = (screens && screens.length > 0) ? screens.length : 1;
+        let primaryIdx = 0;
+        if (screens && screens.length > 1) {
+            let found = -1;
+            for (let j = 0; j < screens.length; j++) {
+                if (screens[j] && screens[j].virtualX === 0 && screens[j].virtualY === 0) {
+                    found = j;
+                    break;
+                }
+            }
+            if (found < 0 && shellRoot.topBar && shellRoot.topBar.screen) {
+                const tbName = String(shellRoot.topBar.screen.name || "");
+                for (let j = 0; j < screens.length; j++) {
+                    if (screens[j] && String(screens[j].name || "") === tbName) {
+                        found = j;
+                        break;
+                    }
+                }
+            }
+            if (found >= 0) primaryIdx = found;
+        }
+        for (let i = 0; i < count; i++) {
+            const scrName = (screens && i < screens.length && screens[i]) ? String(screens[i].name || "") : "";
+            const obj = shellRoot.createLazy("components/LockScreen.qml", {
+                targetScreenName: scrName,
+                isSecondary: i !== primaryIdx
+            });
+            if (obj) {
+                created.push(obj);
+                obj.unlockedDone.connect(() => {
+                    shellRoot.lockWins = (shellRoot.lockWins || []).filter(w => w !== obj);
+                    obj.destroy();
+                    if (shellRoot.lockWins.length === 0) {
+                        Core.trimHeap();
+                    }
+                });
+            }
+        }
+        shellRoot.lockWins = created;
+    }
+
+    Component.onCompleted: {
+        if (Core.lockState && Core.lockState.locked) {
+            shellRoot.ensureLockScreens();
+        }
+    }
     property var osdWin: null
     property var toastWin: null
     property var menuWin: null
@@ -634,18 +687,8 @@ QtObject {
 
         function onLockStateChanged() {
             const locked = Boolean(Core.lockState && Core.lockState.locked);
-            if (locked && !shellRoot.lockWin) {
-                shellRoot.closeOverlay();
-                if (shellRoot.menuWin) shellRoot.menuWin.closeMenu();
-                const obj = shellRoot.createLazy("components/LockScreen.qml", {});
-                if (obj) {
-                    obj.unlockedDone.connect(() => {
-                        if (shellRoot.lockWin === obj) shellRoot.lockWin = null;
-                        obj.destroy();
-                        Core.trimHeap();
-                    });
-                    shellRoot.lockWin = obj;
-                }
+            if (locked) {
+                shellRoot.ensureLockScreens();
             }
         }
 

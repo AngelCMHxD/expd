@@ -2,6 +2,7 @@
 
 #include <LayerShellQt/Window>
 #include <QEvent>
+#include <QGuiApplication>
 #include <QResizeEvent>
 
 LayerWindow::LayerWindow(QWindow *parent)
@@ -108,6 +109,16 @@ void LayerWindow::applyLayerShell()
 
     if (!m_scope.isEmpty()) {
         lsw->setScope(m_scope);
+    }
+
+    if (!m_targetScreenName.isEmpty()) {
+        for (QScreen *s : QGuiApplication::screens()) {
+            if (s && s->name() == m_targetScreenName) {
+                if (screen() != s) setScreen(s);
+                lsw->setScreen(s);
+                break;
+            }
+        }
     }
 
     const int desiredW = (m_anchorLeft && m_anchorRight) ? 0 : qMax(1, width());
@@ -258,6 +269,21 @@ void LayerWindow::setTargetScreen(QScreen *s)
     setScreen(s);
     if (m_complete) applyLayerShell();
     emit targetScreenChanged();
+}
+
+void LayerWindow::setTargetScreenName(const QString &name)
+{
+    if (m_targetScreenName == name) return;
+    m_targetScreenName = name;
+    if (!name.isEmpty()) {
+        for (QScreen *s : QGuiApplication::screens()) {
+            if (s && s->name() == name) {
+                setTargetScreen(s);
+                break;
+            }
+        }
+    }
+    emit targetScreenNameChanged();
 }
 
 void LayerWindow::setMaskEnabled(bool v)

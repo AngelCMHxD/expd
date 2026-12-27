@@ -30,6 +30,7 @@ class LayerWindow : public QQuickWindow, public QQmlParserStatus
     Q_PROPERTY(QString keyboardFocus READ keyboardFocus WRITE setKeyboardFocus NOTIFY layoutPropsChanged)
     Q_PROPERTY(QString scope READ scope WRITE setScope NOTIFY layoutPropsChanged)
     Q_PROPERTY(QScreen *targetScreen READ targetScreen WRITE setTargetScreen NOTIFY targetScreenChanged)
+    Q_PROPERTY(QString targetScreenName READ targetScreenName WRITE setTargetScreenName NOTIFY targetScreenNameChanged)
 
     Q_PROPERTY(bool maskEnabled READ maskEnabled WRITE setMaskEnabled NOTIFY maskChanged)
     Q_PROPERTY(QRect maskRect READ maskRect WRITE setMaskRect NOTIFY maskChanged)
@@ -78,6 +79,9 @@ public:
     QScreen *targetScreen() const { return screen(); }
     void setTargetScreen(QScreen *s);
 
+    QString targetScreenName() const { return m_targetScreenName; }
+    void setTargetScreenName(const QString &name);
+
     bool maskEnabled() const { return m_maskEnabled; }
     void setMaskEnabled(bool v);
 
@@ -91,6 +95,7 @@ signals:
     void layerVisibleChanged();
     void layoutPropsChanged();
     void targetScreenChanged();
+    void targetScreenNameChanged();
     void maskChanged();
 
 protected:
@@ -116,6 +121,7 @@ private:
     QString m_layer = QStringLiteral("top");
     QString m_keyboardFocus = QStringLiteral("none");
     QString m_scope = QStringLiteral("expd");
+    QString m_targetScreenName;
 
     bool m_maskEnabled = false;
     QRect m_maskRect;
