@@ -11,6 +11,23 @@ Item {
     property int currentYear: nowDate.getFullYear()
     property int currentMonth: nowDate.getMonth()
     property int currentDay: nowDate.getDate()
+    readonly property bool use24h: Boolean(Core.config && Core.config.use24hClock)
+    property string clockText: ""
+
+    function updateClock() {
+        const d = new Date();
+        clockText = d.toLocaleTimeString(Qt.locale("en_US"), use24h ? "HH:mm:ss" : "h:mm:ss AP");
+    }
+
+    onUse24hChanged: updateClock()
+    Component.onCompleted: updateClock()
+
+    Timer {
+        interval: 1000
+        running: root.active
+        repeat: true
+        onTriggered: root.updateClock()
+    }
 
     property int viewYear: currentYear
     property int viewMonth: currentMonth
@@ -80,6 +97,7 @@ Item {
 
     onActiveChanged: {
         if (active) {
+            updateClock();
             const d = new Date();
             currentYear = d.getFullYear();
             currentMonth = d.getMonth();
@@ -201,6 +219,15 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root.jumpToToday()
                 }
+            }
+
+            Text {
+                text: root.clockText
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 17
+                font.weight: Font.Bold
+                Layout.alignment: Qt.AlignVCenter
             }
         }
 
