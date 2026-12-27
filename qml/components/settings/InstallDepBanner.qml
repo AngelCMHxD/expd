@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import "../../theme"
 
-// Rounded error-tinted pill card with inline monospace package names,
+// Rounded neutral pill card with inline monospace package names,
 // multi-distro one-click pkexec Install button, repo hints, and animated spinner.
 Rectangle {
     id: banner
@@ -19,6 +19,13 @@ Rectangle {
     readonly property string errorDep: String(deps.errorDep || "")
     readonly property string errorMsg: String(deps.error || "")
     readonly property bool anyInstalling: installingKey.length > 0
+    readonly property bool hasBannerError: {
+        if (errorMsg.length === 0) return false;
+        if (errorDep.length === 0) return true;
+        if (depIds && depIds.indexOf(errorDep) !== -1) return true;
+        if (packages && packages.indexOf(errorDep) !== -1) return true;
+        return false;
+    }
 
     readonly property bool allSupported: {
         if (depIds && depIds.length > 0) {
@@ -63,16 +70,16 @@ Rectangle {
             .replace(/&/g, "&amp;")
             .replace(/</g, "&lt;")
             .replace(/>/g, "&gt;");
-        const col = String(Theme.error);
+        const col = String(Theme.primary);
         return s.replace(/`([^`]+)`/g, "<font face=\"" + Theme.fontMono + "\" color=\"" + col + "\"><b>$1</b></font>");
     }
 
     Layout.fillWidth: true
     Layout.preferredHeight: Math.max(42, row.implicitHeight + 14)
     radius: 14
-    color: Theme.alpha(Theme.error, 0.14)
+    color: banner.hasBannerError ? Theme.alpha(Theme.error, 0.12) : Theme.surfaceContainerLow
     border.width: 1
-    border.color: Theme.alpha(Theme.error, 0.35)
+    border.color: banner.hasBannerError ? Theme.alpha(Theme.error, 0.35) : Theme.alpha(Theme.outlineVariant, 0.4)
 
     RowLayout {
         id: row
@@ -84,8 +91,8 @@ Rectangle {
         spacing: 8
 
         Text {
-            text: "󰀨"
-            color: Theme.error
+            text: banner.hasBannerError ? "󰀨" : "󰋼"
+            color: banner.hasBannerError ? Theme.error : Theme.fgSurfaceVariant
             font.family: Theme.fontMono
             font.pixelSize: 14
         }
@@ -110,7 +117,7 @@ Rectangle {
                 visible: banner.detailHint.length > 0
                 textFormat: Text.StyledText
                 text: banner.formatCode(banner.detailHint)
-                color: Theme.fgSurfaceVariant
+                color: banner.hasBannerError ? Theme.error : Theme.fgSurfaceVariant
                 font.family: Theme.fontSans
                 font.pixelSize: 10
                 wrapMode: Text.WordWrap
@@ -125,7 +132,9 @@ Rectangle {
             opacity: (banner.anyInstalling && !banner.isThisInstalling) ? 0.5 : 1.0
             color: banner.isThisInstalling
                 ? Theme.surfaceContainerHighest
-                : (instM.containsMouse ? Qt.lighter(Theme.error, 1.06) : Theme.error)
+                : (instM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+            border.width: 1
+            border.color: Theme.alpha(Theme.outlineVariant, 0.45)
             scale: (banner.canClick && instM.pressed) ? 0.94 : 1.0
             Behavior on color { ColorAnimation { duration: Motion.fast } }
             Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
@@ -138,7 +147,7 @@ Rectangle {
                 Text {
                     visible: !banner.isThisInstalling
                     text: "󰇚"
-                    color: Theme.fgError
+                    color: Theme.fgSurface
                     font.family: Theme.fontMono
                     font.pixelSize: 12
                 }
@@ -171,10 +180,10 @@ Rectangle {
 
                 Text {
                     text: banner.isThisInstalling ? "Installing…" : "Install"
-                    color: banner.isThisInstalling ? Theme.fgSurface : Theme.fgError
+                    color: Theme.fgSurface
                     font.family: Theme.fontSans
                     font.pixelSize: 11
-                    font.weight: Font.DemiBold
+                    font.weight: Font.Medium
                 }
             }
 
