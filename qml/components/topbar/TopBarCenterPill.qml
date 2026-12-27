@@ -42,6 +42,7 @@ Rectangle {
             for (let i = 0; i < list.length; i++) {
                 const w = list[i];
                 wsModel.setProperty(i, "wsIndex", w.index);
+                wsModel.setProperty(i, "wsOutput", String(w.output || ""));
                 wsModel.setProperty(i, "active", Boolean(w.active));
                 wsModel.setProperty(i, "occupied", Boolean(w.occupied));
             }
@@ -52,6 +53,7 @@ Rectangle {
                 wsModel.append({
                     wsId: String(w.id),
                     wsIndex: w.index,
+                    wsOutput: String(w.output || ""),
                     active: Boolean(w.active),
                     occupied: Boolean(w.occupied)
                 });
@@ -141,11 +143,48 @@ Rectangle {
         }
     }
 
+    property real _wheelAccum: 0
+    property double _lastWheelSwitchMs: 0
+
+    Timer {
+        id: wheelResetTimer
+        interval: 220
+        repeat: false
+        onTriggered: wsContainer._wheelAccum = 0
+    }
+
     WheelHandler {
         enabled: wsContainer.wsScrollSwitch
+        acceptedDevices: PointerDevice.AllDevices
         onWheel: event => {
-            if (event.angleDelta.y > 0) Core.dispatch("umbriel.prevWorkspace");
-            else if (event.angleDelta.y < 0) Core.dispatch("umbriel.nextWorkspace");
+            const dy = Number(event.angleDelta.y || 0);
+            const dx = Number(event.angleDelta.x || 0);
+            let delta = dy !== 0 ? dy : dx;
+            if (delta === 0) {
+                const py = Number(event.pixelDelta.y || 0);
+                const px = Number(event.pixelDelta.x || 0);
+                delta = (py !== 0 ? py : px) * 3;
+            }
+            if (delta === 0) return;
+            event.accepted = true;
+
+            if ((wsContainer._wheelAccum > 0 && delta < 0) || (wsContainer._wheelAccum < 0 && delta > 0)) {
+                wsContainer._wheelAccum = 0;
+            }
+            wsContainer._wheelAccum += delta;
+            wheelResetTimer.restart();
+
+            if (Math.abs(wsContainer._wheelAccum) < 100) return;
+            const now = Date.now();
+            if (now - wsContainer._lastWheelSwitchMs < 110) {
+                wsContainer._wheelAccum = 0;
+                return;
+            }
+            const dir = wsContainer._wheelAccum > 0 ? -1 : 1;
+            wsContainer._wheelAccum = 0;
+            wsContainer._lastWheelSwitchMs = now;
+            if (dir < 0) Core.dispatch("umbriel.prevWorkspace", {});
+            else Core.dispatch("umbriel.nextWorkspace", {});
         }
     }
 
@@ -166,106 +205,120 @@ Rectangle {
         Repeater {
             model: wsModel
 
-            delegate: Rectangle {
-                id: wsPill
+            delegate: Item {
+                id: wsSlot
                 required property string wsId
                 required property int wsIndex
+                required property string wsOutput
                 required property bool active
                 required property bool occupied
 
-                readonly property bool isActive: active
-                readonly property bool isOccupied: occupied
-                property int focusedWinIdx: -1
-
-                ListModel { id: winModel }
-
-                function syncWorkspaceWindows() {
-                    const list = wsContainer.windowsForWorkspace(wsId);
-                    const nextIds = {};
-                    for (let i = 0; i < list.length; i++) {
-                        nextIds[String(list[i].id)] = true;
-                    }
-                    for (let i = winModel.count - 1; i >= 0; i--) {
-                        if (!nextIds[winModel.get(i).winId]) {
-                            winModel.remove(i);
-                        }
-                    }
-
-                    let focusIdx = -1;
-                    for (let target = 0; target < list.length; target++) {
-                        const w = list[target];
-                        if (w.active || w.focused) focusIdx = target;
-                        const wid = String(w.id);
-                        const aid = String(w.appId || "");
-
-                        let cur = -1;
-                        for (let j = target; j < winModel.count; j++) {
-                            if (winModel.get(j).winId === wid) {
-                                cur = j;
-                                break;
-                            }
-                        }
-                        if (cur === -1) {
-                            winModel.insert(target, { winId: wid, appId: aid });
-                        } else {
-                            if (cur !== target) winModel.move(cur, target, 1);
-                            if (winModel.get(target).appId !== aid) {
-                                winModel.setProperty(target, "appId", aid);
-                            }
-                        }
-                    }
-                    focusedWinIdx = focusIdx;
-                }
-
-                Connections {
-                    target: Core
-                    function onUmbrielChanged() { wsPill.syncWorkspaceWindows(); }
-                }
-
-                Component.onCompleted: syncWorkspaceWindows()
-                onWsIdChanged: syncWorkspaceWindows()
-
                 anchors.verticalCenter: parent.verticalCenter
-                height: isActive ? 22 : (isOccupied ? 8 : 6)
-                width: isActive
-                    ? Math.max(26, iconContainer.implicitWidth + 10)
-                    : (isOccupied ? 8 : 6)
-                radius: Theme.radiusPill
-                color: isActive
-                    ? Theme.primaryContainer
-                    : (wsMouse.containsMouse
-                        ? Theme.primary
-                        : (isOccupied ? Theme.alpha(Theme.fgSurface, 0.72) : Theme.alpha(Theme.fgSurfaceVariant, 0.35)))
-                clip: true
-
-                Behavior on width {
-                    SpringAnimation {
-                        spring: Motion.morphSpring
-                        damping: Motion.morphDamping
-                    }
-                }
-                Behavior on height {
-                    SpringAnimation {
-                        spring: Motion.morphSpring
-                        damping: Motion.morphDamping
-                    }
-                }
-                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                height: wsContainer.height
+                width: wsPill.width
 
                 MouseArea {
                     id: wsMouse
                     anchors.fill: parent
+                    anchors.leftMargin: -3
+                    anchors.rightMargin: -3
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton
                     onClicked: mouse => {
                         if (mouse.button === Qt.MiddleButton) {
-                            Core.dispatch("umbriel.toggleOverview");
-                        } else if (!wsPill.isActive) {
-                            Core.dispatch("umbriel.focusWorkspace", { index: wsPill.wsIndex });
+                            Core.dispatch("umbriel.toggleOverview", {});
+                        } else if (!wsSlot.active) {
+                            Core.dispatch("umbriel.focusWorkspace", {
+                                index: wsSlot.wsIndex,
+                                output: wsSlot.wsOutput
+                            });
                         }
                     }
                 }
+
+                Rectangle {
+                    id: wsPill
+                    readonly property string wsId: wsSlot.wsId
+                    readonly property int wsIndex: wsSlot.wsIndex
+                    readonly property bool isActive: wsSlot.active
+                    readonly property bool isOccupied: wsSlot.occupied
+                    property int focusedWinIdx: -1
+
+                    ListModel { id: winModel }
+
+                    function syncWorkspaceWindows() {
+                        const list = wsContainer.windowsForWorkspace(wsId);
+                        const nextIds = {};
+                        for (let i = 0; i < list.length; i++) {
+                            nextIds[String(list[i].id)] = true;
+                        }
+                        for (let i = winModel.count - 1; i >= 0; i--) {
+                            if (!nextIds[winModel.get(i).winId]) {
+                                winModel.remove(i);
+                            }
+                        }
+
+                        let focusIdx = -1;
+                        for (let target = 0; target < list.length; target++) {
+                            const w = list[target];
+                            if (w.active || w.focused) focusIdx = target;
+                            const wid = String(w.id);
+                            const aid = String(w.appId || "");
+
+                            let cur = -1;
+                            for (let j = target; j < winModel.count; j++) {
+                                if (winModel.get(j).winId === wid) {
+                                    cur = j;
+                                    break;
+                                }
+                            }
+                            if (cur === -1) {
+                                winModel.insert(target, { winId: wid, appId: aid });
+                            } else {
+                                if (cur !== target) winModel.move(cur, target, 1);
+                                if (winModel.get(target).appId !== aid) {
+                                    winModel.setProperty(target, "appId", aid);
+                                }
+                            }
+                        }
+                        focusedWinIdx = focusIdx;
+                    }
+
+                    Connections {
+                        target: Core
+                        function onUmbrielChanged() { wsPill.syncWorkspaceWindows(); }
+                    }
+
+                    Component.onCompleted: syncWorkspaceWindows()
+                    onWsIdChanged: syncWorkspaceWindows()
+
+                    anchors.centerIn: parent
+                    height: isActive ? 22 : (isOccupied ? 8 : 6)
+                    width: isActive
+                        ? Math.max(26, iconContainer.implicitWidth + 10)
+                        : (isOccupied ? 8 : 6)
+                    radius: Theme.radiusPill
+                    color: isActive
+                        ? Theme.primaryContainer
+                        : (wsMouse.containsMouse
+                            ? Theme.primary
+                            : (isOccupied ? Theme.alpha(Theme.fgSurface, 0.72) : Theme.alpha(Theme.fgSurfaceVariant, 0.35)))
+                    clip: true
+
+                    Behavior on width {
+                        SpringAnimation {
+                            spring: Motion.morphSpring
+                            damping: Motion.morphDamping
+                        }
+                    }
+                    Behavior on height {
+                        SpringAnimation {
+                            spring: Motion.morphSpring
+                            damping: Motion.morphDamping
+                        }
+                    }
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
 
                 // Active workspace: mini icons spring-pop in/out + gliding focus circle
                 Item {
@@ -363,6 +416,7 @@ Rectangle {
                             }
                         }
                     }
+                }
                 }
             }
         }

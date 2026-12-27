@@ -1238,14 +1238,18 @@ pub extern "C" fn es_core_dispatch(
         // Umbriel compositor IPC
         "umbriel.focusWorkspace" => {
             if let Some(idx) = payload.get("index").and_then(Value::as_i64) {
+                let output = payload
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .map(String::from);
                 h.spawn(async move {
-                    let _ = umbriel::switch_workspace(idx as i32).await;
+                    let _ = umbriel::switch_workspace(idx as i32, output.as_deref()).await;
                 });
             }
         }
         "umbriel.prevWorkspace" => {
             h.spawn(async {
-                let _ = umbriel::send_action("workspace-prev").await;
+                let _ = umbriel::send_action("workspace-previous").await;
             });
         }
         "umbriel.nextWorkspace" => {

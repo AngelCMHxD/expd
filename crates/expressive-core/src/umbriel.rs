@@ -308,7 +308,13 @@ pub async fn send_action_payload(payload: serde_json::Value) -> anyhow::Result<(
     stream.write_all(line.as_bytes()).await?;
     let mut resp = String::new();
     let mut reader = BufReader::new(stream);
-    let _ = reader.read_line(&mut resp).await;
+    if reader.read_line(&mut resp).await.is_ok()
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&resp)
+        && let Some(err) = val.get("err").and_then(|v| v.as_str())
+    {
+        tracing::warn!("umbriel action failed ({}): {err}", payload);
+        anyhow::bail!("umbriel action failed: {err}");
+    }
     Ok(())
 }
 
@@ -320,13 +326,20 @@ pub async fn send_action(action: &str) -> anyhow::Result<()> {
     .await
 }
 
-pub async fn switch_workspace(index: i32) -> anyhow::Result<()> {
-    send_action_payload(serde_json::json!({
+pub async fn switch_workspace(index: i32, output: Option<&str>) -> anyhow::Result<()> {
+    // Umbriel expects an integer `workspace` for positional `--index` switching
+    // (a string targets a named workspace and fails for unnamed dynamic indices).
+    let mut payload = serde_json::json!({
         "cmd": "action",
         "action": "workspace-switch",
-        "workspace": index.to_string(),
-    }))
-    .await
+        "workspace": index,
+    });
+    if let Some(out) = output.filter(|s| !s.is_empty())
+        && let Some(map) = payload.as_object_mut()
+    {
+        map.insert("output".to_string(), serde_json::Value::String(out.to_string()));
+    }
+    send_action_payload(payload).await
 }
 
 pub async fn focus_window(window_id: &str) -> anyhow::Result<()> {
