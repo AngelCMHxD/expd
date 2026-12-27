@@ -3,21 +3,29 @@ import QtQuick.Layouts
 import Expressive 1.0
 import "../theme"
 
-// Floating red pill shown at the top center while wf-recorder is actively recording.
+// Click-through recording border + floating red pill on the monitor being recorded.
+// Input mask is restricted strictly to the floating pill so everything inside/outside
+// the recording border stays fully interactive.
 LayerWindow {
     id: recWin
 
     property int elapsedSec: 0
+    property real recLocalX: 0
+    property real recLocalY: 0
+    property real recW: 0
+    property real recH: 0
 
     layerVisible: true
     anchorTop: true
-    marginTop: 42
-    width: pill.width + 16
-    height: 44
+    anchorBottom: true
+    anchorLeft: true
+    anchorRight: true
     exclusiveZone: -1
     layer: "overlay"
     keyboardFocus: "none"
     scope: "expressive-recording"
+    maskEnabled: true
+    maskRect: Qt.rect(Math.round(pill.x), Math.round(pill.y), Math.round(pill.width), Math.round(pill.height))
 
     function formatTime(sec) {
         const m = Math.floor(sec / 60);
@@ -32,9 +40,23 @@ LayerWindow {
         onTriggered: recWin.elapsedSec++
     }
 
+    // Click-through recording region outline (offset 3px outside so it isn't recorded)
+    Rectangle {
+        visible: recWin.recW >= 4 && recWin.recH >= 4
+        x: recWin.recLocalX - 3
+        y: recWin.recLocalY - 3
+        width: recWin.recW + 6
+        height: recWin.recH + 6
+        color: "transparent"
+        border.width: 2
+        border.color: "#EF4444"
+    }
+
     Rectangle {
         id: pill
-        anchors.centerIn: parent
+        anchors.top: parent.top
+        anchors.topMargin: 42
+        anchors.horizontalCenter: parent.horizontalCenter
         height: 34
         width: rRow.implicitWidth + 24
         radius: 17

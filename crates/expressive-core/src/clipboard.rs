@@ -405,6 +405,25 @@ impl ClipboardHandle {
             }
         });
     }
+}
+
+/// Copy a local file path to the Wayland clipboard as `text/uri-list` (`file://...`)
+/// so apps like Discord, browsers, and file managers can paste the file directly.
+pub fn copy_file_uri(path: &str) -> bool {
+    let uri_payload = format!("file://{path}\n");
+    if wl_copy_bytes("text/uri-list", uri_payload.as_bytes()) {
+        return true;
+    }
+    let mut opts = CopyOptions::new();
+    opts.foreground(false);
+    opts.copy(
+        CopySource::Bytes(uri_payload.into_bytes().into()),
+        CopyMimeType::Specific("text/uri-list".to_string()),
+    )
+    .is_ok()
+}
+
+impl ClipboardHandle {
 
     pub fn pick(&self, id: &str) {
         let found = self

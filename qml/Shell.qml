@@ -269,6 +269,35 @@ QtObject {
             }
         }
         captureWins = created;
+        if (m === "record") {
+            // Live selection over the real desktop (no frozen screenshot frame)
+            let minX = 0, minY = 0, maxX = 1920, maxY = 1080;
+            if (screens && screens.length > 0) {
+                minX = Number(screens[0].virtualX || 0);
+                minY = Number(screens[0].virtualY || 0);
+                maxX = minX + Number(screens[0].width || 1920);
+                maxY = minY + Number(screens[0].height || 1080);
+                for (let i = 1; i < screens.length; i++) {
+                    const s = screens[i];
+                    if (!s) continue;
+                    const sx = Number(s.virtualX || 0);
+                    const sy = Number(s.virtualY || 0);
+                    minX = Math.min(minX, sx);
+                    minY = Math.min(minY, sy);
+                    maxX = Math.max(maxX, sx + Number(s.width || 0));
+                    maxY = Math.max(maxY, sy + Number(s.height || 0));
+                }
+            }
+            captureSession.virtualX = minX;
+            captureSession.virtualY = minY;
+            captureSession.virtualW = Math.max(1, maxX - minX);
+            captureSession.virtualH = Math.max(1, maxY - minY);
+            captureSession.ready = true;
+            for (let i = 0; i < created.length; i++) {
+                if (created[i]) created[i].layerVisible = true;
+            }
+            return;
+        }
         const delaySec = Number((Core.config && Core.config.screenshotDelaySec) || 0);
         captureFreezeTimer.interval = Math.max(16, m === "screenshot" ? (delaySec * 1000) : 16);
         captureFreezeTimer.restart();
@@ -810,9 +839,19 @@ QtObject {
         }
 
         function onRecordingChanged() {
-            const active = Boolean(Core.recording && Core.recording.active);
+            const rec = Core.recording || ({});
+            const active = Boolean(rec.active);
             if (active && !shellRoot.recPillWin) {
-                shellRoot.recPillWin = shellRoot.createLazy("components/RecordingPill.qml", {});
+                const props = {
+                    recLocalX: Number(rec.localX || 0),
+                    recLocalY: Number(rec.localY || 0),
+                    recW: Number(rec.width || 0),
+                    recH: Number(rec.height || 0)
+                };
+                if (rec.output && String(rec.output).length > 0) {
+                    props.targetScreenName = String(rec.output);
+                }
+                shellRoot.recPillWin = shellRoot.createLazy("components/RecordingPill.qml", props);
             } else if (!active && shellRoot.recPillWin) {
                 const old = shellRoot.recPillWin;
                 shellRoot.recPillWin = null;

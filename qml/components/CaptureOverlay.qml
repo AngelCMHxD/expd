@@ -412,13 +412,54 @@ LayerWindow {
 
     function commitRecord() {
         let geom = "";
-        if (hasSelection && selW >= 8 && selH >= 8) {
+        let targetOut = capWin.targetScreenName || (capWin.screen ? capWin.screen.name : "");
+        let localX = 0;
+        let localY = 0;
+        let gw = 0;
+        let gh = 0;
+        if (hasSelection && selW >= 4 && selH >= 4) {
             const vx = session ? session.virtualX : 0;
             const vy = session ? session.virtualY : 0;
-            geom = Math.round(selX + vx) + "," + Math.round(selY + vy) + " " + Math.round(selW) + "x" + Math.round(selH);
+            const gx = Math.round(selX + vx);
+            const gy = Math.round(selY + vy);
+            gw = Math.max(2, Math.round(selW) & ~1);
+            gh = Math.max(2, Math.round(selH) & ~1);
+            geom = gx + "," + gy + " " + gw + "x" + gh;
+
+            // Find the monitor containing the center of the selected region
+            const cx = gx + gw / 2;
+            const cy = gy + gh / 2;
+            const screens = Qt.application.screens || [];
+            let chosen = null;
+            for (let i = 0; i < screens.length; i++) {
+                const s = screens[i];
+                if (!s) continue;
+                if (cx >= s.virtualX && cx < s.virtualX + s.width
+                    && cy >= s.virtualY && cy < s.virtualY + s.height) {
+                    chosen = s;
+                    break;
+                }
+            }
+            if (chosen) {
+                targetOut = chosen.name;
+                localX = gx - chosen.virtualX;
+                localY = gy - chosen.virtualY;
+            } else {
+                localX = gx - capWin.screenX;
+                localY = gy - capWin.screenY;
+            }
         }
-        Core.dispatch("capture.startRecord", { geometry: geom, dir: saveDir });
+        // Hide & destroy capture overlay immediately so zero scrim/border frames leak into video
         closeClean();
+        Core.dispatch("capture.startRecord", {
+            geometry: geom,
+            dir: saveDir,
+            output: targetOut,
+            localX: localX,
+            localY: localY,
+            width: gw,
+            height: gh
+        });
     }
 
     function commitColorPick(keepOpen) {
@@ -562,17 +603,17 @@ LayerWindow {
             }
         }
 
-        // Frozen screenshot frame
+        // Frozen screenshot frame (disabled in live record mode)
         Image {
             id: frozenImg
             anchors.fill: parent
-            visible: capWin.ready
-            source: capWin.frozenUrl
+            visible: capWin.ready && capWin.mode !== "record"
+            source: capWin.mode === "record" ? "" : capWin.frozenUrl
             cache: false
             smooth: false
         }
 
-        readonly property real scrimAlphaTarget: (capWin.ready && frozenImg.status === Image.Ready && capWin.mode !== "colorpicker") ? 0.46 : 0.0
+        readonly property real scrimAlphaTarget: (capWin.ready && capWin.mode !== "colorpicker" && (capWin.mode === "record" || frozenImg.status === Image.Ready)) ? 0.46 : 0.0
         property real scrimAlpha: scrimAlphaTarget
         Behavior on scrimAlpha { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
@@ -758,6 +799,13 @@ LayerWindow {
                         }
                         return;
                     }
+                    if (capWin.hasSelection) {
+                        capWin.session.selecting = false;
+                        capWin.session.hasSelection = false;
+                        capWin.session.selW = 0;
+                        capWin.session.selH = 0;
+                        return;
+                    }
                     capWin.closeClean();
                     return;
                 }
@@ -932,6 +980,8 @@ LayerWindow {
                     capWin.session.springEnabled = true;
                     if (capWin.mode === "screenshot" && capWin.instantShot) {
                         capWin.commitScreenshot(true, capWin.autoCopy);
+                    } else if (capWin.mode === "record") {
+                        capWin.commitRecord();
                     }
                     return;
                 }
@@ -945,6 +995,9 @@ LayerWindow {
                         capWin.session.hasSelection = false;
                     } else if (capWin.mode === "screenshot" && capWin.instantShot) {
                         capWin.commitScreenshot(true, capWin.autoCopy);
+                        return;
+                    } else if (capWin.mode === "record") {
+                        capWin.commitRecord();
                         return;
                     }
                 }

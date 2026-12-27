@@ -2521,6 +2521,16 @@ pub extern "C" fn es_core_dispatch(
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            let output = payload
+                .get("output")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let local_x = payload.get("localX").and_then(Value::as_f64).unwrap_or(0.0);
+            let local_y = payload.get("localY").and_then(Value::as_f64).unwrap_or(0.0);
+            let width = payload.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+            let height = payload.get("height").and_then(Value::as_f64).unwrap_or(0.0);
             let raw_dir = payload
                 .get("dir")
                 .and_then(Value::as_str)
@@ -2540,25 +2550,67 @@ pub extern "C" fn es_core_dispatch(
             let sink = core.sink;
             let nh = Arc::clone(&core.notifications);
             h.spawn(async move {
+                // Settle long enough for CaptureOverlay surfaces to fully unmap before frame 1.
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                let audio_source = if has_bin("pactl") {
+                    tokio::process::Command::new("pactl")
+                        .arg("get-default-sink")
+                        .output()
+                        .await
+                        .ok()
+                        .filter(|o| o.status.success())
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!("{s}.monitor"))
+                } else {
+                    None
+                };
                 let mut cmd = tokio::process::Command::new("wf-recorder");
                 if !geometry.is_empty() {
                     cmd.args(["-g", &geometry]);
+                } else if !output.is_empty() {
+                    cmd.args(["-o", &output]);
+                }
+                if let Some(src) = audio_source {
+                    cmd.arg(format!("--audio={src}"));
                 }
                 cmd.args(["-f", &out_str]);
                 cmd.stdout(std::process::Stdio::null());
                 cmd.stderr(std::process::Stdio::null());
                 match cmd.spawn() {
                     Ok(mut child) => {
-                        sink.emit("recording", &json!({ "active": true, "path": out_str }));
+                        sink.emit(
+                            "recording",
+                            &json!({
+                                "active": true,
+                                "path": out_str,
+                                "output": output,
+                                "localX": local_x,
+                                "localY": local_y,
+                                "width": width,
+                                "height": height,
+                            }),
+                        );
                         let _ = child.wait().await;
                         sink.emit("recording", &json!({ "active": false, "path": out_str }));
-                        nh.push_local(
-                            "Screen Recorder",
-                            "media-record",
-                            "Recording saved",
-                            &out_str,
-                        )
-                        .await;
+                        let has_file = std::fs::metadata(&out_file)
+                            .map(|m| m.len() > 0)
+                            .unwrap_or(false);
+                        if has_file {
+                            let path_for_clip = out_str.clone();
+                            let copied = tokio::task::spawn_blocking(move || {
+                                expressive_core::clipboard::copy_file_uri(&path_for_clip)
+                            })
+                            .await
+                            .unwrap_or(false);
+                            let body = if copied {
+                                format!("{out_str} · copied to clipboard")
+                            } else {
+                                out_str.clone()
+                            };
+                            nh.push_local("Screen Recorder", "media-record", "Recording saved", &body)
+                                .await;
+                        }
                     }
                     Err(e) => {
                         sink.emit("recording", &json!({ "active": false, "path": "" }));
