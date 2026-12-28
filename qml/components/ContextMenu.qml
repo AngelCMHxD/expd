@@ -65,7 +65,29 @@ LayerWindow {
         }
     }
 
+    property bool _closedEmitted: false
+
+    function finishClose() {
+        if (_closedEmitted || active) return;
+        _closedEmitted = true;
+        openTrigger.stop();
+        closeGuardTimer.stop();
+        layerVisible = false;
+        closedDone();
+    }
+
+    Timer {
+        id: closeGuardTimer
+        interval: 260
+        onTriggered: {
+            if (!menuWin.active) {
+                menuWin.finishClose();
+            }
+        }
+    }
+
     function openMenu(opts) {
+        closeGuardTimer.stop();
         const wasOpen = active && menuCard.state === "open";
         const prevX = anchorX;
         const prevList = currentItems;
@@ -95,7 +117,12 @@ LayerWindow {
     function closeMenu() {
         openTrigger.stop();
         active = false;
-        menuCard.state = "closed";
+        if (menuCard.state === "open") {
+            menuCard.state = "closed";
+            closeGuardTimer.restart();
+        } else {
+            Qt.callLater(menuWin.finishClose);
+        }
     }
 
     Component.onCompleted: {
@@ -206,7 +233,7 @@ LayerWindow {
                         }
                         ScriptAction {
                             script: {
-                                if (!menuWin.active) menuWin.closedDone();
+                                if (!menuWin.active) menuWin.finishClose();
                             }
                         }
                     }

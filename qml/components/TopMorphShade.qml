@@ -158,9 +158,31 @@ LayerWindow {
         }
     }
 
+    property bool _closedEmitted: false
+
+    function finishClose() {
+        if (_closedEmitted || activeShade.length > 0) return;
+        _closedEmitted = true;
+        openTrigger.stop();
+        closeGuardTimer.stop();
+        layerVisible = false;
+        closedDone();
+    }
+
+    Timer {
+        id: closeGuardTimer
+        interval: 260
+        onTriggered: {
+            if (shadeWin.activeShade === "") {
+                shadeWin.finishClose();
+            }
+        }
+    }
+
     onActiveShadeChanged: {
         hideTooltip(null, true);
         if (activeShade.length > 0) {
+            closeGuardTimer.stop();
             const wasOpen = renderedShade.length > 0 && card.state === "open";
             const nextIsPlugin = isPluginShade(activeShade);
             const prevIsPlugin = isPluginShade(renderedShade);
@@ -213,8 +235,11 @@ LayerWindow {
             openTrigger.stop();
             if (card.state === "open") {
                 Core.playSound("panelCollapse", 0);
+                card.state = "closed";
+                closeGuardTimer.restart();
+            } else {
+                Qt.callLater(shadeWin.finishClose);
             }
-            card.state = "closed";
         }
     }
 
@@ -379,7 +404,7 @@ LayerWindow {
                         ScriptAction {
                             script: {
                                 if (shadeWin.activeShade === "") {
-                                    shadeWin.closedDone();
+                                    shadeWin.finishClose();
                                 }
                             }
                         }
