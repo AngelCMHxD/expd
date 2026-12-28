@@ -100,6 +100,15 @@ info "Installed expd ${VERSION} to ${PREFIX}/bin/expd"
 case ":${PATH}:" in
     *":${PREFIX}/bin:"*) ;;
     *)
-        printf '\nNote: add %s/bin to your PATH to run `expd` directly.\n' "$PREFIX"
+        if command -v fish >/dev/null 2>&1; then
+            fish -c "fish_add_path -g '${PREFIX}/bin'" 2>/dev/null || true
+        fi
+        for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+            if [ -f "$rc" ] && ! grep -qs "${PREFIX}/bin" "$rc"; then
+                printf '\n# Added by expd installer\nexport PATH="%s/bin:$PATH"\n' "$PREFIX" >> "$rc"
+                info "Added ${PREFIX}/bin to ${rc}"
+            fi
+        done
+        printf '\nRestart your shell (or run: export PATH="%s/bin:$PATH") to use `expd`.\n' "$PREFIX"
         ;;
 esac
