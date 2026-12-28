@@ -198,6 +198,15 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
             obj.value(QStringLiteral("exitCode")).toInt(-1),
             obj.value(QStringLiteral("stdout")).toString(),
             obj.value(QStringLiteral("stderr")).toString());
+    } else if (topic == "pluginHttpResult") {
+        const QJsonObject obj = doc.object();
+        emit pluginHttpResult(
+            obj.value(QStringLiteral("reqId")).toString(),
+            obj.value(QStringLiteral("pluginId")).toString(),
+            obj.value(QStringLiteral("ok")).toBool(),
+            obj.value(QStringLiteral("status")).toInt(0),
+            obj.value(QStringLiteral("body")).toString(),
+            obj.value(QStringLiteral("error")).toString());
     } else if (topic == "clearQmlCache") {
         emit clearQmlCacheRequested();
     }

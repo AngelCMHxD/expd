@@ -78,6 +78,50 @@ pub struct PluginSlots {
     pub bar: Vec<BarSlotSpec>,
     #[serde(default)]
     pub widgets: Vec<WidgetSlotSpec>,
+    #[serde(default, alias = "qs_tile", alias = "qs_tiles")]
+    pub qs_tiles: Vec<QsTileSlotSpec>,
+    #[serde(default)]
+    pub launcher: Vec<LauncherSlotSpec>,
+    #[serde(default)]
+    pub settings: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QsTileSlotSpec {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_qs_style")]
+    pub style: String, // "toggle" | "menu"
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub entry: Option<String>,
+    #[serde(default, alias = "menu_entry")]
+    pub menu_entry: Option<String>,
+    #[serde(default, alias = "on_toggle")]
+    pub on_toggle: Vec<String>,
+    #[serde(default)]
+    pub data_source: Option<DataSourceSpec>,
+}
+
+fn default_qs_style() -> String {
+    "toggle".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherSlotSpec {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub command: Vec<String>,
+    #[serde(default = "default_timeout_sec")]
+    pub timeout_sec: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -96,6 +140,14 @@ pub struct BarSlotSpec {
     pub default_section: String,
     #[serde(default)]
     pub on_click: Vec<String>,
+    #[serde(default, alias = "on_right_click")]
+    pub on_right_click: Vec<String>,
+    #[serde(default, alias = "on_middle_click")]
+    pub on_middle_click: Vec<String>,
+    #[serde(default, alias = "on_scroll_up")]
+    pub on_scroll_up: Vec<String>,
+    #[serde(default, alias = "on_scroll_down")]
+    pub on_scroll_down: Vec<String>,
     #[serde(default)]
     pub data_source: Option<DataSourceSpec>,
 }
@@ -124,6 +176,14 @@ pub struct WidgetSlotSpec {
     pub height: i32,
     #[serde(default)]
     pub on_click: Vec<String>,
+    #[serde(default, alias = "on_right_click")]
+    pub on_right_click: Vec<String>,
+    #[serde(default, alias = "on_middle_click")]
+    pub on_middle_click: Vec<String>,
+    #[serde(default, alias = "on_scroll_up")]
+    pub on_scroll_up: Vec<String>,
+    #[serde(default, alias = "on_scroll_down")]
+    pub on_scroll_down: Vec<String>,
     #[serde(default)]
     pub data_source: Option<DataSourceSpec>,
 }
@@ -187,6 +247,14 @@ pub struct ConfigFieldSchema {
     pub default: Option<Value>,
     #[serde(default)]
     pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub step: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -265,6 +333,71 @@ pub fn plugin_data_dir(id: &str) -> PathBuf {
         .join("expd")
         .join("plugins")
         .join(id)
+}
+
+pub fn read_plugin_storage(id: &str) -> Map<String, Value> {
+    let path = plugin_data_dir(id).join("storage.json");
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+pub fn write_plugin_storage_key(id: &str, key: &str, value: Value) -> Result<Map<String, Value>, String> {
+    if !is_valid_id(id) || key.is_empty() {
+        return Err("invalid plugin id or storage key".into());
+    }
+    let dir = plugin_data_dir(id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut map = read_plugin_storage(id);
+    if value.is_null() {
+        map.remove(key);
+    } else {
+        map.insert(key.to_string(), value);
+    }
+    let serialized = serde_json::to_string_pretty(&Value::Object(map.clone()))
+        .map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("storage.json"), serialized).map_err(|e| e.to_string())?;
+    Ok(map)
+}
+
+pub async fn http_request(
+    method: &str,
+    url: &str,
+    body: Option<String>,
+    headers: Vec<(String, String)>,
+    timeout_sec: u64,
+) -> (bool, i32, String, String) {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_sec.clamp(1, 30)))
+        .user_agent("expd-plugin-http")
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return (false, 0, String::new(), e.to_string()),
+    };
+    let mut req = match method {
+        "POST" => client.post(url),
+        "PUT" => client.put(url),
+        "DELETE" => client.delete(url),
+        _ => client.get(url),
+    };
+    for (k, v) in headers {
+        req = req.header(k, v);
+    }
+    if let Some(b) = body {
+        req = req.body(b);
+    }
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16() as i32;
+            let ok = resp.status().is_success();
+            let text = resp.text().await.unwrap_or_default();
+            (ok, status, text, String::new())
+        }
+        Err(e) => (false, 0, String::new(), e.to_string()),
+    }
 }
 
 pub fn clear_all_caches() {
@@ -488,7 +621,11 @@ fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<Plugi
         });
     }
 
-    if manifest.slots.bar.is_empty() && manifest.slots.widgets.is_empty() {
+    if manifest.slots.bar.is_empty()
+        && manifest.slots.widgets.is_empty()
+        && manifest.slots.qs_tiles.is_empty()
+        && manifest.slots.launcher.is_empty()
+    {
         return Some(invalid_record(
             dir,
             manifest,
@@ -1243,6 +1380,10 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                     "template": s.template,
                     "defaultSection": s.default_section,
                     "onClick": s.on_click,
+                    "onRightClick": s.on_right_click,
+                    "onMiddleClick": s.on_middle_click,
+                    "onScrollUp": s.on_scroll_up,
+                    "onScrollDown": s.on_scroll_down,
                     "data": data,
                     "error": error,
                 }));
@@ -1368,6 +1509,43 @@ fn build_snapshot(inner: &PluginInner) -> Value {
             .get(&rec.id)
             .map(|q| q.iter().cloned().collect())
             .unwrap_or_default();
+        let storage = read_plugin_storage(&rec.id);
+        let qs_tiles: Vec<Value> = rec
+            .manifest
+            .as_ref()
+            .map(|m| {
+                m.slots
+                    .qs_tiles
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "id": t.id,
+                            "name": if t.name.is_empty() { &t.id } else { &t.name },
+                            "style": t.style,
+                            "icon": t.icon.clone().unwrap_or_default(),
+                            "onToggle": t.on_toggle,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let launcher_slots: Vec<Value> = rec
+            .manifest
+            .as_ref()
+            .map(|m| {
+                m.slots
+                    .launcher
+                    .iter()
+                    .map(|l| {
+                        json!({
+                            "id": l.id,
+                            "name": if l.name.is_empty() { &l.id } else { &l.name },
+                            "prefix": l.prefix,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         plugins_map.insert(
             rec.id.clone(),
@@ -1394,8 +1572,11 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                 "data": shared_data,
                 "dataError": shared_error,
                 "logs": logs,
+                "storage": storage,
                 "barSlots": bar_slots,
                 "widgetSlots": widget_slots,
+                "qsTiles": qs_tiles,
+                "launcherSlots": launcher_slots,
             }),
         );
     }
@@ -1578,6 +1759,49 @@ impl PluginManager {
             .get(plugin_id)
             .map(|q| q.iter().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// Starts a debounced inotify watcher on `~/.config/expd/plugins/` that auto-reloads plugins on file changes.
+    pub fn start_hot_reload_watcher(
+        self: &Arc<Self>,
+        cfg: Arc<Mutex<ShellConfig>>,
+        on_reloaded: impl Fn(&Value) + Send + Sync + 'static,
+    ) {
+        use notify::{Config as NotifyConfig, RecursiveMode, Watcher};
+        let dir = plugins_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let pm = Arc::clone(self);
+        let on_reloaded = Arc::new(on_reloaded);
+        let rt = self.rt.clone();
+
+        std::thread::Builder::new()
+            .name("expd-plugin-watch".into())
+            .spawn(move || {
+                let (tx, rx) = std::sync::mpsc::channel::<notify::Result<notify::Event>>();
+                let Ok(mut watcher) = notify::RecommendedWatcher::new(tx, NotifyConfig::default()) else {
+                    return;
+                };
+                if watcher.watch(&dir, RecursiveMode::Recursive).is_err() {
+                    return;
+                }
+                while let Ok(ev) = rx.recv() {
+                    if ev.is_err() {
+                        continue;
+                    }
+                    // Debounce bursty editor writes (350ms)
+                    while rx.recv_timeout(Duration::from_millis(350)).is_ok() {}
+                    let snap_cfg = cfg.lock().ok().map(|c| c.clone());
+                    if let Some(c) = snap_cfg {
+                        let pm_c = Arc::clone(&pm);
+                        let cb = Arc::clone(&on_reloaded);
+                        rt.spawn(async move {
+                            let snap = pm_c.reload(&c);
+                            (cb)(&snap);
+                        });
+                    }
+                }
+            })
+            .ok();
     }
 
     pub fn refresh(&self, plugin_id: &str, slot_id: Option<&str>) -> Result<(), String> {

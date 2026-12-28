@@ -670,6 +670,13 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     }
 
     let cfg_arc = Arc::new(Mutex::new(cfg));
+    {
+        let s = sink;
+        plugins_mgr.start_hot_reload_watcher(Arc::clone(&cfg_arc), move |snap| {
+            s.emit("plugins", snap);
+            s.emit("clearQmlCache", &json!({}));
+        });
+    }
     let session_locking = Arc::new(AtomicBool::new(false));
     {
         let cfg_sleep = Arc::clone(&cfg_arc);
@@ -2865,6 +2872,49 @@ pub extern "C" fn es_core_dispatch(
         }
         "plugin.clearCache" => {
             plugins::clear_all_caches();
+        }
+        "plugin.storage.set" => {
+            let pid = payload.get("pluginId").and_then(Value::as_str).unwrap_or("");
+            let key = payload.get("key").and_then(Value::as_str).unwrap_or("");
+            let val = payload.get("value").cloned().unwrap_or(Value::Null);
+            if plugins::write_plugin_storage_key(pid, key, val).is_ok() {
+                core.sink.emit("plugins", &core.plugins.snapshot());
+            }
+        }
+        "plugin.http" => {
+            let req_id = payload.get("reqId").and_then(Value::as_str).unwrap_or("").to_string();
+            let pid = payload.get("pluginId").and_then(Value::as_str).unwrap_or("").to_string();
+            let method = payload.get("method").and_then(Value::as_str).unwrap_or("GET").to_uppercase();
+            let url = payload.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+            let body = payload.get("body").and_then(Value::as_str).map(str::to_string);
+            let timeout_sec = payload.get("timeoutSec").and_then(Value::as_u64).unwrap_or(10).clamp(1, 30);
+            let headers: Vec<(String, String)> = payload
+                .get("headers")
+                .and_then(Value::as_object)
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !req_id.is_empty() && (url.starts_with("https://") || url.starts_with("http://")) {
+                let sink = core.sink.clone();
+                h.spawn(async move {
+                    let (ok, status, text, err) =
+                        plugins::http_request(&method, &url, body, headers, timeout_sec).await;
+                    sink.emit(
+                        "pluginHttpResult",
+                        &json!({
+                            "reqId": req_id,
+                            "pluginId": pid,
+                            "ok": ok,
+                            "status": status,
+                            "body": text,
+                            "error": err,
+                        }),
+                    );
+                });
+            }
         }
         "plugin.catalog.refresh" => {
             let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);

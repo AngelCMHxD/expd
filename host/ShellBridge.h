@@ -132,6 +132,7 @@ signals:
     void ipcCommand(const QString &command);
     void pluginIpcEvent(const QString &pluginId, const QString &command, const QStringList &args);
     void pluginRunResult(const QString &runId, const QString &pluginId, bool ok, int exitCode, const QString &stdoutText, const QString &stderrText);
+    void pluginHttpResult(const QString &reqId, const QString &pluginId, bool ok, int status, const QString &body, const QString &error);
     void clearQmlCacheRequested();
     void toastEvent(const QVariantMap &event);
     void trayMenuReady(const QVariantMap &menu);
