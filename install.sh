@@ -170,23 +170,102 @@ else
 
     install_completions_from_dir "${TMPDIR}/${PKG}/completions"
 
-    # Check for missing shared libraries on distro tarballs
-    if command -v ldd >/dev/null 2>&1; then
-        MISSING_LIBS="$(ldd "${PREFIX}/bin/expd" 2>/dev/null | awk '/not found/ { print $1 }' | sort -u || true)"
-        if [ -n "$MISSING_LIBS" ]; then
-            warn "Some shared libraries required by expd are missing:"
-            printf '  %s\n' $MISSING_LIBS >&2
-            case "$DISTRO" in
-                arch)     warn "Install runtime deps: sudo pacman -S qt6-base qt6-declarative qt6-svg layer-shell-qt pipewire libpulse pam libxkbcommon" ;;
-                fedora)   warn "Install runtime deps: sudo dnf install qt6-qtbase qt6-qtdeclarative qt6-qtsvg layer-shell-qt pipewire-libs pulseaudio-libs pam libxkbcommon" ;;
-                ubuntu|debian) warn "Install runtime deps: sudo apt install qt6-base-dev libqt6qml6 libqt6quick6 libqt6svg6 liblayershellqtinterface6 libpipewire-0.3-0 libpulse0 libxkbcommon0" ;;
-                opensuse) warn "Install runtime deps: sudo zypper install libQt6Core6 libQt6Quick6 libQt6Svg6 layer-shell-qt6 libpipewire-0_3-0 libpulse0 libxkbcommon0" ;;
-            esac
-            if [ "$ARCH" = "x86_64" ]; then
-                warn "Or install the self-contained AppImage instead: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | EXPD_APPIMAGE=1 bash"
+    # Check for missing runtime libraries or QML modules and offer to install them
+    check_and_install_deps() {
+        local missing_libs=""
+        if command -v ldd >/dev/null 2>&1; then
+            missing_libs="$(ldd "${PREFIX}/bin/expd" 2>/dev/null | awk '/not found/ { print $1 }' | sort -u || true)"
+        fi
+
+        local missing_qml=0
+        if [ "$DISTRO" = "ubuntu" ] || [ "$DISTRO" = "debian" ]; then
+            if ! find /usr/lib -maxdepth 4 -path '*/qt6/qml/QtQuick/Effects' 2>/dev/null | grep -q .; then
+                missing_qml=1
             fi
         fi
-    fi
+
+        if [ -z "$missing_libs" ] && [ "$missing_qml" -eq 0 ] && [ "${EXPD_INSTALL_DEPS:-0}" != "1" ]; then
+            ok "All runtime dependencies are present"
+            return 0
+        fi
+
+        if [ -n "$missing_libs" ]; then
+            warn "Missing shared libraries required by expd:"
+            printf '  %s\n' $missing_libs >&2
+        elif [ "$missing_qml" -eq 1 ]; then
+            warn "Missing Qt6 QML runtime modules (QtQuick.Effects / QtQuick.Layouts / QtQuick.Controls)"
+        fi
+
+        local pm_label=""
+        local -a dep_cmd=()
+        case "$DISTRO" in
+            arch)
+                pm_label="pacman"
+                dep_cmd=(pacman -S --needed --noconfirm qt6-base qt6-declarative qt6-svg layer-shell-qt pipewire libpulse pam libxkbcommon)
+                ;;
+            fedora)
+                pm_label="dnf"
+                dep_cmd=(dnf install -y qt6-qtbase qt6-qtdeclarative qt6-qtsvg layer-shell-qt pipewire-libs pulseaudio-libs pam libxkbcommon)
+                ;;
+            ubuntu|debian)
+                pm_label="apt"
+                dep_cmd=(apt-get install -y libqt6svg6 qml6-module-qtquick qml6-module-qtquick-layouts qml6-module-qtquick-controls qml6-module-qtquick-effects qml6-module-qtquick-window liblayershellqtinterface6 pipewire libpulse0 libxkbcommon0)
+                ;;
+            opensuse)
+                pm_label="zypper"
+                dep_cmd=(zypper --non-interactive install libQt6Core6 libQt6Quick6 libQt6Svg6 qt6-declarative-imports layer-shell-qt6 libpipewire-0_3-0 libpulse0 libxkbcommon0)
+                ;;
+        esac
+
+        if [ "${#dep_cmd[@]}" -eq 0 ]; then
+            if [ "$ARCH" = "x86_64" ]; then
+                warn "Install the self-contained AppImage instead: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | EXPD_APPIMAGE=1 bash"
+            fi
+            return 0
+        fi
+
+        local do_install=0
+        if [ "${EXPD_INSTALL_DEPS:-}" = "1" ]; then
+            do_install=1
+        elif [ "${EXPD_INSTALL_DEPS:-}" = "0" ]; then
+            do_install=0
+        elif [ -r /dev/tty ]; then
+            local ans=""
+            printf '%s?%s Install missing runtime dependencies via %s? [Y/n] ' "$C_BLUE" "$C_RESET" "$pm_label" > /dev/tty
+            read -r ans < /dev/tty || ans="n"
+            case "$ans" in
+                ""|y|Y|yes|YES) do_install=1 ;;
+            esac
+        fi
+
+        if [ "$do_install" -eq 1 ]; then
+            local -a priv=()
+            if [ "$(id -u)" -ne 0 ]; then
+                if command -v sudo >/dev/null 2>&1; then
+                    priv=(sudo)
+                elif command -v doas >/dev/null 2>&1; then
+                    priv=(doas)
+                elif command -v pkexec >/dev/null 2>&1; then
+                    priv=(pkexec)
+                else
+                    err "need root privileges (sudo/doas/pkexec) to install dependencies"
+                fi
+            fi
+            info "Installing runtime dependencies via ${pm_label}..."
+            if [ "$pm_label" = "apt" ]; then
+                "${priv[@]}" apt-get update
+            fi
+            "${priv[@]}" "${dep_cmd[@]}"
+            ok "Runtime dependencies installed"
+        else
+            warn "To install manually, run: sudo ${dep_cmd[*]}"
+            if [ "$ARCH" = "x86_64" ]; then
+                warn "Or install the self-contained AppImage: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | EXPD_APPIMAGE=1 bash"
+            fi
+        fi
+    }
+
+    check_and_install_deps
 fi
 
 printf '\n'
