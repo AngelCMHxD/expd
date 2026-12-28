@@ -1,7 +1,7 @@
 use crate::config::{PluginsConfig, ShellConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -15,6 +15,29 @@ pub const PLUGIN_API_VERSION: u32 = 1;
 pub const MIN_INTERVAL_SEC: u64 = 5;
 pub const MAX_BACKOFF_SEC: u64 = 300;
 pub const MAX_IPC_REPLY_BYTES: usize = 16000;
+pub const MAX_CONSECUTIVE_FAILURES: u32 = 5;
+pub const MAX_PLUGIN_LOGS: usize = 100;
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DistroPackageSpec {
+    #[serde(default)]
+    pub arch: Option<String>,
+    #[serde(default)]
+    pub fedora: Option<String>,
+    #[serde(default)]
+    pub debian: Option<String>,
+    #[serde(default)]
+    pub opensuse: Option<String>,
+    #[serde(default)]
+    pub manual: Option<String>,
+    #[serde(default, alias = "manual_url")]
+    pub manual_url: Option<String>,
+}
+
+fn default_api_version() -> u32 {
+    1
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,15 +51,22 @@ pub struct PluginManifest {
     pub author: String,
     #[serde(default)]
     pub icon: Option<String>,
+    #[serde(default, alias = "icon_tint")]
+    pub icon_tint: Option<bool>,
+    #[serde(default = "default_api_version", alias = "api_version")]
     pub api_version: u32,
+    #[serde(default, alias = "plugin_api_minver")]
+    pub plugin_api_minver: Option<u32>,
     #[serde(default)]
     pub slots: PluginSlots,
     #[serde(default)]
     pub data_source: Option<DataSourceSpec>,
     #[serde(default)]
     pub ipc: Vec<IpcCommandSpec>,
+    #[serde(default, alias = "requires_bins")]
+    pub requires_bins: Vec<String>,
     #[serde(default)]
-    pub permissions: Vec<String>,
+    pub requires: HashMap<String, DistroPackageSpec>,
     #[serde(default)]
     pub config_schema: HashMap<String, ConfigFieldSchema>,
 }
@@ -202,6 +232,10 @@ struct PluginInner {
     records: Vec<PluginRecord>,
     runner_states: HashMap<RunnerKey, RunnerState>,
     runners: HashMap<RunnerKey, ActiveRunner>,
+    /// Last known plugins config, used to inject EXPD_PLUGIN_CONFIG_JSON into runners/commands.
+    plugins_cfg: PluginsConfig,
+    /// Per-plugin ring buffer of recent stderr / error log lines.
+    logs: HashMap<String, VecDeque<String>>,
     /// Per-plugin cache-busting counter incremented on selective reload.
     plugin_reload_seqs: HashMap<String, u64>,
     reload_seq: u64,
@@ -233,7 +267,15 @@ pub fn plugin_data_dir(id: &str) -> PathBuf {
         .join(id)
 }
 
-pub fn is_valid_id(s: &str) -> bool {
+pub fn clear_all_caches() {
+    let base = dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("expd");
+    let _ = std::fs::remove_dir_all(base.join("plugins"));
+    let _ = std::fs::remove_dir_all(base.join("plugin-catalogs"));
+}
+
+fn is_valid_segment(s: &str) -> bool {
     let mut chars = s.chars();
     match chars.next() {
         Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit() => {}
@@ -242,11 +284,19 @@ pub fn is_valid_id(s: &str) -> bool {
     chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
+pub fn is_valid_id(s: &str) -> bool {
+    if let Some((author, codename)) = s.split_once('/') {
+        !codename.contains('/') && is_valid_segment(author) && is_valid_segment(codename)
+    } else {
+        is_valid_segment(s)
+    }
+}
+
 /// Parses `"plugin:<pluginId>:<slotId>"` into `(&pluginId, &slotId)`.
 pub fn parse_slot_ref(s: &str) -> Option<(&str, &str)> {
     let rest = s.strip_prefix("plugin:")?;
     let (pid, sid) = rest.split_once(':')?;
-    if sid.contains(':') || !is_valid_id(pid) || !is_valid_id(sid) {
+    if sid.contains(':') || !is_valid_id(pid) || !is_valid_segment(sid) {
         return None;
     }
     Some((pid, sid))
@@ -333,11 +383,17 @@ fn validate_data_source(plugin_dir: &Path, ds: &DataSourceSpec, label: &str) -> 
 
 fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<PluginRecord> {
     let folder_name = dir.file_name()?.to_str()?.to_string();
-    let manifest_path = dir.join("manifest.json");
-    if !manifest_path.is_file() {
+    let toml_path = dir.join("plugin.toml");
+    let json_path = dir.join("manifest.json");
+    let (manifest_path, is_toml) = if toml_path.is_file() {
+        (toml_path, true)
+    } else if json_path.is_file() {
+        (json_path, false)
+    } else {
         return None;
-    }
-    let enabled = enabled_set.contains(&folder_name);
+    };
+    let manifest_label = if is_toml { "plugin.toml" } else { "manifest.json" };
+    let enabled_by_folder = enabled_set.contains(&folder_name);
 
     let raw = match std::fs::read_to_string(&manifest_path) {
         Ok(r) => r,
@@ -346,8 +402,8 @@ fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<Plugi
                 id: folder_name,
                 dir: dir.to_path_buf(),
                 status: "invalid".into(),
-                error: format!("cannot read manifest.json: {err}"),
-                enabled,
+                error: format!("cannot read {manifest_label}: {err}"),
+                enabled: enabled_by_folder,
                 manifest: None,
                 icon_path: None,
                 entry_paths: HashMap::new(),
@@ -355,26 +411,32 @@ fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<Plugi
         }
     };
 
-    let manifest: PluginManifest = match serde_json::from_str(&raw) {
+    let parsed: Result<PluginManifest, String> = if is_toml {
+        toml::from_str(&raw).map_err(|e| e.to_string())
+    } else {
+        serde_json::from_str(&raw).map_err(|e| e.to_string())
+    };
+    let manifest: PluginManifest = match parsed {
         Ok(m) => m,
         Err(err) => {
             return Some(PluginRecord {
                 id: folder_name,
                 dir: dir.to_path_buf(),
                 status: "invalid".into(),
-                error: format!("invalid manifest.json: {err}"),
-                enabled,
+                error: format!("invalid {manifest_label}: {err}"),
+                enabled: enabled_by_folder,
                 manifest: None,
                 icon_path: None,
                 entry_paths: HashMap::new(),
             });
         }
     };
+    let enabled = enabled_set.contains(&manifest.id) || enabled_by_folder;
 
-    if manifest.api_version != PLUGIN_API_VERSION {
+    let min_ver = manifest.plugin_api_minver.unwrap_or(manifest.api_version);
+    if min_ver == 0 || min_ver > PLUGIN_API_VERSION {
         let err = format!(
-            "unsupported apiVersion {} (expected {PLUGIN_API_VERSION})",
-            manifest.api_version
+            "unsupported plugin_api_minver {min_ver} (max supported {PLUGIN_API_VERSION})"
         );
         return Some(PluginRecord {
             id: manifest.id.clone(),
@@ -402,7 +464,14 @@ fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<Plugi
         });
     }
 
-    if manifest.id != folder_name {
+    let folder_matches = manifest.id == folder_name
+        || manifest
+            .id
+            .split_once('/')
+            .is_some_and(|(author, codename)| {
+                codename == folder_name || format!("{author}-{codename}") == folder_name
+            });
+    if !folder_matches {
         let err = format!(
             "manifest id '{}' does not match folder name '{folder_name}'",
             manifest.id
@@ -723,7 +792,39 @@ pub fn plugins_config_json(cfg: &PluginsConfig) -> Value {
     })
 }
 
-fn configure_plugin_env(cmd: &mut Command, plugin_id: &str, plugin_dir: &Path, instance_id: Option<&str>) {
+fn push_plugin_log(inner: &mut PluginInner, plugin_id: &str, line: impl Into<String>) {
+    let msg = line.into();
+    if msg.trim().is_empty() {
+        return;
+    }
+    let buf = inner.logs.entry(plugin_id.to_string()).or_default();
+    if buf.len() >= MAX_PLUGIN_LOGS {
+        buf.pop_front();
+    }
+    buf.push_back(msg);
+}
+
+fn config_json_for_inner(
+    inner: &PluginInner,
+    plugin_id: &str,
+    instance_id: Option<&str>,
+) -> String {
+    let manifest = inner
+        .records
+        .iter()
+        .find(|r| r.id == plugin_id)
+        .and_then(|r| r.manifest.as_ref());
+    let merged = merged_plugin_config(manifest, &inner.plugins_cfg, plugin_id, instance_id);
+    Value::Object(merged).to_string()
+}
+
+fn configure_plugin_env(
+    cmd: &mut Command,
+    plugin_id: &str,
+    plugin_dir: &Path,
+    instance_id: Option<&str>,
+    config_json: Option<&str>,
+) {
     cmd.current_dir(plugin_dir)
         .env("EXPD_PLUGIN_ID", plugin_id)
         .env("EXPD_PLUGIN_DIR", plugin_dir)
@@ -731,6 +832,9 @@ fn configure_plugin_env(cmd: &mut Command, plugin_id: &str, plugin_dir: &Path, i
         .env("EXPD_PLUGIN_DATA_DIR", plugin_data_dir(plugin_id));
     if let Some(inst) = instance_id {
         cmd.env("EXPD_PLUGIN_INSTANCE_ID", inst);
+    }
+    if let Some(cfg) = config_json {
+        cmd.env("EXPD_PLUGIN_CONFIG_JSON", cfg);
     }
 }
 
@@ -751,6 +855,7 @@ async fn run_one_shot_raw(
     extra_args: Vec<String>,
     timeout_sec: u64,
     instance_id: Option<String>,
+    config_json: Option<String>,
 ) -> Result<String, String> {
     let Some(program) = command.first() else {
         return Err("empty command".into());
@@ -768,7 +873,13 @@ async fn run_one_shot_raw(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    configure_plugin_env(&mut cmd, &plugin_id, &plugin_dir, instance_id.as_deref());
+    configure_plugin_env(
+        &mut cmd,
+        &plugin_id,
+        &plugin_dir,
+        instance_id.as_deref(),
+        config_json.as_deref(),
+    );
 
     let timeout = Duration::from_secs(timeout_sec.max(1));
     let output = match tokio::time::timeout(timeout, cmd.output()).await {
@@ -795,6 +906,7 @@ async fn run_one_shot(
     plugin_dir: PathBuf,
     spec: DataSourceSpec,
     instance_id: Option<String>,
+    config_json: Option<String>,
 ) -> RunnerState {
     match run_one_shot_raw(
         plugin_id,
@@ -803,6 +915,7 @@ async fn run_one_shot(
         Vec::new(),
         spec.timeout_sec,
         instance_id,
+        config_json,
     )
     .await
     {
@@ -866,7 +979,17 @@ fn spawn_runner_task(
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true);
-                configure_plugin_env(&mut cmd, &key.plugin_id, &dir, inst.as_deref());
+                let cfg_json = {
+                    let g = inner.lock().unwrap_or_else(|x| x.into_inner());
+                    config_json_for_inner(&g, &key.plugin_id, inst.as_deref())
+                };
+                configure_plugin_env(
+                    &mut cmd,
+                    &key.plugin_id,
+                    &dir,
+                    inst.as_deref(),
+                    Some(&cfg_json),
+                );
 
                 match cmd.spawn() {
                     Ok(mut child) => {
@@ -922,11 +1045,28 @@ fn spawn_runner_task(
     rt.spawn(async move {
         let mut failures: u32 = 0;
         loop {
-            let result =
-                run_one_shot(key.plugin_id.clone(), dir.clone(), spec.clone(), inst.clone()).await;
+            let cfg_json = {
+                let g = inner.lock().unwrap_or_else(|e| e.into_inner());
+                config_json_for_inner(&g, &key.plugin_id, inst.as_deref())
+            };
+            let result = run_one_shot(
+                key.plugin_id.clone(),
+                dir.clone(),
+                spec.clone(),
+                inst.clone(),
+                Some(cfg_json),
+            )
+            .await;
             let ok = result.error.is_empty();
             let snap = {
                 let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+                if !ok {
+                    push_plugin_log(
+                        &mut g,
+                        &key.plugin_id,
+                        format!("[{}] {}", key.slot_key, result.error),
+                    );
+                }
                 let entry = g.runner_states.entry(key.clone()).or_default();
                 if ok {
                     entry.data = result.data;
@@ -942,6 +1082,26 @@ fn spawn_runner_task(
                 failures = 0;
             } else {
                 failures = failures.saturating_add(1);
+                if failures >= MAX_CONSECUTIVE_FAILURES {
+                    let snap = {
+                        let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+                        push_plugin_log(
+                            &mut g,
+                            &key.plugin_id,
+                            format!(
+                                "[{}] paused after {} consecutive failures (refresh or reload to retry)",
+                                key.slot_key, failures
+                            ),
+                        );
+                        let entry = g.runner_states.entry(key.clone()).or_default();
+                        if !entry.error.contains("paused") {
+                            entry.error = format!("{} (paused — click Refresh to retry)", entry.error);
+                        }
+                        build_snapshot(&g)
+                    };
+                    (emit)(&snap);
+                    break;
+                }
             }
             let delay_sec = next_backoff_sec(spec.interval_sec, failures);
             tokio::time::sleep(Duration::from_secs(delay_sec)).await;
@@ -974,7 +1134,14 @@ fn desired_runners(
             return;
         }
         let (slot_key, ds) = if let Some(ds) = slot_ds {
-            (format!("{kind}:{sid}"), ds)
+            if kind == "widget" {
+                match &inst {
+                    Some(uid) if !uid.is_empty() => (format!("widget:{sid}:{uid}"), ds),
+                    _ => (format!("widget:{sid}"), ds),
+                }
+            } else {
+                (format!("{kind}:{sid}"), ds)
+            }
         } else if let Some(ds) = &manifest.data_source {
             ("shared".to_string(), ds)
         } else {
@@ -1083,33 +1250,50 @@ fn build_snapshot(inner: &PluginInner) -> Value {
 
             for s in &m.slots.widgets {
                 let skey = format!("widget:{}", s.id);
+                let skey_prefix = format!("widget:{}:", s.id);
                 let entry_url = rec
                     .entry_paths
                     .get(&skey)
                     .map(|p| format!("file://{}", p.to_string_lossy()))
                     .unwrap_or_default();
-                let rkey = RunnerKey {
-                    plugin_id: rec.id.clone(),
-                    slot_key: if s.data_source.is_some() {
-                        skey
-                    } else {
-                        "shared".into()
-                    },
-                };
-                let (data, error) = inner
-                    .runner_states
-                    .get(&rkey)
-                    .map(|st| {
-                        (
-                            if st.data.is_object() {
+
+                let mut instance_data = Map::new();
+                let mut instance_errors = Map::new();
+                let mut fallback_data = Value::Object(Map::new());
+                let mut fallback_error = String::new();
+
+                if s.data_source.is_some() {
+                    for (rk, st) in &inner.runner_states {
+                        if rk.plugin_id != rec.id {
+                            continue;
+                        }
+                        if let Some(uid) = rk.slot_key.strip_prefix(&skey_prefix) {
+                            let d = if st.data.is_object() {
                                 st.data.clone()
                             } else {
                                 Value::Object(Map::new())
-                            },
-                            st.error.clone(),
-                        )
-                    })
-                    .unwrap_or_else(|| (Value::Object(Map::new()), String::new()));
+                            };
+                            if fallback_data.as_object().is_none_or(|o| o.is_empty()) && !d.as_object().is_none_or(|o| o.is_empty()) {
+                                fallback_data = d.clone();
+                            }
+                            if fallback_error.is_empty() && !st.error.is_empty() {
+                                fallback_error = st.error.clone();
+                            }
+                            instance_data.insert(uid.to_string(), d);
+                            if !st.error.is_empty() {
+                                instance_errors.insert(uid.to_string(), Value::String(st.error.clone()));
+                            }
+                        } else if rk.slot_key == skey {
+                            if st.data.is_object() {
+                                fallback_data = st.data.clone();
+                            }
+                            fallback_error = st.error.clone();
+                        }
+                    }
+                } else {
+                    fallback_data = shared_data.clone();
+                    fallback_error = shared_error.clone();
+                }
 
                 widget_slots.push(json!({
                     "id": s.id,
@@ -1119,8 +1303,10 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                     "width": s.width.clamp(80, 1200),
                     "height": s.height.clamp(60, 900),
                     "onClick": s.on_click,
-                    "data": data,
-                    "error": error,
+                    "data": fallback_data,
+                    "error": fallback_error,
+                    "instanceData": instance_data,
+                    "instanceErrors": instance_errors,
                 }));
             }
 
@@ -1145,7 +1331,13 @@ fn build_snapshot(inner: &PluginInner) -> Value {
             })
             .unwrap_or_default();
 
-        let (name, version, description, author, api_version, permissions, config_schema) =
+        let icon_tint = rec
+            .manifest
+            .as_ref()
+            .and_then(|m| m.icon_tint)
+            .unwrap_or(true);
+
+        let (name, version, description, author, api_version, plugin_api_minver, requires_bins, config_schema) =
             if let Some(m) = &rec.manifest {
                 (
                     m.name.clone(),
@@ -1153,7 +1345,8 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                     m.description.clone(),
                     m.author.clone(),
                     m.api_version,
-                    m.permissions.clone(),
+                    m.plugin_api_minver.unwrap_or(m.api_version),
+                    m.requires_bins.clone(),
                     serde_json::to_value(&m.config_schema).unwrap_or_else(|_| json!({})),
                 )
             } else {
@@ -1163,12 +1356,18 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                     String::new(),
                     String::new(),
                     0,
+                    0,
                     Vec::new(),
                     json!({}),
                 )
             };
 
         let p_seq = inner.plugin_reload_seqs.get(&rec.id).copied().unwrap_or(0);
+        let logs: Vec<String> = inner
+            .logs
+            .get(&rec.id)
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default();
 
         plugins_map.insert(
             rec.id.clone(),
@@ -1179,7 +1378,9 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                 "description": description,
                 "author": author,
                 "icon": icon_spec,
+                "iconTint": icon_tint,
                 "apiVersion": api_version,
+                "pluginApiMinver": plugin_api_minver,
                 "status": rec.status,
                 "error": rec.error,
                 "enabled": rec.enabled,
@@ -1187,11 +1388,12 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                 "dir": rec.dir.to_string_lossy(),
                 "cacheDir": plugin_cache_dir(&rec.id).to_string_lossy(),
                 "dataDir": plugin_data_dir(&rec.id).to_string_lossy(),
-                "permissions": permissions,
+                "requiresBins": requires_bins,
                 "configSchema": config_schema,
                 "ipc": ipc_list,
                 "data": shared_data,
                 "dataError": shared_error,
+                "logs": logs,
                 "barSlots": bar_slots,
                 "widgetSlots": widget_slots,
             }),
@@ -1218,6 +1420,8 @@ impl PluginManager {
                 records,
                 runner_states: HashMap::new(),
                 runners: HashMap::new(),
+                plugins_cfg: initial_cfg.plugins.clone(),
+                logs: HashMap::new(),
                 plugin_reload_seqs: HashMap::new(),
                 reload_seq: 0,
             })),
@@ -1289,7 +1493,8 @@ impl PluginManager {
 
     pub fn sync_runners(&self, shell_cfg: &ShellConfig) {
         let desired = {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.plugins_cfg = shell_cfg.plugins.clone();
             desired_runners(&guard.records, shell_cfg)
         };
 
@@ -1344,8 +1549,39 @@ impl PluginManager {
         (self.emit)(&snap);
     }
 
+    /// Updates cached plugin config and refreshes/restarts active runners for `plugin_id`.
+    pub fn on_config_changed(&self, plugin_id: &str, shell_cfg: &ShellConfig) {
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.plugins_cfg = shell_cfg.plugins.clone();
+            // Restart stream runners for this plugin so they pick up the new EXPD_PLUGIN_CONFIG_JSON.
+            let stream_keys: Vec<RunnerKey> = guard
+                .runners
+                .iter()
+                .filter(|(k, r)| k.plugin_id == plugin_id && r.spec.mode == "stream")
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in stream_keys {
+                if let Some(r) = guard.runners.remove(&k) {
+                    r.task.abort();
+                }
+            }
+        }
+        self.sync_runners(shell_cfg);
+        let _ = self.refresh(plugin_id, None);
+    }
+
+    pub fn logs_for_plugin(&self, plugin_id: &str) -> Vec<String> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .logs
+            .get(plugin_id)
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
     pub fn refresh(&self, plugin_id: &str, slot_id: Option<&str>) -> Result<(), String> {
-        let targets: Vec<(RunnerKey, PathBuf, DataSourceSpec, Option<String>)> = {
+        let targets: Vec<(RunnerKey, PathBuf, DataSourceSpec, Option<String>, String)> = {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let Some(rec) = guard.records.iter().find(|r| r.id == plugin_id) else {
                 return Err(format!("plugin not found: {plugin_id}"));
@@ -1366,10 +1602,20 @@ impl PluginManager {
                             k.slot_key == "shared"
                                 || k.slot_key == format!("bar:{sid}")
                                 || k.slot_key == format!("widget:{sid}")
+                                || k.slot_key.starts_with(&format!("widget:{sid}:"))
                         }
                     }
                 })
-                .map(|(k, r)| (k.clone(), r.plugin_dir.clone(), r.spec.clone(), r.instance_id.clone()))
+                .map(|(k, r)| {
+                    let cfg_json = config_json_for_inner(&guard, &k.plugin_id, r.instance_id.as_deref());
+                    (
+                        k.clone(),
+                        r.plugin_dir.clone(),
+                        r.spec.clone(),
+                        r.instance_id.clone(),
+                        cfg_json,
+                    )
+                })
                 .collect()
         };
 
@@ -1377,13 +1623,16 @@ impl PluginManager {
             return Err(format!("no active dataSource for plugin '{plugin_id}'"));
         }
 
-        for (key, dir, spec, inst) in targets {
+        for (key, dir, spec, inst, cfg_json) in targets {
             let inner_c = Arc::clone(&self.inner);
             let emit_c = Arc::clone(&self.emit);
             self.rt.spawn(async move {
-                let result = run_one_shot(key.plugin_id.clone(), dir, spec, inst).await;
+                let result = run_one_shot(key.plugin_id.clone(), dir, spec, inst, Some(cfg_json)).await;
                 let snap = {
                     let mut g = inner_c.lock().unwrap_or_else(|e| e.into_inner());
+                    if !result.error.is_empty() {
+                        push_plugin_log(&mut g, &key.plugin_id, format!("[{}] {}", key.slot_key, result.error));
+                    }
                     let entry = g.runner_states.entry(key).or_default();
                     if result.error.is_empty() {
                         entry.data = result.data;
@@ -1426,6 +1675,10 @@ impl PluginManager {
             return Ok(IpcOutcome::EmitQml);
         }
 
+        let cfg_json = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            config_json_for_inner(&guard, plugin_id, None)
+        };
         let out = run_one_shot_raw(
             plugin_id.to_string(),
             dir,
@@ -1433,45 +1686,96 @@ impl PluginManager {
             args,
             cmd_spec.timeout_sec,
             None,
+            Some(cfg_json),
         )
         .await?;
         Ok(IpcOutcome::Reply(truncate_utf8(&out, MAX_IPC_REPLY_BYTES).to_string()))
     }
 
     /// Runs an argv array scoped to an optional plugin (expands relative program path + sets EXPD_PLUGIN_* env).
-    pub fn run_for_plugin(&self, plugin_id: Option<&str>, instance_id: Option<&str>, args: &[String]) {
-        let Some(prog) = args.first() else { return };
+    /// When `on_done` is provided, awaits completion off-thread and invokes it with `(ok, exit_code, stdout, stderr)`.
+    pub fn run_for_plugin(
+        &self,
+        plugin_id: Option<&str>,
+        instance_id: Option<&str>,
+        args: &[String],
+        on_done: Option<Box<dyn FnOnce(bool, i32, String, String) + Send>>,
+    ) {
+        let Some(prog) = args.first() else {
+            if let Some(cb) = on_done {
+                cb(false, -1, String::new(), "empty command".into());
+            }
+            return;
+        };
         if prog.trim().is_empty() {
+            if let Some(cb) = on_done {
+                cb(false, -1, String::new(), "empty command".into());
+            }
             return;
         }
-        let dir = plugin_id.and_then(|pid| {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.records.iter().find(|r| r.id == pid && r.status == "ok").map(|r| r.dir.clone())
-        });
+        let (dir, cfg_json) = plugin_id
+            .map(|pid| {
+                let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let d = guard
+                    .records
+                    .iter()
+                    .find(|r| r.id == pid && r.status == "ok")
+                    .map(|r| r.dir.clone());
+                let cj = config_json_for_inner(&guard, pid, instance_id);
+                (d, Some(cj))
+            })
+            .unwrap_or((None, None));
         let resolved_prog = if let Some(d) = &dir {
             match resolve_command_program(d, prog) {
                 Ok(p) => p,
-                Err(_) => return,
+                Err(e) => {
+                    if let Some(cb) = on_done {
+                        cb(false, -1, String::new(), e);
+                    }
+                    return;
+                }
             }
         } else {
             prog.clone()
         };
-        let mut cmd = std::process::Command::new(&resolved_prog);
-        cmd.args(&args[1..])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let (Some(pid), Some(d)) = (plugin_id, dir) {
-            cmd.current_dir(&d)
-                .env("EXPD_PLUGIN_ID", pid)
-                .env("EXPD_PLUGIN_DIR", &d)
-                .env("EXPD_PLUGIN_CACHE_DIR", plugin_cache_dir(pid))
-                .env("EXPD_PLUGIN_DATA_DIR", plugin_data_dir(pid));
-            if let Some(inst) = instance_id {
-                cmd.env("EXPD_PLUGIN_INSTANCE_ID", inst);
+
+        let rest_args: Vec<String> = args[1..].to_vec();
+        let pid_owned = plugin_id.map(str::to_string);
+        let inst_owned = instance_id.map(str::to_string);
+        let inner_c = Arc::clone(&self.inner);
+
+        self.rt.spawn(async move {
+            let mut cmd = Command::new(&resolved_prog);
+            cmd.args(&rest_args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            if let (Some(pid), Some(d)) = (&pid_owned, &dir) {
+                configure_plugin_env(&mut cmd, pid, d, inst_owned.as_deref(), cfg_json.as_deref());
             }
-        }
-        let _ = cmd.spawn();
+            let (ok, code, stdout, stderr) = match cmd.output().await {
+                Ok(out) => (
+                    out.status.success(),
+                    out.status.code().unwrap_or(-1),
+                    truncate_utf8(String::from_utf8_lossy(&out.stdout).trim(), 8000).to_string(),
+                    truncate_utf8(String::from_utf8_lossy(&out.stderr).trim(), 2000).to_string(),
+                ),
+                Err(e) => (false, -1, String::new(), format!("spawn failed: {e}")),
+            };
+            if !ok && let Some(pid) = &pid_owned {
+                let mut g = inner_c.lock().unwrap_or_else(|e| e.into_inner());
+                let msg = if stderr.is_empty() {
+                    format!("[run] exit code {code}")
+                } else {
+                    format!("[run] {stderr}")
+                };
+                push_plugin_log(&mut g, pid, msg);
+            }
+            if let Some(cb) = on_done {
+                cb(ok, code, stdout, stderr);
+            }
+        });
     }
 
     pub fn format_list(&self) -> String {

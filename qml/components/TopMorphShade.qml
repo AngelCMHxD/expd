@@ -516,7 +516,7 @@ LayerWindow {
         Rectangle {
             id: floatingTooltip
             z: 99
-            readonly property bool shown: shadeWin.activeTooltipText.length > 0 && shadeWin.activeShade === "qs"
+            readonly property bool shown: shadeWin.activeTooltipText.length > 0 && (shadeWin.activeShade === "qs" || shadeWin.isPluginShade(shadeWin.activeShade))
             visible: opacity > 0.01
             opacity: shown ? 1.0 : 0.0
             scale: shown ? 1.0 : 0.88

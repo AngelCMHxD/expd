@@ -175,7 +175,6 @@ Item {
 
     Loader {
         id: customLoader
-        asynchronous: true
         anchors.fill: parent
         visible: root.hasCustomEntry && !root.loadFailed
         onStatusChanged: {

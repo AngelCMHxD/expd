@@ -77,11 +77,21 @@ Item {
         return out;
     }
 
+    property var _pendingRuns: ({})
+
     Connections {
         target: Core
         function onPluginIpcEvent(pid, cmd, args) {
             if (pid === host.pluginId && host.isAvailable) {
                 host.api.ipcCalled(cmd, args);
+            }
+        }
+        function onPluginRunResult(runId, pid, ok, exitCode, stdoutText, stderrText) {
+            if (pid !== host.pluginId) return;
+            const cb = host._pendingRuns[runId];
+            if (typeof cb === "function") {
+                delete host._pendingRuns[runId];
+                cb({ ok: ok, exitCode: exitCode, stdout: stdoutText, stderr: stderrText });
             }
         }
     }
@@ -100,8 +110,20 @@ Item {
             apiVersion: host.pluginRecord ? Number(host.pluginRecord.apiVersion || 0) : 0
         })
         readonly property var config: host.mergedConfig
-        readonly property var data: (host.slotRecord && host.slotRecord.data) ? host.slotRecord.data : ({})
-        readonly property string error: host.slotRecord ? String(host.slotRecord.error || "") : ""
+        readonly property var data: {
+            if (!host.slotRecord) return ({});
+            if (host.slotType === "widget" && host.slotRecord.instanceData && host.slotRecord.instanceData[host.effectiveInstanceId]) {
+                return host.slotRecord.instanceData[host.effectiveInstanceId];
+            }
+            return host.slotRecord.data || ({});
+        }
+        readonly property string error: {
+            if (!host.slotRecord) return "";
+            if (host.slotType === "widget" && host.slotRecord.instanceErrors && host.slotRecord.instanceErrors[host.effectiveInstanceId] !== undefined) {
+                return String(host.slotRecord.instanceErrors[host.effectiveInstanceId] || "");
+            }
+            return String(host.slotRecord.error || "");
+        }
         readonly property string cacheDir: host.pluginRecord ? String(host.pluginRecord.cacheDir || "") : ""
         readonly property string dataDir: host.pluginRecord ? String(host.pluginRecord.dataDir || "") : ""
         readonly property bool popupOpen: host.popupOpen
@@ -137,17 +159,34 @@ Item {
             });
         }
 
-        function run(args) {
+        function run(args, onDone) {
             if (!args || args.length === undefined) return;
             const list = [];
             for (let i = 0; i < args.length; i++) list.push(String(args[i]));
             if (list.length > 0) {
-                Core.dispatch("plugin.run", {
+                const payload = {
                     pluginId: host.pluginId,
                     instanceId: host.effectiveInstanceId,
                     args: list
-                });
+                };
+                if (typeof onDone === "function") {
+                    const rid = host.pluginId + ":" + Date.now() + ":" + Math.floor(Math.random() * 100000);
+                    payload.runId = rid;
+                    host._pendingRuns[rid] = onDone;
+                }
+                Core.dispatch("plugin.run", payload);
             }
+        }
+
+        function openUrl(url) {
+            const u = String(url || "");
+            if (u.startsWith("https://") || u.startsWith("http://")) {
+                Core.dispatch("plugin.openUrl", { url: u });
+            }
+        }
+
+        function copy(text) {
+            Core.dispatch("plugin.copy", { text: String(text || "") });
         }
 
         function notify(title, body) {
