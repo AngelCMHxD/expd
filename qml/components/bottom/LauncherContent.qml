@@ -17,10 +17,46 @@ Item {
     signal requestAppMenu(string appId, bool pinned, var wins, real anchorX)
 
     property string query: ""
+    readonly property bool isFileMode: query.startsWith(" ")
+    readonly property string fileQuery: isFileMode ? query.slice(1).trim() : ""
     readonly property string trimmedQuery: query.trim()
-    readonly property bool isSearchMode: trimmedQuery.length > 0
+    readonly property bool isSearchMode: isFileMode || trimmedQuery.length > 0
     property string activeCategory: "All"
     property bool listViewMode: false
+    property bool fileQuickLookOpen: true
+    property string fileSortBy: "relevance"
+    property bool fileSortDesc: true
+    readonly property bool wantsWideLayout: isFileMode && fileQuickLookOpen && searchModel.count > 0
+
+    function dispatchFileSearch(fq) {
+        fileSearchDebounce.stop();
+        Core.dispatch("files.search", {
+            query: fq,
+            limit: 60,
+            sortBy: launcher.fileSortBy,
+            sortDesc: launcher.fileSortDesc
+        });
+    }
+
+    property string _pendingFileQuery: ""
+    Timer {
+        id: fileSearchDebounce
+        interval: 45
+        repeat: false
+        onTriggered: {
+            if (launcher.isFileMode) {
+                Core.dispatch("files.search", {
+                    query: launcher._pendingFileQuery,
+                    limit: 60,
+                    sortBy: launcher.fileSortBy,
+                    sortDesc: launcher.fileSortDesc
+                });
+            }
+        }
+    }
+    property var fileSearchMeta: ({ totalMatches: 0, indexedCount: 0, indexing: false })
+    property var quickLookPreview: null
+    property string lastPreviewPath: ""
     property int selectedIdx: 0
     property real lastMouseX: -1
     property real lastMouseY: -1
@@ -34,6 +70,7 @@ Item {
         && evalResult.math !== null && evalResult.math !== undefined && String(evalResult.math).length > 0
     )
     readonly property string queryMode: {
+        if (isFileMode) return "files";
         if (trimmedQuery.startsWith("!") || (evalResult && evalResult.bang && evalResult.bang.entry)) return "bang";
         if (trimmedQuery.startsWith("=") || hasRustMath) return "calc";
         if (trimmedQuery.startsWith(">")) return "run";
@@ -466,6 +503,29 @@ Item {
             requestClose();
         } else if (kind === "cmd") {
             executeSystemCommand(row.itemId);
+        } else if (kind === "file") {
+            if (!row.itemId) return;
+            requestClose();
+            if (shiftHeld) Core.dispatch("files.openFolder", { path: row.itemId });
+            else Core.dispatch("files.open", { path: row.itemId });
+        }
+    }
+
+    function requestSelectedFilePreview() {
+        if (!isFileMode || !fileQuickLookOpen || searchModel.count === 0) {
+            return;
+        }
+        const idx = Math.max(0, Math.min(searchModel.count - 1, selectedIdx));
+        const row = searchModel.get(idx);
+        if (row && row.kind === "file" && row.itemId && row.itemId !== lastPreviewPath) {
+            lastPreviewPath = row.itemId;
+            Core.dispatch("files.preview", { path: row.itemId });
+        }
+    }
+
+    onSelectedIdxChanged: {
+        if (isFileMode && fileQuickLookOpen) {
+            requestSelectedFilePreview();
         }
     }
 
@@ -502,7 +562,30 @@ Item {
     }
 
     onQueryChanged: {
-        const q = String(query || "").trim();
+        // Compute fileMode/fq directly from `query` because dependent readonly
+        // bindings (`isFileMode`, `fileQuery`) may not have re-evaluated yet
+        // synchronously inside `onQueryChanged`.
+        const raw = String(query || "");
+        const fileMode = raw.startsWith(" ");
+        if (fileMode) {
+            const fq = raw.slice(1).trim();
+            evalResult = { query: "", math: null, bang: null, suggestions: [] };
+            if (fq.length === 0) {
+                dispatchFileSearch("");
+                searchModel.clear();
+                quickLookPreview = null;
+                lastPreviewPath = "";
+                selectedIdx = 0;
+            } else {
+                _pendingFileQuery = fq;
+                fileSearchDebounce.restart();
+            }
+            return;
+        }
+        fileSearchDebounce.stop();
+        quickLookPreview = null;
+        lastPreviewPath = "";
+        const q = raw.trim();
         if (q.length > 0 && !q.startsWith(">") && !q.startsWith("?")) {
             Core.dispatch("launcher.evalBangOrMath", { query: q });
         } else {
@@ -523,6 +606,8 @@ Item {
             rebuildCategories();
             rebuildBrowseModel();
             Qt.callLater(focusSearch);
+        } else {
+            quickLookPane.stopMedia();
         }
     }
 
@@ -531,18 +616,67 @@ Item {
         function onAppsChanged() {
             launcher.rebuildCategories();
             launcher.rebuildBrowseModel();
-            if (launcher.isSearchMode) launcher.rebuildSearchModel();
+            if (launcher.isSearchMode && !launcher.isFileMode) launcher.rebuildSearchModel();
         }
         function onConfigChanged() {
             launcher.rebuildBrowseModel();
-            if (launcher.isSearchMode) launcher.rebuildSearchModel();
+            if (launcher.isSearchMode && !launcher.isFileMode) launcher.rebuildSearchModel();
         }
         function onLauncherEvalReady(ev) {
-            if (!ev) return;
+            if (!ev || launcher.isFileMode) return;
             const eq = String(ev.query || "").trim();
             if (eq === String(launcher.query || "").trim()) {
                 launcher.evalResult = ev;
                 launcher.rebuildSearchModel(eq);
+            }
+        }
+        function onFileSearchReady(res) {
+            if (!res) return;
+            const raw = String(launcher.query || "");
+            if (!raw.startsWith(" ")) return;
+            const curFq = raw.slice(1).trim();
+            const rq = String(res.query || "").trim();
+            if (rq !== curFq) return;
+            launcher.fileSearchMeta = {
+                totalMatches: Number(res.totalMatches || 0),
+                indexedCount: Number(res.indexedCount || 0),
+                indexing: Boolean(res.indexing)
+            };
+            const list = res.items || [];
+            const next = [];
+            for (let i = 0; i < list.length; i++) {
+                const it = list[i];
+                const ext = String(it.ext || "").toUpperCase();
+                const metaParts = [String(it.parent || "")];
+                const sz = String(it.sizeText || "");
+                const mod = String(it.modified || "");
+                if (!it.isDir && sz.length > 0) metaParts.push(sz);
+                if (mod.length > 0) metaParts.push(mod);
+                next.push(launcher.normalizeSearchRow({
+                    kind: "file",
+                    itemId: String(it.path || ""),
+                    titleHtml: Helpers.escapeHtml(String(it.name || "")),
+                    subtitle: metaParts.join("  ·  "),
+                    badge: it.isDir ? "DIR" : (ext.length > 0 ? ext : "FILE"),
+                    iconGlyph: String(it.icon || "󰈔"),
+                    value: String(it.kind || "file"),
+                    url: String(it.path || ""),
+                    pinned: false
+                }, rq));
+            }
+            launcher.syncSearchModel(next);
+            launcher.selectedIdx = 0;
+            launcher.lastPreviewPath = "";
+            if (next.length > 0 && launcher.fileQuickLookOpen) {
+                launcher.requestSelectedFilePreview();
+            } else {
+                launcher.quickLookPreview = null;
+            }
+        }
+        function onFilePreviewReady(prev) {
+            if (!prev || !launcher.isFileMode) return;
+            if (String(prev.path || "") === launcher.lastPreviewPath) {
+                launcher.quickLookPreview = prev;
             }
         }
     }
@@ -586,6 +720,7 @@ Item {
                         id: modeTxt
                         anchors.centerIn: parent
                         text: {
+                            if (launcher.queryMode === "files") return "EVERYTHING";
                             if (launcher.queryMode === "bang") return "BANG";
                             if (launcher.queryMode === "calc") return "CALC";
                             if (launcher.queryMode === "run") return "RUN";
@@ -623,7 +758,7 @@ Item {
                         anchors.fill: parent
                         verticalAlignment: Text.AlignVCenter
                         visible: searchInput.text.length === 0
-                        text: "Search apps, !bangs, =math, >cmd, ?web…"
+                        text: "Search apps, Space for Everything, !bangs, =math, >cmd…"
                         color: Theme.fgSurfaceVariant
                         font.family: Theme.fontSans
                         font.pixelSize: 13
@@ -638,9 +773,30 @@ Item {
                     }
                     Keys.onReturnPressed: event => launcher.activateSelected((event.modifiers & Qt.ShiftModifier) !== 0)
                     Keys.onEnterPressed: event => launcher.activateSelected((event.modifiers & Qt.ShiftModifier) !== 0)
-                    Keys.onTabPressed: {
-                        if (!launcher.isSearchMode) {
+                    Keys.onTabPressed: event => {
+                        event.accepted = true;
+                        if (launcher.isFileMode) {
+                            launcher.fileQuickLookOpen = !launcher.fileQuickLookOpen;
+                            if (launcher.fileQuickLookOpen) {
+                                launcher.lastPreviewPath = "";
+                                launcher.requestSelectedFilePreview();
+                            } else {
+                                quickLookPane.stopMedia();
+                            }
+                        } else if (!launcher.isSearchMode) {
                             launcher.listViewMode = !launcher.listViewMode;
+                        }
+                    }
+                    Keys.onPressed: event => {
+                        if (launcher.isFileMode && event.key === Qt.Key_Space && (event.modifiers & Qt.ControlModifier)) {
+                            event.accepted = true;
+                            if (!launcher.fileQuickLookOpen) {
+                                launcher.fileQuickLookOpen = true;
+                                launcher.lastPreviewPath = "";
+                                launcher.requestSelectedFilePreview();
+                            } else {
+                                quickLookPane.togglePlay();
+                            }
                         }
                     }
                     Keys.onDownPressed: {
@@ -720,6 +876,99 @@ Item {
                         }
                     }
                 }
+            }
+        }
+
+        // ── Search Everything Sort Bar ──
+        RowLayout {
+            visible: launcher.isFileMode
+            Layout.fillWidth: true
+            spacing: 6
+
+            Text {
+                text: "Sort:"
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+                font.weight: Font.Medium
+            }
+
+            Repeater {
+                model: [
+                    { id: "relevance", label: "Relevance" },
+                    { id: "modified", label: "Date modified" },
+                    { id: "size", label: "Size" },
+                    { id: "name", label: "Name" }
+                ]
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool sel: launcher.fileSortBy === modelData.id
+                    Layout.preferredHeight: 24
+                    Layout.preferredWidth: sortLbl.implicitWidth + 16
+                    radius: 12
+                    color: sel
+                        ? Theme.primaryContainer
+                        : (sortM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    Text {
+                        id: sortLbl
+                        anchors.centerIn: parent
+                        text: modelData.label
+                        color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 10
+                        font.weight: sel ? Font.DemiBold : Font.Medium
+                    }
+                    MouseArea {
+                        id: sortM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (launcher.fileSortBy === modelData.id) {
+                                launcher.fileSortDesc = !launcher.fileSortDesc;
+                            } else {
+                                launcher.fileSortBy = modelData.id;
+                                launcher.fileSortDesc = (modelData.id !== "name");
+                            }
+                            launcher.dispatchFileSearch(launcher.fileQuery);
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.preferredHeight: 24
+                Layout.preferredWidth: 28
+                radius: 12
+                color: dirM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                Text {
+                    anchors.centerIn: parent
+                    text: launcher.fileSortDesc ? "↓" : "↑"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.Bold
+                }
+                MouseArea {
+                    id: dirM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        launcher.fileSortDesc = !launcher.fileSortDesc;
+                        launcher.dispatchFileSearch(launcher.fileQuery);
+                    }
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Text {
+                visible: launcher.fileQuery.length > 0 && launcher.fileSearchMeta.totalMatches > 0
+                text: launcher.fileSearchMeta.totalMatches.toLocaleString() + " matches"
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontMono
+                font.pixelSize: 10
             }
         }
 
@@ -1170,7 +1419,10 @@ Item {
 
                 ListView {
                     id: searchList
-                    anchors.fill: parent
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.left: parent.left
+                    width: launcher.wantsWideLayout ? Math.max(260, parent.width - 372) : parent.width
                     spacing: 4
                     model: searchModel
                     currentIndex: -1
@@ -1420,13 +1672,54 @@ Item {
                         }
                     }
                 }
+
+                QuickLookPane {
+                    id: quickLookPane
+                    visible: launcher.wantsWideLayout
+                    active: launcher.active && launcher.wantsWideLayout
+                    preview: launcher.quickLookPreview
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.right: parent.right
+                    width: 360
+                    onOpenFile: p => {
+                        launcher.requestClose();
+                        Core.dispatch("files.open", { path: p });
+                    }
+                    onOpenFolder: p => {
+                        launcher.requestClose();
+                        Core.dispatch("files.openFolder", { path: p });
+                    }
+                    onCopyPath: p => {
+                        Core.dispatch("clipboard.copyText", { text: p });
+                    }
+                }
             }
 
             // Empty state
             Text {
                 anchors.centerIn: parent
+                horizontalAlignment: Text.AlignHCenter
                 visible: (launcher.isSearchMode ? searchModel.count : appModel.count) === 0
-                text: launcher.isSearchMode ? "No matching apps or commands" : "No apps in this category"
+                text: {
+                    if (launcher.isFileMode) {
+                        const cnt = Number(launcher.fileSearchMeta.indexedCount || 0);
+                        const cntStr = cnt.toLocaleString();
+                        if (launcher.fileQuery.length === 0) {
+                            if (launcher.fileSearchMeta.indexing) {
+                                return cnt > 0
+                                    ? ("Search Everything  ·  " + cntStr + " files ready (refreshing index…)\nType filenames or wildcards (e.g. *.mp4, invoice*2025)")
+                                    : "Search Everything  ·  Indexing files…\nYou can start typing as soon as results appear";
+                            }
+                            return "Search Everything  ·  " + cntStr + " files indexed\nType filenames or wildcards (e.g. *.mp4, invoice*2025)";
+                        }
+                        if (launcher.fileSearchMeta.indexing) {
+                            return "No matches yet · still indexing (" + cntStr + " files scanned so far)";
+                        }
+                        return "No matching files";
+                    }
+                    return launcher.isSearchMode ? "No matching apps or commands" : "No apps in this category";
+                }
                 color: Theme.fgSurfaceVariant
                 font.family: Theme.fontSans
                 font.pixelSize: 13
@@ -1455,7 +1748,9 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.verticalCenterOffset: launcher.isSearchMode ? 0 : 6
                         opacity: launcher.isSearchMode ? 1.0 : 0.0
-                        text: "↵ Run / Open   ·   ↑↓ Navigate   ·   Esc Clear"
+                        text: launcher.isFileMode
+                            ? ("↵ Open   ·   Shift+↵ Folder   ·   Tab " + (launcher.fileQuickLookOpen ? "Compact" : "QuickLook") + "   ·   Ctrl+Space Play")
+                            : "↵ Run / Open   ·   ↑↓ Navigate   ·   Esc Clear"
                         color: Theme.fgSurfaceVariant
                         font.family: Theme.fontSans
                         font.pixelSize: 11

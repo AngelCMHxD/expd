@@ -180,6 +180,10 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
         emit trayMenuReady(doc.object().toVariantMap());
     } else if (topic == "launcherEval") {
         emit launcherEvalReady(doc.object().toVariantMap());
+    } else if (topic == "fileSearch") {
+        emit fileSearchReady(doc.object().toVariantMap());
+    } else if (topic == "filePreview") {
+        emit filePreviewReady(doc.object().toVariantMap());
     } else if (topic == "ipc") {
         const QString cmd = doc.object().value(QStringLiteral("command")).toString();
         if (cmd == QLatin1String("quit")) {

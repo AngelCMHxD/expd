@@ -11,6 +11,39 @@ ColumnLayout {
     readonly property bool sortByUsage: Boolean(cfg.sortByUsage)
     readonly property string fontSans: String(cfg.fontSans || "Poppins")
     readonly property string fontMono: String(cfg.fontMono || "JetBrainsMono Nerd Font")
+    readonly property var fileSearchRoots: (cfg.fileSearchRoots && cfg.fileSearchRoots.length !== undefined)
+        ? cfg.fileSearchRoots : ["~"]
+    readonly property var fileSearchIgnores: (cfg.fileSearchIgnores && cfg.fileSearchIgnores.length !== undefined)
+        ? cfg.fileSearchIgnores : []
+
+    function addFileRoot(raw) {
+        const v = String(raw || "").trim();
+        if (!v) return;
+        const next = fileSearchRoots.slice();
+        if (next.indexOf(v) === -1) {
+            next.push(v);
+            Core.dispatch("config.set", { fileSearchRoots: next });
+        }
+    }
+    function removeFileRoot(idx) {
+        const next = fileSearchRoots.slice();
+        next.splice(idx, 1);
+        Core.dispatch("config.set", { fileSearchRoots: next });
+    }
+    function addFileIgnore(raw) {
+        const v = String(raw || "").trim();
+        if (!v) return;
+        const next = fileSearchIgnores.slice();
+        if (next.indexOf(v) === -1) {
+            next.push(v);
+            Core.dispatch("config.set", { fileSearchIgnores: next });
+        }
+    }
+    function removeFileIgnore(idx) {
+        const next = fileSearchIgnores.slice();
+        next.splice(idx, 1);
+        Core.dispatch("config.set", { fileSearchIgnores: next });
+    }
 
     component TogglePill: Rectangle {
         id: tp
@@ -137,6 +170,282 @@ ColumnLayout {
             TogglePill {
                 checked: root.sortByUsage
                 onToggled: Core.dispatch("config.set", { sortByUsage: !root.sortByUsage })
+            }
+        }
+    }
+
+    // Search Everything indexing settings
+    SettingCard {
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            ColumnLayout {
+                spacing: 1
+                Text {
+                    text: "Search Everything"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    text: "Folders & drives to index (cached on disk) and folder names to ignore"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+            }
+            Item { Layout.fillWidth: true }
+            Rectangle {
+                Layout.preferredHeight: 28
+                Layout.preferredWidth: reindexTxt.implicitWidth + 20
+                radius: 14
+                color: reindexM.containsMouse ? Theme.primary : Theme.primaryContainer
+                Text {
+                    id: reindexTxt
+                    anchors.centerIn: parent
+                    text: "Reindex now"
+                    color: reindexM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+                MouseArea {
+                    id: reindexM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        Core.playSound("settingsButton", 0);
+                        Core.dispatch("files.reindex", {});
+                    }
+                }
+            }
+        }
+
+        // Indexed folders
+        Text {
+            text: "Indexed folders"
+            color: Theme.fgSurfaceVariant
+            font.family: Theme.fontSans
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: 6
+            Repeater {
+                model: root.fileSearchRoots
+                delegate: Rectangle {
+                    required property string modelData
+                    required property int index
+                    height: 26
+                    width: rootChipRow.implicitWidth + 16
+                    radius: 13
+                    color: Theme.surfaceContainerHigh
+                    Row {
+                        id: rootChipRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: modelData
+                            color: Theme.fgSurface
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "✕"
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 10
+                            MouseArea {
+                                anchors.fill: parent
+                                anchors.margins: -4
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.removeFileRoot(index)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                radius: 16
+                color: Theme.surfaceContainer
+                border.width: 1
+                border.color: addRootInput.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.4)
+                TextInput {
+                    id: addRootInput
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: Theme.fgSurface
+                    font.family: Theme.fontMono
+                    font.pixelSize: 11
+                    clip: true
+                    Text {
+                        anchors.fill: parent
+                        verticalAlignment: Text.AlignVCenter
+                        visible: addRootInput.text.length === 0
+                        text: "Add path (e.g. /mnt/Data)…"
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                    }
+                    Keys.onReturnPressed: {
+                        root.addFileRoot(addRootInput.text);
+                        addRootInput.text = "";
+                    }
+                }
+            }
+            Rectangle {
+                Layout.preferredHeight: 32
+                Layout.preferredWidth: addRootBtnTxt.implicitWidth + 20
+                radius: 16
+                color: addRootBtnM.containsMouse ? Theme.primary : Theme.surfaceContainerHigh
+                Text {
+                    id: addRootBtnTxt
+                    anchors.centerIn: parent
+                    text: "Add"
+                    color: addRootBtnM.containsMouse ? Theme.fgPrimary : Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                }
+                MouseArea {
+                    id: addRootBtnM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        root.addFileRoot(addRootInput.text);
+                        addRootInput.text = "";
+                    }
+                }
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        // Ignored folder names
+        Text {
+            text: "Ignored folder names (" + root.fileSearchIgnores.length + ")"
+            color: Theme.fgSurfaceVariant
+            font.family: Theme.fontSans
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: 5
+            Repeater {
+                model: root.fileSearchIgnores
+                delegate: Rectangle {
+                    required property string modelData
+                    required property int index
+                    height: 24
+                    width: igChipRow.implicitWidth + 14
+                    radius: 12
+                    color: Theme.surfaceContainer
+                    Row {
+                        id: igChipRow
+                        anchors.centerIn: parent
+                        spacing: 5
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: modelData
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontMono
+                            font.pixelSize: 10
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "✕"
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 9
+                            MouseArea {
+                                anchors.fill: parent
+                                anchors.margins: -4
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.removeFileIgnore(index)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                radius: 16
+                color: Theme.surfaceContainer
+                border.width: 1
+                border.color: addIgInput.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.4)
+                TextInput {
+                    id: addIgInput
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: Theme.fgSurface
+                    font.family: Theme.fontMono
+                    font.pixelSize: 11
+                    clip: true
+                    Text {
+                        anchors.fill: parent
+                        verticalAlignment: Text.AlignVCenter
+                        visible: addIgInput.text.length === 0
+                        text: "Add folder name to ignore (e.g. node_modules, $RECYCLE.BIN)…"
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                    }
+                    Keys.onReturnPressed: {
+                        root.addFileIgnore(addIgInput.text);
+                        addIgInput.text = "";
+                    }
+                }
+            }
+            Rectangle {
+                Layout.preferredHeight: 32
+                Layout.preferredWidth: addIgBtnTxt.implicitWidth + 20
+                radius: 16
+                color: addIgBtnM.containsMouse ? Theme.primary : Theme.surfaceContainerHigh
+                Text {
+                    id: addIgBtnTxt
+                    anchors.centerIn: parent
+                    text: "Add"
+                    color: addIgBtnM.containsMouse ? Theme.fgPrimary : Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                }
+                MouseArea {
+                    id: addIgBtnM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        root.addFileIgnore(addIgInput.text);
+                        addIgInput.text = "";
+                    }
+                }
             }
         }
     }

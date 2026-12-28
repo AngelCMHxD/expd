@@ -258,11 +258,60 @@ pub struct WallpaperConfig {
     pub color_scheme: String,
 }
 
+pub const DEFAULT_FILE_SEARCH_IGNORES: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "build",
+    ".cache",
+    ".cargo",
+    ".rustup",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".npm",
+    ".yarn",
+    ".pnpm-store",
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "CachedData",
+    "ShaderCache",
+    "GrShaderCache",
+    "DawnCache",
+    ".gradle",
+    ".m2",
+    "Trash",
+    ".Trash-1000",
+    ".local",
+    ".var",
+    ".steam",
+    "SteamLibrary",
+    ".wine",
+    ".bun",
+    ".dotnet",
+    ".nuget",
+    ".nv",
+    ".pki",
+    ".gnupg",
+    ".mozilla",
+    ".thunderbird",
+    "containers",
+    "flatpak",
+    "overlay",
+    "$RECYCLE.BIN",
+    "System Volume Information",
+    "Recovery",
+    "Config.Msi",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LauncherConfig {
     pub sort_by_usage: bool,
     pub launch_counts: HashMap<String, u32>,
+    pub file_search_roots: Vec<String>,
+    pub file_search_ignores: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -605,6 +654,11 @@ impl Default for LauncherConfig {
         Self {
             sort_by_usage: true,
             launch_counts: HashMap::new(),
+            file_search_roots: vec!["~".to_string()],
+            file_search_ignores: DEFAULT_FILE_SEARCH_IGNORES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
         }
     }
 }

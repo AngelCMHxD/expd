@@ -4,6 +4,7 @@ use expressive_core::audio::{self, AudioHandle};
 use expressive_core::audio_viz::{self, AudioVizHandle};
 use expressive_core::backlight::{self, BacklightHandle};
 use expressive_core::bangs::{self, BangCatalog};
+use expressive_core::file_search::{self, FileSearchHandle};
 use expressive_core::bluetooth::{self, BluetoothHandle};
 use expressive_core::calendar::{self, CalendarHandle};
 use expressive_core::config::ShellConfig;
@@ -76,6 +77,7 @@ pub struct EsCore {
     viz_enabled: Arc<AtomicBool>,
     catalog: Arc<RwLock<Arc<AppCatalog>>>,
     bangs: Arc<BangCatalog>,
+    file_search: Arc<FileSearchHandle>,
     audio: Arc<AudioHandle>,
     viz: Arc<AudioVizHandle>,
     backlight: Arc<BacklightHandle>,
@@ -183,6 +185,8 @@ fn config_json(c: &ShellConfig) -> Value {
         "kbAlwaysShow": c.bar.kb_always_show,
         "sortByUsage": c.launcher.sort_by_usage,
         "launchCounts": c.launcher.launch_counts,
+        "fileSearchRoots": c.launcher.file_search_roots,
+        "fileSearchIgnores": c.launcher.file_search_ignores,
         "wallpaperDir": c.wallpaper.dir,
         "wallpaperTransition": c.wallpaper.transition,
         "rotateIntervalSec": c.wallpaper.rotate_interval_sec,
@@ -1376,6 +1380,16 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         expressive_core::updater::spawn_updater(cfg_arc.clone(), toast_fn);
     }
 
+    let (initial_fs_roots, initial_fs_ignores) = cfg_arc
+        .lock()
+        .map(|c| {
+            (
+                c.launcher.file_search_roots.clone(),
+                c.launcher.file_search_ignores.clone(),
+            )
+        })
+        .unwrap_or_else(|_| (vec!["~".to_string()], Vec::new()));
+
     let core = Box::new(EsCore {
         rt,
         sink,
@@ -1384,6 +1398,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         viz_enabled,
         catalog,
         bangs: bang_catalog,
+        file_search: file_search::spawn_file_search(initial_fs_roots, initial_fs_ignores),
         audio: audio_handle,
         viz: viz_handle,
         backlight: backlight_handle,
@@ -2192,6 +2207,75 @@ pub extern "C" fn es_core_dispatch(
                 }),
             );
         }
+        "files.search" => {
+            let query = payload
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(60) as usize;
+            let sort_by = payload
+                .get("sortBy")
+                .and_then(Value::as_str)
+                .unwrap_or("relevance")
+                .to_string();
+            let sort_desc = payload
+                .get("sortDesc")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let fs = core.file_search.clone();
+            let sink = core.sink.clone();
+            core.rt.spawn_blocking(move || {
+                let resp = fs.search(&query, limit, &sort_by, sort_desc);
+                if let Ok(val) = serde_json::to_value(&resp) {
+                    sink.emit("fileSearch", &val);
+                }
+            });
+        }
+        "files.preview" => {
+            if let Some(path) = payload.get("path").and_then(Value::as_str) {
+                let path = path.to_string();
+                let fs = core.file_search.clone();
+                let sink = core.sink.clone();
+                core.rt.spawn_blocking(move || {
+                    let resp = fs.preview(&path);
+                    if let Ok(val) = serde_json::to_value(&resp) {
+                        sink.emit("filePreview", &val);
+                    }
+                });
+            }
+        }
+        "files.open" => {
+            if let Some(path) = payload.get("path").and_then(Value::as_str) {
+                desktop::open_url(path);
+            }
+        }
+        "files.openFolder" => {
+            if let Some(path) = payload.get("path").and_then(Value::as_str) {
+                let p = std::path::Path::new(path);
+                let target = if p.is_dir() {
+                    p.to_string_lossy().to_string()
+                } else {
+                    p.parent()
+                        .map(|d| d.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.to_string())
+                };
+                desktop::open_url(&target);
+            }
+        }
+        "files.reindex" => {
+            core.file_search.reindex();
+            emit_local_toast(
+                core.sink,
+                "expd",
+                "Search Everything",
+                "Reindexing configured folders in background…",
+                "system-search",
+            );
+        }
         "updates.apply" => {
             let toast_sink = core.sink.clone();
             let toast_fn: expressive_core::updater::ToastFn = Arc::new(move |title, body| {
@@ -2227,6 +2311,31 @@ pub extern "C" fn es_core_dispatch(
                 }
                 if let Some(v) = payload.get("sortByUsage").and_then(Value::as_bool) {
                     c.launcher.sort_by_usage = v;
+                }
+                let mut fs_cfg_changed = false;
+                if let Some(arr) = payload.get("fileSearchRoots").and_then(Value::as_array) {
+                    c.launcher.file_search_roots = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    fs_cfg_changed = true;
+                }
+                if let Some(arr) = payload.get("fileSearchIgnores").and_then(Value::as_array) {
+                    c.launcher.file_search_ignores = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    fs_cfg_changed = true;
+                }
+                if fs_cfg_changed {
+                    core.file_search.update_config(
+                        c.launcher.file_search_roots.clone(),
+                        c.launcher.file_search_ignores.clone(),
+                    );
                 }
                 if let Some(v) = payload.get("updatesDevMode").and_then(Value::as_bool) {
                     c.updates.dev_mode = v;

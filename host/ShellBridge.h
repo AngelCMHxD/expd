@@ -138,6 +138,8 @@ signals:
     void toastEvent(const QVariantMap &event);
     void trayMenuReady(const QVariantMap &menu);
     void launcherEvalReady(const QVariantMap &payload);
+    void fileSearchReady(const QVariantMap &payload);
+    void filePreviewReady(const QVariantMap &payload);
 
 private:
     static void rustCallback(

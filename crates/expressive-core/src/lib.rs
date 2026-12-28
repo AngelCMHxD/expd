@@ -10,6 +10,7 @@ pub mod config;
 pub mod deps;
 pub mod desktop;
 pub mod emoji;
+pub mod file_search;
 pub mod idle;
 pub mod lock;
 pub mod logind;

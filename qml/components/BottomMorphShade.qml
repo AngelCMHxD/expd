@@ -143,7 +143,8 @@ LayerWindow {
         readonly property real maxH: Math.max(180, rootItem.height - 24)
         readonly property real targetW: {
             let w = 680;
-            if (botWin.renderedOverlay === "wallpapers") w = 720;
+            if (botWin.renderedOverlay === "launcher" && launcherContent.wantsWideLayout) w = 1040;
+            else if (botWin.renderedOverlay === "wallpapers") w = 720;
             else if (botWin.renderedOverlay === "session") w = 468;
             return Math.min(maxW, w);
         }
