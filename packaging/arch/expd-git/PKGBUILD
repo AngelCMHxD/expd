@@ -19,6 +19,7 @@ depends=(
 makedepends=(
     'git'
     'cmake'
+    'ninja'
     'cargo'
     'pkgconf'
 )
@@ -31,7 +32,7 @@ optdepends=(
     'power-profiles-daemon: power profile switching'
 )
 provides=('expd')
-conflicts=('expd')
+conflicts=('expd' 'expd-bin')
 source=('git+https://github.com/AngelCMHxD/expd.git#branch=main')
 sha256sums=('SKIP')
 
@@ -42,7 +43,7 @@ pkgver() {
 
 build() {
     cd expd
-    cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+    cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
     cmake --build build
 }
 
