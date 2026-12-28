@@ -31,6 +31,7 @@ pub mod templates;
 pub mod theme;
 pub mod tray;
 pub mod umbriel;
+pub mod updater;
 pub mod upower;
 pub mod wallpaper;
 

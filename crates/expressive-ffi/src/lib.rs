@@ -211,6 +211,9 @@ fn config_json(c: &ShellConfig) -> Value {
         "idleSuspendSec": c.power.idle_suspend_sec,
         "experimentalLock": c.power.experimental_lock,
         "secondaryLockDisplay": c.power.secondary_lock_display,
+        "updatesDevMode": c.updates.dev_mode,
+        "updatesAutoCompile": c.updates.auto_compile,
+        "updatesRepoPath": c.updates.repo_path,
         "soundsEnabled": c.sounds.enabled,
         "soundsVolume": c.sounds.volume,
         "soundsProfile": c.sounds.profile,
@@ -421,6 +424,35 @@ fn umbriel_json(st: &UmbrielState) -> Value {
         "currentLayoutCode": st.current_layout_code(),
         "hasMultipleLayouts": st.has_multiple_layouts(),
     })
+}
+
+fn emit_local_toast(sink: CallbackSink, app_name: &str, summary: &str, body: &str, icon: &str) {
+    static NEXT_LOCAL_TOAST_ID: std::sync::atomic::AtomicU32 =
+        std::sync::atomic::AtomicU32::new(900_000);
+    let id = NEXT_LOCAL_TOAST_ID.fetch_add(1, Ordering::Relaxed);
+    let time_label = chrono::Local::now().format("%H:%M").to_string();
+    sink.emit(
+        "toast",
+        &json!({
+            "kind": "added",
+            "entry": {
+                "id": id,
+                "appName": app_name,
+                "desktopEntry": "",
+                "appIcon": icon,
+                "imagePath": "",
+                "hasImageData": false,
+                "attachmentPath": "",
+                "summary": summary,
+                "body": body,
+                "actions": [],
+                "hasDefaultAction": false,
+                "urgency": 1,
+                "timeLabel": time_label,
+                "timeoutMs": 5000,
+            }
+        }),
+    );
 }
 
 fn resolve_terminal_helper(cmd: &str) -> String {
@@ -1336,6 +1368,14 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         });
     }
 
+    {
+        let toast_sink = sink.clone();
+        let toast_fn: expressive_core::updater::ToastFn = Arc::new(move |title, body| {
+            emit_local_toast(toast_sink, "expd", title, body, "system-software-update");
+        });
+        expressive_core::updater::spawn_updater(cfg_arc.clone(), toast_fn);
+    }
+
     let core = Box::new(EsCore {
         rt,
         sink,
@@ -2152,6 +2192,13 @@ pub extern "C" fn es_core_dispatch(
                 }),
             );
         }
+        "updates.apply" => {
+            let toast_sink = core.sink.clone();
+            let toast_fn: expressive_core::updater::ToastFn = Arc::new(move |title, body| {
+                emit_local_toast(toast_sink, "expd", title, body, "system-software-update");
+            });
+            expressive_core::updater::trigger_manual_update(core.cfg.clone(), toast_fn);
+        }
 
         // System monitor (always sampled; shipped to the UI only while viewing)
         "sysmon.start" => core.sysmon.set_viewing(true),
@@ -2180,6 +2227,15 @@ pub extern "C" fn es_core_dispatch(
                 }
                 if let Some(v) = payload.get("sortByUsage").and_then(Value::as_bool) {
                     c.launcher.sort_by_usage = v;
+                }
+                if let Some(v) = payload.get("updatesDevMode").and_then(Value::as_bool) {
+                    c.updates.dev_mode = v;
+                }
+                if let Some(v) = payload.get("updatesAutoCompile").and_then(Value::as_bool) {
+                    c.updates.auto_compile = v;
+                }
+                if let Some(v) = payload.get("updatesRepoPath").and_then(Value::as_str) {
+                    c.updates.repo_path = v.trim().to_string();
                 }
                 if let Some(v) = payload.get("wallpaperDir").and_then(Value::as_str)
                     && !v.trim().is_empty()

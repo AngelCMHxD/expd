@@ -9,6 +9,9 @@ ColumnLayout {
 
     signal openSysMon()
 
+    readonly property var cfg: Core.config || ({})
+    readonly property bool devMode: Boolean(cfg.updatesDevMode)
+    readonly property bool autoCompile: Boolean(cfg.updatesAutoCompile)
     readonly property var stats: Core.stats || ({})
     readonly property var sm: Core.sysmon || ({})
     readonly property var deps: Core.deps || ({})
@@ -19,6 +22,42 @@ ColumnLayout {
     readonly property string installingKey: String(deps.installing || "")
     readonly property string installError: String(deps.error || "")
     readonly property string installErrorDep: String(deps.errorDep || "")
+
+    component TogglePill: Rectangle {
+        id: tp
+        property bool checked: false
+        property bool enabled: true
+        signal toggled()
+
+        opacity: enabled ? 1.0 : 0.45
+        Layout.preferredWidth: 46
+        Layout.preferredHeight: 26
+        radius: 13
+        color: checked ? Theme.primary : Theme.surfaceContainerHighest
+        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+        Rectangle {
+            width: 20
+            height: 20
+            radius: 10
+            y: 3
+            x: tp.checked ? 23 : 3
+            color: tp.checked ? Theme.fgPrimary : Theme.fgSurfaceVariant
+            Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 } }
+            Behavior on color { ColorAnimation { duration: Motion.fast } }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            enabled: tp.enabled
+            cursorShape: tp.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: {
+                const next = !tp.checked;
+                tp.toggled();
+                Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+            }
+        }
+    }
 
     component SettingCard: Rectangle {
         default property alias body: col.data
@@ -132,6 +171,101 @@ ColumnLayout {
         InfoRow { label: "Memory (RSS)"; value: root.stats.rss ? (Number(root.stats.rss).toFixed(1) + " MiB") : "…" }
         InfoRow { label: "Mode"; value: Core.sideBySide ? "Side-by-side" : "Standalone" }
         InfoRow { label: "Config path"; value: "~/.config/expd/config.toml" }
+    }
+
+    SettingCard {
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                text: "Updates & Dev Mode"
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+            }
+            Item { Layout.fillWidth: true }
+            Rectangle {
+                Layout.preferredWidth: pullBuildTxt.implicitWidth + 20
+                Layout.preferredHeight: 28
+                radius: 14
+                color: pullBuildM.containsMouse ? Theme.primary : Theme.primaryContainer
+                Text {
+                    id: pullBuildTxt
+                    anchors.centerIn: parent
+                    text: "Pull & Build now"
+                    color: pullBuildM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+                MouseArea {
+                    id: pullBuildM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        Core.playSound("settingsButton", 0);
+                        Core.dispatch("updates.apply", {});
+                    }
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                spacing: 1
+                Text {
+                    text: "Dev mode (local git repo)"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: "Use local repo & incremental builds instead of prebuilt release binaries"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+            }
+            Item { Layout.fillWidth: true }
+            TogglePill {
+                checked: root.devMode
+                onToggled: Core.dispatch("config.set", { updatesDevMode: !root.devMode })
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                spacing: 1
+                Text {
+                    text: "Auto-compile on new commits"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: "Automatically pull & incrementally build (low CPU/IO priority) when origin/main updates"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+            }
+            Item { Layout.fillWidth: true }
+            TogglePill {
+                checked: root.autoCompile
+                enabled: root.devMode
+                onToggled: Core.dispatch("config.set", { updatesAutoCompile: !root.autoCompile })
+            }
+        }
     }
 
     SettingCard {

@@ -19,6 +19,15 @@ pub struct ShellConfig {
     pub desktop: DesktopConfig,
     pub plugins: PluginsConfig,
     pub sounds: SoundsConfig,
+    pub updates: UpdatesConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdatesConfig {
+    pub dev_mode: bool,
+    pub auto_compile: bool,
+    pub repo_path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -446,6 +455,7 @@ impl Default for ShellConfig {
             desktop: DesktopConfig::default(),
             plugins: PluginsConfig::default(),
             sounds: SoundsConfig::default(),
+            updates: UpdatesConfig::default(),
         }
     }
 }
