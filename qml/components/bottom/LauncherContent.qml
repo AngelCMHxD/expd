@@ -836,6 +836,10 @@ Item {
                             launcher.selectedIdx = Math.max(0, launcher.selectedIdx - 1);
                             browseGrid.positionViewAtIndex(launcher.selectedIdx, GridView.Contain);
                             event.accepted = true;
+                        } else {
+                            // QML pre-accepts Keys.onLeftPressed before running it;
+                            // explicitly release so TextInput moves the caret.
+                            event.accepted = false;
                         }
                     }
                     Keys.onRightPressed: event => {
@@ -845,6 +849,8 @@ Item {
                                 browseGrid.positionViewAtIndex(launcher.selectedIdx, GridView.Contain);
                             }
                             event.accepted = true;
+                        } else {
+                            event.accepted = false;
                         }
                     }
                 }
