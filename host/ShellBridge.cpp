@@ -161,6 +161,9 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "plugins") {
         m_plugins = doc.object().toVariantMap();
         emit pluginsChanged();
+    } else if (topic == "pluginCatalog") {
+        m_pluginCatalog = doc.object().toVariantMap();
+        emit pluginCatalogChanged();
     } else if (topic == "sounds") {
         m_sounds = doc.object().toVariantMap();
         emit soundsChanged();
@@ -186,6 +189,15 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
             args.append(v.toString());
         }
         emit pluginIpcEvent(pid, cmd, args);
+    } else if (topic == "pluginRunResult") {
+        const QJsonObject obj = doc.object();
+        emit pluginRunResult(
+            obj.value(QStringLiteral("runId")).toString(),
+            obj.value(QStringLiteral("pluginId")).toString(),
+            obj.value(QStringLiteral("ok")).toBool(),
+            obj.value(QStringLiteral("exitCode")).toInt(-1),
+            obj.value(QStringLiteral("stdout")).toString(),
+            obj.value(QStringLiteral("stderr")).toString());
     } else if (topic == "clearQmlCache") {
         emit clearQmlCacheRequested();
     }

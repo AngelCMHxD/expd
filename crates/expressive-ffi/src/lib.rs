@@ -1285,7 +1285,182 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                                         Err(e) => format!("err:{e}\n"),
                                     }
                                 }
-                                _ => "err:usage: expd plugin <list|validate <path>|enable <id>|disable <id>|reload [id]|refresh <id> [slotId]|call <id> <cmd> [args...]>\n".to_string(),
+                                ["plugin", "logs", id] => {
+                                    let lines = pm_c.logs_for_plugin(id);
+                                    if lines.is_empty() {
+                                        format!("no logs for {id}\n")
+                                    } else {
+                                        format!("{}\n", lines.join("\n"))
+                                    }
+                                }
+                                ["plugin", "init", id] => {
+                                    match expressive_core::plugins_registry::init_plugin_scaffold(id) {
+                                        Ok(dir) => format!("ok:created:{}\n", dir.display()),
+                                        Err(e) => format!("err:{e}\n"),
+                                    }
+                                }
+                                ["plugin", "catalog", "list"] => {
+                                    let extra = cfg_c
+                                        .lock()
+                                        .map(|c| c.plugins.registries.clone())
+                                        .unwrap_or_default();
+                                    let all = expressive_core::plugins_registry::effective_registries(&extra);
+                                    format!("{}\n", all.join("\n"))
+                                }
+                                ["plugin", "catalog", "add", url] => {
+                                    match expressive_core::plugins_registry::fetch_catalog(url, true).await {
+                                        Ok(_) => {
+                                            if let Ok(mut c) = cfg_c.lock() {
+                                                if !c.plugins.registries.iter().any(|x| x == url) {
+                                                    c.plugins.registries.push((*url).to_string());
+                                                    let _ = c.save();
+                                                    s.emit("config", &config_json(&c));
+                                                }
+                                            }
+                                            format!("ok:added:{url}\n")
+                                        }
+                                        Err(e) => format!("err:{e}\n"),
+                                    }
+                                }
+                                ["plugin", "catalog", "remove", url] => {
+                                    if *url == expressive_core::plugins_registry::OFFICIAL_CATALOG_URL {
+                                        "err:cannot remove pinned official catalog\n".to_string()
+                                    } else if let Ok(mut c) = cfg_c.lock() {
+                                        c.plugins.registries.retain(|x| x != url);
+                                        let _ = c.save();
+                                        s.emit("config", &config_json(&c));
+                                        format!("ok:removed:{url}\n")
+                                    } else {
+                                        "err:config lock failed\n".to_string()
+                                    }
+                                }
+                                ["plugin", "search", rest @ ..] => {
+                                    let q = rest.join(" ").to_lowercase();
+                                    let extra = cfg_c
+                                        .lock()
+                                        .map(|c| c.plugins.registries.clone())
+                                        .unwrap_or_default();
+                                    let (views, errs) = expressive_core::plugins_registry::fetch_all_catalogs(
+                                        &extra,
+                                        &std::collections::HashMap::new(),
+                                        false,
+                                    )
+                                    .await;
+                                    let mut lines: Vec<String> = views
+                                        .iter()
+                                        .filter(|v| {
+                                            q.is_empty()
+                                                || v.id.to_lowercase().contains(&q)
+                                                || v.name.to_lowercase().contains(&q)
+                                                || v.description.to_lowercase().contains(&q)
+                                                || v.tags.iter().any(|t| t.to_lowercase().contains(&q))
+                                        })
+                                        .map(|v| format!("{} v{} — {}", v.id, v.version, v.description))
+                                        .collect();
+                                    if lines.is_empty() {
+                                        if !errs.is_empty() {
+                                            format!("err:{}\n", errs.join("; "))
+                                        } else {
+                                            "no matching plugins\n".to_string()
+                                        }
+                                    } else {
+                                        lines.push(String::new());
+                                        lines.join("\n")
+                                    }
+                                }
+                                ["plugin", "install", id] => {
+                                    let extra = cfg_c
+                                        .lock()
+                                        .map(|c| c.plugins.registries.clone())
+                                        .unwrap_or_default();
+                                    let (views, _) = expressive_core::plugins_registry::fetch_all_catalogs(
+                                        &extra,
+                                        &std::collections::HashMap::new(),
+                                        true,
+                                    )
+                                    .await;
+                                    if let Some(entry) = views.iter().find(|v| v.id == *id) {
+                                        match expressive_core::plugins_registry::install_from_catalog(entry).await {
+                                            Ok(dir) => {
+                                                let snap_cfg = cfg_c.lock().ok().map(|mut c| {
+                                                    if !c.plugins.installed.iter().any(|x| x == id) {
+                                                        c.plugins.installed.push((*id).to_string());
+                                                    }
+                                                    if !c.plugins.enabled.iter().any(|x| x == id) {
+                                                        c.plugins.enabled.push((*id).to_string());
+                                                    }
+                                                    let _ = c.save();
+                                                    s.emit("config", &config_json(&c));
+                                                    c.clone()
+                                                });
+                                                if let Some(c) = snap_cfg {
+                                                    let snap = pm_c.reload(&c);
+                                                    s.emit("plugins", &snap);
+                                                    s.emit("clearQmlCache", &json!({}));
+                                                }
+                                                format!("ok:installed:{id}:{}\n", dir.display())
+                                            }
+                                            Err(e) => format!("err:{e}\n"),
+                                        }
+                                    } else {
+                                        format!("err:plugin '{id}' not found in configured catalogs\n")
+                                    }
+                                }
+                                ["plugin", "remove", id] => {
+                                    let dir_to_remove = {
+                                        let snap = pm_c.snapshot();
+                                        snap.get("items")
+                                            .and_then(|m| m.get(*id))
+                                            .and_then(|rec| rec.get("dir"))
+                                            .and_then(Value::as_str)
+                                            .map(std::path::PathBuf::from)
+                                    };
+                                    if let Some(dir) = dir_to_remove {
+                                        let _ = std::fs::remove_dir_all(&dir);
+                                        let snap_cfg = cfg_c.lock().ok().map(|mut c| {
+                                            c.plugins.enabled.retain(|x| x != id);
+                                            c.plugins.installed.retain(|x| x != id);
+                                            let _ = c.save();
+                                            s.emit("config", &config_json(&c));
+                                            c.clone()
+                                        });
+                                        if let Some(c) = snap_cfg {
+                                            let snap = pm_c.reload(&c);
+                                            s.emit("plugins", &snap);
+                                            s.emit("clearQmlCache", &json!({}));
+                                        }
+                                        format!("ok:removed:{id}\n")
+                                    } else {
+                                        format!("err:plugin '{id}' is not installed\n")
+                                    }
+                                }
+                                ["plugin", "sync"] => {
+                                    let (extra, want) = cfg_c
+                                        .lock()
+                                        .map(|c| (c.plugins.registries.clone(), c.plugins.installed.clone()))
+                                        .unwrap_or_default();
+                                    let (views, _) = expressive_core::plugins_registry::fetch_all_catalogs(
+                                        &extra,
+                                        &std::collections::HashMap::new(),
+                                        true,
+                                    )
+                                    .await;
+                                    let mut installed_n = 0usize;
+                                    for id in &want {
+                                        if let Some(entry) = views.iter().find(|v| &v.id == id) {
+                                            if expressive_core::plugins_registry::install_from_catalog(entry).await.is_ok() {
+                                                installed_n += 1;
+                                            }
+                                        }
+                                    }
+                                    if let Some(c) = cfg_c.lock().ok().map(|c| c.clone()) {
+                                        let snap = pm_c.reload(&c);
+                                        s.emit("plugins", &snap);
+                                        s.emit("clearQmlCache", &json!({}));
+                                    }
+                                    format!("ok:synced:{installed_n}/{}\n", want.len())
+                                }
+                                _ => "err:usage: expd plugin <list|search [q]|install <id>|remove <id>|sync|logs <id>|init <id>|catalog <list|add <url>|remove <url>>|validate <path>|enable <id>|disable <id>|reload [id]|refresh <id> [slotId]|call <id> <cmd> [args...]>\n".to_string(),
                             }
                         } else {
                             match cmd.as_str() {
@@ -2493,6 +2668,25 @@ pub extern "C" fn es_core_dispatch(
                         });
                     }
                     c.desktop.widgets = list;
+                    // Prune orphaned [plugins.instances.<uid>] entries no longer referenced by widgets or bar slots.
+                    let mut live_ids: std::collections::HashSet<String> = c
+                        .desktop
+                        .widgets
+                        .iter()
+                        .map(|w| w.uid.clone())
+                        .collect();
+                    for item in c
+                        .bar
+                        .top_bar_left
+                        .iter()
+                        .chain(c.bar.top_bar_center.iter())
+                        .chain(c.bar.top_bar_right.iter())
+                    {
+                        live_ids.insert(item.clone());
+                    }
+                    c.plugins
+                        .instances
+                        .retain(|k, _| live_ids.contains(k));
                 }
                 if let Some(v) = payload.get("idleLockSec").and_then(Value::as_u64) {
                     c.power.idle_lock_sec = v as u32;
@@ -2538,6 +2732,7 @@ pub extern "C" fn es_core_dispatch(
                     }
                     let _ = c.save();
                     core.sink.emit("config", &config_json(&c));
+                    core.plugins.on_config_changed(plugin_id, &c);
                 }
             }
         }
@@ -2601,7 +2796,181 @@ pub extern "C" fn es_core_dispatch(
                     .collect();
                 let pid = payload.get("pluginId").and_then(Value::as_str);
                 let inst = payload.get("instanceId").and_then(Value::as_str);
-                core.plugins.run_for_plugin(pid, inst, &args);
+                let run_id = payload
+                    .get("runId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let on_done: Option<Box<dyn FnOnce(bool, i32, String, String) + Send>> =
+                    run_id.map(|rid| {
+                        let sink = core.sink.clone();
+                        let pid_s = pid.unwrap_or("").to_string();
+                        Box::new(move |ok, exit_code, stdout, stderr| {
+                            sink.emit(
+                                "pluginRunResult",
+                                &json!({
+                                    "runId": rid,
+                                    "pluginId": pid_s,
+                                    "ok": ok,
+                                    "exitCode": exit_code,
+                                    "stdout": stdout,
+                                    "stderr": stderr,
+                                }),
+                            );
+                        }) as Box<dyn FnOnce(bool, i32, String, String) + Send>
+                    });
+                core.plugins.run_for_plugin(pid, inst, &args, on_done);
+            }
+        }
+        "plugin.openUrl" => {
+            if let Some(url) = payload.get("url").and_then(Value::as_str)
+                && (url.starts_with("https://") || url.starts_with("http://"))
+            {
+                let _ = std::process::Command::new("xdg-open")
+                    .arg(url)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+            }
+        }
+        "plugin.copy" => {
+            if let Some(text) = payload.get("text").and_then(Value::as_str) {
+                let text = text.to_string();
+                h.spawn(async move {
+                    if let Ok(mut child) = tokio::process::Command::new("wl-copy")
+                        .stdin(std::process::Stdio::piped())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                    {
+                        if let Some(mut stdin) = child.stdin.take() {
+                            use tokio::io::AsyncWriteExt;
+                            let _ = stdin.write_all(text.as_bytes()).await;
+                        }
+                        let _ = child.wait().await;
+                    }
+                });
+            }
+        }
+        "plugin.openDir" => {
+            let dir = plugins::plugins_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::process::Command::new("xdg-open")
+                .arg(&dir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+        "plugin.clearCache" => {
+            plugins::clear_all_caches();
+        }
+        "plugin.catalog.refresh" => {
+            let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
+            let extra = core
+                .cfg
+                .lock()
+                .map(|c| c.plugins.registries.clone())
+                .unwrap_or_default();
+            let installed_versions: std::collections::HashMap<String, String> = {
+                let snap = core.plugins.snapshot();
+                let mut map = std::collections::HashMap::new();
+                if let Some(items) = snap.get("items").and_then(Value::as_object) {
+                    for (id, rec) in items {
+                        if let Some(v) = rec.get("version").and_then(Value::as_str) {
+                            map.insert(id.clone(), v.to_string());
+                        }
+                    }
+                }
+                map
+            };
+            let sink = core.sink.clone();
+            h.spawn(async move {
+                let all_regs = expressive_core::plugins_registry::effective_registries(&extra);
+                let (views, errs) = expressive_core::plugins_registry::fetch_all_catalogs(
+                    &extra,
+                    &installed_versions,
+                    force,
+                )
+                .await;
+                sink.emit(
+                    "pluginCatalog",
+                    &expressive_core::plugins_registry::catalog_snapshot_json(
+                        &views, &errs, &all_regs,
+                    ),
+                );
+            });
+        }
+        "plugin.catalog.install" => {
+            if let Some(pid) = payload.get("pluginId").and_then(Value::as_str) {
+                let pid = pid.to_string();
+                let extra = core
+                    .cfg
+                    .lock()
+                    .map(|c| c.plugins.registries.clone())
+                    .unwrap_or_default();
+                let cfg_c = Arc::clone(&core.cfg);
+                let pm_c = Arc::clone(&core.plugins);
+                let sink = core.sink.clone();
+                h.spawn(async move {
+                    let (views, _) = expressive_core::plugins_registry::fetch_all_catalogs(
+                        &extra,
+                        &std::collections::HashMap::new(),
+                        false,
+                    )
+                    .await;
+                    if let Some(entry) = views.iter().find(|v| v.id == pid) {
+                        if expressive_core::plugins_registry::install_from_catalog(entry)
+                            .await
+                            .is_ok()
+                        {
+                            let snap_cfg = cfg_c.lock().ok().map(|mut c| {
+                                if !c.plugins.installed.iter().any(|x| x == &pid) {
+                                    c.plugins.installed.push(pid.clone());
+                                }
+                                if !c.plugins.enabled.iter().any(|x| x == &pid) {
+                                    c.plugins.enabled.push(pid.clone());
+                                }
+                                let _ = c.save();
+                                sink.emit("config", &config_json(&c));
+                                c.clone()
+                            });
+                            if let Some(c) = snap_cfg {
+                                let snap = pm_c.reload(&c);
+                                sink.emit("plugins", &snap);
+                                sink.emit("clearQmlCache", &json!({}));
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        "plugin.catalog.remove" => {
+            if let Some(pid) = payload.get("pluginId").and_then(Value::as_str) {
+                let dir_to_remove = {
+                    let snap = core.plugins.snapshot();
+                    snap.get("items")
+                        .and_then(|m| m.get(pid))
+                        .and_then(|rec| rec.get("dir"))
+                        .and_then(Value::as_str)
+                        .map(std::path::PathBuf::from)
+                };
+                if let Some(dir) = dir_to_remove {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    let snap_cfg = core.cfg.lock().ok().map(|mut c| {
+                        c.plugins.enabled.retain(|x| x != pid);
+                        c.plugins.installed.retain(|x| x != pid);
+                        let _ = c.save();
+                        core.sink.emit("config", &config_json(&c));
+                        c.clone()
+                    });
+                    if let Some(c) = snap_cfg {
+                        let snap = core.plugins.reload(&c);
+                        core.sink.emit("plugins", &snap);
+                        core.sink.emit("clearQmlCache", &json!({}));
+                    }
+                }
             }
         }
         "plugin.notify" => {
