@@ -13,9 +13,20 @@ Item {
     property real badgeRadius: Math.max(4, Math.round(Math.min(width, height) * 0.3))
     property int fontPixelSize: Math.max(9, Math.round(Math.min(width, height) * (useMonoGlyph ? 0.5 : 0.46)))
 
-    readonly property string effectiveSource: root.source.length > 0
-        ? root.source
-        : (root.appId.length > 0 ? ("image://expressive/app/" + encodeURIComponent(root.appId)) : "")
+    readonly property int _iconRev: Core.iconThemeRev
+    readonly property string effectiveSource: {
+        const rev = _iconRev;
+        if (root.source.length > 0) {
+            if (root.source.indexOf("image://expressive/app/") === 0
+                || root.source.indexOf("image://expressive/icon/") === 0) {
+                return root.source + (root.source.indexOf("?") === -1 ? "?v=" : "&v=") + rev;
+            }
+            return root.source;
+        }
+        return root.appId.length > 0
+            ? ("image://expressive/app/" + encodeURIComponent(root.appId) + "?v=" + rev)
+            : "";
+    }
 
     readonly property bool showBadge: root.effectiveSource.length === 0
         || iconImg.status === Image.Error

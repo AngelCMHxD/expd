@@ -263,6 +263,7 @@ pub struct AppearanceConfig {
     pub use_24h_clock: bool,
     pub font_sans: String,
     pub font_mono: String,
+    pub icon_theme: String,
     pub enabled_templates: Vec<String>,
 }
 
@@ -605,6 +606,7 @@ impl Default for AppearanceConfig {
             use_24h_clock: false,
             font_sans: "Poppins".to_string(),
             font_mono: "JetBrainsMono Nerd Font".to_string(),
+            icon_theme: String::new(),
             enabled_templates: Vec::new(),
         }
     }

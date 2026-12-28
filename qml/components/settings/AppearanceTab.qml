@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import "../../theme"
+import ".."
 
 ColumnLayout {
     id: root
@@ -9,6 +10,39 @@ ColumnLayout {
     readonly property var cfg: Core.config || ({})
     readonly property bool isDark: Boolean(cfg.darkMode)
     readonly property bool vizOn: Boolean(cfg.visualizerEnabled)
+    readonly property string currentIconTheme: String(cfg.iconTheme || "")
+    property var installedIconThemes: Core.availableIconThemes()
+
+    readonly property var previewApps: {
+        const apps = Core.apps || [];
+        const picked = [];
+        const seen = {};
+        for (let i = 0; i < apps.length && picked.length < 4; i++) {
+            const a = apps[i];
+            if (!a || !a.id) continue;
+            const id = String(a.id);
+            if (!seen[id] && a.icon && String(a.icon).length > 0) {
+                seen[id] = true;
+                picked.push(id);
+            }
+        }
+        if (picked.length > 0) return picked;
+        return ["firefox", "org.gnome.Files", "org.kde.konsole", "code"];
+    }
+
+    readonly property string activeIconThemeLabel: {
+        if (currentIconTheme.length > 0) {
+            for (let i = 0; i < installedIconThemes.length; i++) {
+                if (String(installedIconThemes[i].id || "") === currentIconTheme) {
+                    return String(installedIconThemes[i].name || currentIconTheme);
+                }
+            }
+            return currentIconTheme;
+        }
+        return Core.systemIconTheme.length > 0
+            ? ("System default (" + Core.systemIconTheme + ")")
+            : "System default";
+    }
 
     component TogglePill: Rectangle {
         id: tp
@@ -193,6 +227,130 @@ ColumnLayout {
             TogglePill {
                 checked: Boolean(root.cfg.desktopWidgetsVisible)
                 onToggled: Core.dispatch("config.set", { desktopWidgetsVisible: !Boolean(root.cfg.desktopWidgetsVisible) })
+            }
+        }
+    }
+
+    // Icon theme selector with live app icon preview
+    SettingCard {
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text {
+                    text: "Icon theme"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: "Active: " + root.activeIconThemeLabel
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+            }
+            // Live preview of icons under the active theme
+            RowLayout {
+                spacing: 6
+                Repeater {
+                    model: root.previewApps
+                    delegate: Rectangle {
+                        required property string modelData
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        radius: 8
+                        color: Theme.surfaceContainerHigh
+                        AppIcon {
+                            anchors.centerIn: parent
+                            width: 22
+                            height: 22
+                            appId: parent.modelData
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                Layout.preferredHeight: 28
+                Layout.preferredWidth: refreshIconTxt.implicitWidth + 18
+                radius: refreshIconM.pressed ? 10 : 14
+                color: refreshIconM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                Text {
+                    id: refreshIconTxt
+                    anchors.centerIn: parent
+                    text: "Refresh"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                }
+                MouseArea {
+                    id: refreshIconM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: Core.playSound("hover", 0)
+                    onClicked: {
+                        Core.playSound("settingsButton", 0);
+                        root.installedIconThemes = Core.availableIconThemes();
+                    }
+                }
+            }
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Repeater {
+                model: root.installedIconThemes
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property string themeId: String(modelData.id || "")
+                    readonly property string themeName: String(modelData.name || themeId)
+                    readonly property bool selected: root.currentIconTheme === themeId
+
+                    height: 30
+                    width: chipLabel.implicitWidth + 24
+                    radius: chipM.pressed ? 10 : 15
+                    color: selected
+                        ? Theme.primaryContainer
+                        : (chipM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    border.width: selected ? 1.5 : 1
+                    border.color: selected ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.35)
+                    scale: chipM.pressed ? 0.95 : 1.0
+
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 } }
+                    Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.005 } }
+
+                    Text {
+                        id: chipLabel
+                        anchors.centerIn: parent
+                        text: parent.themeName
+                        color: parent.selected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: parent.selected ? Font.DemiBold : Font.Medium
+                    }
+
+                    MouseArea {
+                        id: chipM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onEntered: Core.playSound("hover", 0)
+                        onClicked: {
+                            Core.playSound("settingsButton", 0);
+                            Core.dispatch("config.set", { iconTheme: parent.themeId });
+                        }
+                    }
+                }
             }
         }
     }

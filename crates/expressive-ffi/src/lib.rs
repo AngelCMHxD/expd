@@ -136,6 +136,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "darkMode": c.appearance.dark_mode,
         "fontSans": c.appearance.font_sans,
         "fontMono": c.appearance.font_mono,
+        "iconTheme": c.appearance.icon_theme,
         "use24hClock": c.appearance.use_24h_clock,
         "visualizerEnabled": c.media.visualizer_enabled,
         "dockMode": c.dock.mode,
@@ -2173,6 +2174,9 @@ pub extern "C" fn es_core_dispatch(
                     && !v.trim().is_empty()
                 {
                     c.appearance.font_mono = v.trim().to_string();
+                }
+                if let Some(v) = payload.get("iconTheme").and_then(Value::as_str) {
+                    c.appearance.icon_theme = v.trim().to_string();
                 }
                 if let Some(v) = payload.get("sortByUsage").and_then(Value::as_bool) {
                     c.launcher.sort_by_usage = v;

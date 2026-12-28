@@ -41,6 +41,8 @@ class ShellBridge : public QObject
     Q_PROPERTY(QVariantMap lockState READ lockState NOTIFY lockStateChanged)
     Q_PROPERTY(QVariantMap plugins READ plugins NOTIFY pluginsChanged)
     Q_PROPERTY(QVariantMap sounds READ sounds NOTIFY soundsChanged)
+    Q_PROPERTY(int iconThemeRev READ iconThemeRev NOTIFY iconThemeRevChanged)
+    Q_PROPERTY(QString systemIconTheme READ systemIconTheme CONSTANT)
 
 public:
     explicit ShellBridge(bool sideBySide, QObject *parent = nullptr);
@@ -78,10 +80,13 @@ public:
     QVariantMap lockState() const { return m_lockState; }
     QVariantMap plugins() const { return m_plugins; }
     QVariantMap sounds() const { return m_sounds; }
+    int iconThemeRev() const { return m_iconThemeRev; }
+    QString systemIconTheme() const { return m_systemIconTheme; }
 
     Q_INVOKABLE void dispatch(const QString &action, const QVariantMap &payload = {});
     Q_INVOKABLE void playSound(const QString &event, double value = 0.0) const;
     Q_INVOKABLE QString resolveIcon(const QString &appId) const;
+    Q_INVOKABLE QVariantList availableIconThemes() const;
     Q_INVOKABLE void copyToClipboard(const QString &text) const;
     Q_INVOKABLE bool captureFreeze(const QString &tmpPath);
     Q_INVOKABLE bool captureFreezeDesktop(const QString &basePath);
@@ -125,6 +130,7 @@ signals:
     void lockStateChanged();
     void pluginsChanged();
     void soundsChanged();
+    void iconThemeRevChanged();
 
     void ipcCommand(const QString &command);
     void pluginIpcEvent(const QString &pluginId, const QString &command, const QStringList &args);
@@ -143,9 +149,14 @@ private:
     );
 
     void handleEventOnMain(const QByteArray &topic, const QByteArray &jsonBytes);
+    void applyIconTheme(const QString &themeName);
 
     bool m_sideBySide = false;
     EsCore *m_core = nullptr;
+    QString m_systemIconTheme;
+    QString m_systemFallbackIconTheme;
+    QString m_appliedIconTheme;
+    int m_iconThemeRev = 0;
 
     QVariantMap m_palette;
     QVariantMap m_config;
