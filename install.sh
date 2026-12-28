@@ -4,8 +4,10 @@ set -euo pipefail
 REPO="AngelCMHxD/expd"
 PREFIX="${PREFIX:-$HOME/.local}"
 VERSION="${EXPD_VERSION:-}"
+FORCE_APPIMAGE="${EXPD_APPIMAGE:-0}"
 
 info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
 err()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 need() {
@@ -14,6 +16,7 @@ need() {
 
 need curl
 need tar
+need install
 
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -26,26 +29,36 @@ DISTRO="other"
 if [ -r /etc/os-release ]; then
     # shellcheck disable=SC1091
     . /etc/os-release
-    ID_ALL="${ID:-} ${ID_LIKE:-}"
-    case " $ID_ALL " in
-        *" arch "*|*" cachyos "*|*" endeavouros "*|*" manjaro "*) DISTRO="arch" ;;
+    ID_ALL=" $(printf '%s %s' "${ID:-}" "${ID_LIKE:-}" | tr '[:upper:]' '[:lower:]') "
+    case "$ID_ALL" in
+        *" arch "*|*" cachyos "*|*" endeavouros "*|*" manjaro "*|*" garuda "*|*" artix "*) DISTRO="arch" ;;
         *" fedora "*) DISTRO="fedora" ;;
-        *" ubuntu "*|*" pop "*|*" linuxmint "*) DISTRO="ubuntu" ;;
+        *" ubuntu "*|*" pop "*|*" linuxmint "*|*" elementary "*|*" zorin "*) DISTRO="ubuntu" ;;
         *" debian "*) DISTRO="debian" ;;
         *" opensuse"*|*" suse "*) DISTRO="opensuse" ;;
     esac
 fi
 
 if [ -z "$VERSION" ]; then
-    info "Fetching latest expd release..."
-    VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
-        | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+    info "Resolving latest expd release..."
+    # Follow redirect on /releases/latest to avoid GitHub API rate limits
+    LATEST_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" || true)"
+    case "$LATEST_URL" in
+        */releases/tag/*) VERSION="${LATEST_URL##*/releases/tag/}" ;;
+    esac
+    if [ -z "$VERSION" ]; then
+        VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+            | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+    fi
     [ -n "$VERSION" ] || err "could not determine latest release tag from GitHub"
 fi
 
 TARGET=""
 USE_APPIMAGE=0
-if [ "$ARCH" = "x86_64" ]; then
+if [ "$FORCE_APPIMAGE" = "1" ]; then
+    [ "$ARCH" = "x86_64" ] || err "AppImage is only available for x86_64 (detected: $ARCH)"
+    USE_APPIMAGE=1
+elif [ "$ARCH" = "x86_64" ]; then
     case "$DISTRO" in
         arch)     TARGET="arch-x86_64" ;;
         fedora)   TARGET="fedora-x86_64" ;;
@@ -63,52 +76,134 @@ trap 'rm -rf "$TMPDIR"' EXIT
 
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 
+verify_checksum() {
+    local asset="$1"
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        return 0
+    fi
+    if curl -fsSL -o "${TMPDIR}/SHA256SUMS.txt" "${BASE_URL}/SHA256SUMS.txt" 2>/dev/null; then
+        local expected
+        expected="$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "${TMPDIR}/SHA256SUMS.txt")"
+        if [ -n "$expected" ]; then
+            local actual
+            actual="$(sha256sum "${TMPDIR}/${asset}" | awk '{ print $1 }')"
+            if [ "$expected" != "$actual" ]; then
+                err "SHA-256 checksum mismatch for ${asset} (expected ${expected}, got ${actual})"
+            fi
+            info "Verified SHA-256 checksum"
+        fi
+    fi
+}
+
+install_completions_from_dir() {
+    local comp_dir="$1"
+    [ -d "$comp_dir" ] || return 0
+    mkdir -p "${PREFIX}/share/expd/completions"
+    cp -f "${comp_dir}"/* "${PREFIX}/share/expd/completions/" 2>/dev/null || true
+
+    if [ -f "${comp_dir}/expd.fish" ] && command -v fish >/dev/null 2>&1; then
+        install -Dm644 "${comp_dir}/expd.fish" \
+            "${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/expd.fish"
+    fi
+    if [ -f "${comp_dir}/expd.bash" ]; then
+        install -Dm644 "${comp_dir}/expd.bash" \
+            "${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/expd"
+    fi
+    if [ -f "${comp_dir}/_expd" ]; then
+        install -Dm644 "${comp_dir}/_expd" \
+            "${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions/_expd"
+    fi
+}
+
 if [ "$USE_APPIMAGE" -eq 1 ]; then
     ASSET="expd-${VERSION}-x86_64.AppImage"
     info "Downloading portable AppImage (${ASSET})..."
-    curl -fSL -o "${TMPDIR}/${ASSET}" "${BASE_URL}/${ASSET}"
+    curl -fSL --progress-bar -o "${TMPDIR}/${ASSET}" "${BASE_URL}/${ASSET}"
+    verify_checksum "$ASSET"
     install -Dm755 "${TMPDIR}/${ASSET}" "${PREFIX}/bin/expd"
 else
     PKG="expd-${VERSION}-${TARGET}"
     ASSET="${PKG}.tar.gz"
     info "Downloading ${ASSET}..."
-    curl -fSL -o "${TMPDIR}/${ASSET}" "${BASE_URL}/${ASSET}"
+    curl -fSL --progress-bar -o "${TMPDIR}/${ASSET}" "${BASE_URL}/${ASSET}"
+    verify_checksum "$ASSET"
     tar -C "$TMPDIR" -xzf "${TMPDIR}/${ASSET}"
+
     install -Dm755 "${TMPDIR}/${PKG}/expd" "${PREFIX}/bin/expd"
     mkdir -p "${PREFIX}/share/expd"
+    rm -rf "${PREFIX}/share/expd/qml.new"
+    cp -r "${TMPDIR}/${PKG}/qml" "${PREFIX}/share/expd/qml.new"
     rm -rf "${PREFIX}/share/expd/qml"
-    cp -r "${TMPDIR}/${PKG}/qml" "${PREFIX}/share/expd/qml"
+    mv "${PREFIX}/share/expd/qml.new" "${PREFIX}/share/expd/qml"
 
-    # Install shell completions if present
-    if [ -d "${TMPDIR}/${PKG}/completions" ]; then
-        if [ -f "${TMPDIR}/${PKG}/completions/expd.fish" ] && command -v fish >/dev/null 2>&1; then
-            install -Dm644 "${TMPDIR}/${PKG}/completions/expd.fish" \
-                "${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/expd.fish"
-        fi
-        if [ -f "${TMPDIR}/${PKG}/completions/expd.bash" ]; then
-            install -Dm644 "${TMPDIR}/${PKG}/completions/expd.bash" \
-                "${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/expd"
-        fi
-        if [ -f "${TMPDIR}/${PKG}/completions/_expd" ]; then
-            install -Dm644 "${TMPDIR}/${PKG}/completions/_expd" \
-                "${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions/_expd"
+    install_completions_from_dir "${TMPDIR}/${PKG}/completions"
+
+    # Check for missing shared libraries on distro tarballs
+    if command -v ldd >/dev/null 2>&1; then
+        MISSING_LIBS="$(ldd "${PREFIX}/bin/expd" 2>/dev/null | awk '/not found/ { print $1 }' | sort -u || true)"
+        if [ -n "$MISSING_LIBS" ]; then
+            warn "Some shared libraries required by expd are missing:"
+            printf '  %s\n' $MISSING_LIBS >&2
+            case "$DISTRO" in
+                arch)     warn "Install runtime deps: sudo pacman -S qt6-base qt6-declarative qt6-svg layer-shell-qt pipewire libpulse pam libxkbcommon" ;;
+                fedora)   warn "Install runtime deps: sudo dnf install qt6-qtbase qt6-qtdeclarative qt6-qtsvg layer-shell-qt pipewire-libs pulseaudio-libs pam libxkbcommon" ;;
+                ubuntu|debian) warn "Install runtime deps: sudo apt install qt6-base-dev libqt6qml6 libqt6quick6 libqt6svg6 liblayershellqtinterface6 libpipewire-0.3-0 libpulse0 libxkbcommon0" ;;
+                opensuse) warn "Install runtime deps: sudo zypper install libQt6Core6 libQt6Quick6 libQt6Svg6 layer-shell-qt6 libpipewire-0_3-0 libpulse0 libxkbcommon0" ;;
+            esac
+            if [ "$ARCH" = "x86_64" ]; then
+                warn "Or install the self-contained AppImage instead: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | EXPD_APPIMAGE=1 bash"
+            fi
         fi
     fi
 fi
 
 info "Installed expd ${VERSION} to ${PREFIX}/bin/expd"
+
+# Ensure ${PREFIX}/bin is on PATH for the user's shell(s)
+BIN_DIR="${PREFIX}/bin"
 case ":${PATH}:" in
-    *":${PREFIX}/bin:"*) ;;
+    *":${BIN_DIR}:"*) ;;
     *)
+        SHELL_NAME="$(basename "${SHELL:-sh}")"
+
+        # Persist in Fish using universal fish_user_paths (takes effect in all Fish shells immediately)
         if command -v fish >/dev/null 2>&1; then
-            fish -c "fish_add_path -g '${PREFIX}/bin'" 2>/dev/null || true
+            if fish -c 'fish_add_path -U -- "$argv[1]"' -- "$BIN_DIR" 2>/dev/null; then
+                info "Added ${BIN_DIR} to Fish universal PATH (fish_user_paths)"
+            fi
         fi
+
+        # Persist in Bash / Zsh / POSIX profile
+        UPDATED_POSIX=0
         for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
-            if [ -f "$rc" ] && ! grep -qs "${PREFIX}/bin" "$rc"; then
-                printf '\n# Added by expd installer\nexport PATH="%s/bin:$PATH"\n' "$PREFIX" >> "$rc"
-                info "Added ${PREFIX}/bin to ${rc}"
+            if [ -f "$rc" ]; then
+                ALREADY=0
+                if grep -Fq "$BIN_DIR" "$rc"; then
+                    ALREADY=1
+                elif [ "$BIN_DIR" = "$HOME/.local/bin" ] && grep -Fq '$HOME/.local/bin' "$rc"; then
+                    ALREADY=1
+                fi
+                if [ "$ALREADY" -eq 0 ]; then
+                    printf '\n# Added by expd installer\nexport PATH="%s:$PATH"\n' "$BIN_DIR" >> "$rc"
+                    info "Added ${BIN_DIR} to ${rc}"
+                fi
+                UPDATED_POSIX=1
             fi
         done
-        printf '\nRestart your shell (or run: export PATH="%s/bin:$PATH") to use `expd`.\n' "$PREFIX"
+        if [ "$UPDATED_POSIX" -eq 0 ] && [ "$SHELL_NAME" != "fish" ]; then
+            if [ ! -f "$HOME/.profile" ] || ! grep -Fq "$BIN_DIR" "$HOME/.profile"; then
+                printf '\n# Added by expd installer\nexport PATH="%s:$PATH"\n' "$BIN_DIR" >> "$HOME/.profile"
+                info "Added ${BIN_DIR} to ~/.profile"
+            fi
+        fi
+
+        case "$SHELL_NAME" in
+            fish)
+                printf '\nFish PATH updated — `expd` should be available right away (or in a new Fish tab).\n'
+                ;;
+            *)
+                printf '\nRestart your shell (or run: export PATH="%s:$PATH") to use `expd`.\n' "$BIN_DIR"
+                ;;
+        esac
         ;;
 esac
