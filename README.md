@@ -19,7 +19,13 @@ You can also build the tagged release (`packaging/arch/expd/PKGBUILD`) or latest
 
 ### Prebuilt binaries (other distros)
 
-Download a release tarball (`arch`, `fedora`, `ubuntu-24.04` x86_64/arm64, `debian-trixie`, `opensuse-tumbleweed`) or the portable **AppImage** from [GitHub Releases](https://github.com/AngelCMHxD/expd/releases).
+Quick install script (auto-detects your distro/arch, falls back to portable AppImage):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/AngelCMHxD/expd/main/install.sh | bash
+```
+
+Or download a release tarball (`arch`, `fedora`, `ubuntu-24.04` x86_64/arm64, `debian-trixie`, `opensuse-tumbleweed`) or the portable **AppImage** manually from [GitHub Releases](https://github.com/AngelCMHxD/expd/releases).
 
 ### Build from source
 
