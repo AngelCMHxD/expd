@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+if ! command -v fzf >/dev/null 2>&1; then
+    echo "Error: fzf is required (sudo pacman -S fzf)"
+    read -rp "Press Enter to close..." _
+    exit 1
+fi
+
+list_installed() {
+    pacman -Qqen 2>/dev/null | sort | awk '{printf "\033[36m[repo]\033[0m\t%s\n", $0}'
+    pacman -Qqem 2>/dev/null | sort | awk '{printf "\033[33m[aur]\033[0m\t%s\n", $0}'
+    if command -v flatpak >/dev/null 2>&1; then
+        flatpak list --app --columns=application,name 2>/dev/null | awk -F"\t" 'NF>=1 && $1 != "" {printf "\033[35m[flatpak]\033[0m\t%s\t%s\n", $1, $2}'
+    fi
+}
+
+HEADER="PROGRAMAS INSTALADOS ([repo] / [aur] / [flatpak]) | Tab: marcar varios | Enter: desinstalar | Esc: salir"
+SELECTIONS=$(list_installed | fzf \
+    --ansi \
+    --multi \
+    --delimiter="\t" \
+    --with-nth=1,2,3 \
+    --prompt="Remove > " \
+    --header="$HEADER" \
+    --preview="if [ {1} = \"[flatpak]\" ]; then flatpak info -- {2} 2>/dev/null; else pacman -Qi -- {2} 2>/dev/null; fi" \
+    --preview-window="right:55%:wrap" \
+    --height=100% \
+    --layout=reverse \
+    --border) || exit 0
+
+[[ -z "$SELECTIONS" ]] && exit 0
+
+PKGS=()
+FLATPAKS=()
+while IFS=$'\t' read -r kind name _rest; do
+    if [[ "$kind" == "[flatpak]" ]]; then
+        FLATPAKS+=("$name")
+    elif [[ -n "$name" ]]; then
+        PKGS+=("$name")
+    fi
+done <<< "$SELECTIONS"
+
+clear
+if (( ${#PKGS[@]} > 0 )); then
+    echo "Desinstalando paquetes (pacman -Rns): ${PKGS[*]}"
+    echo
+    sudo pacman -Rns -- "${PKGS[@]}"
+fi
+if (( ${#FLATPAKS[@]} > 0 )); then
+    echo "Desinstalando Flatpaks: ${FLATPAKS[*]}"
+    echo
+    flatpak uninstall -- "${FLATPAKS[@]}"
+fi
+
+echo
+read -rp "Presioná Enter para cerrar..." _

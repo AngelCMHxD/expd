@@ -24,6 +24,7 @@ makedepends=(
 )
 optdepends=(
     'awww: animated wallpaper daemon support'
+    'fzf: interactive package installer and remover in launcher'
     'fprintd: fingerprint unlock support'
     'gnome-online-accounts: Google Calendar sync'
     'gnome-online-accounts-gtk: account login UI for Calendar sync'

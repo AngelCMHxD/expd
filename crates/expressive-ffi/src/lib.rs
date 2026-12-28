@@ -422,6 +422,22 @@ fn umbriel_json(st: &UmbrielState) -> Value {
     })
 }
 
+fn resolve_terminal_helper(cmd: &str) -> String {
+    if (cmd == "expd-pkg-install" || cmd == "expd-pkg-remove")
+        && let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        for rel in ["../scripts", "scripts"] {
+            let candidate = exe_dir.join(rel).join(cmd);
+            if candidate.is_file() {
+                let s = candidate.to_string_lossy().replace('\'', "'\\''");
+                return format!("'{s}'");
+            }
+        }
+    }
+    cmd.to_string()
+}
+
 fn notif_json(n: &NotificationEntry) -> Value {
     let actions: Vec<Value> = n
         .actions
@@ -2079,7 +2095,8 @@ pub extern "C" fn es_core_dispatch(
         }
         "launcher.runTerminal" => {
             if let Some(cmd) = payload.get("cmd").and_then(Value::as_str) {
-                desktop::launch_in_terminal(cmd);
+                let resolved = resolve_terminal_helper(cmd);
+                desktop::launch_in_terminal(&resolved);
             }
         }
         "launcher.openUrl" => {

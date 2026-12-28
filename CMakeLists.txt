@@ -60,6 +60,11 @@ target_link_libraries(expd PRIVATE
 
 include(GNUInstallDirs)
 install(TARGETS expd RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(PROGRAMS
+    "${CMAKE_SOURCE_DIR}/scripts/expd-pkg-install"
+    "${CMAKE_SOURCE_DIR}/scripts/expd-pkg-remove"
+    DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/qml/" DESTINATION "${CMAKE_INSTALL_DATADIR}/expd/qml")
 install(FILES "${CMAKE_SOURCE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/expd")
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/completions/" DESTINATION "${CMAKE_INSTALL_DATADIR}/expd/completions")

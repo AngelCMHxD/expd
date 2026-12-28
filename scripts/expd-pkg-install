@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+SELF="$(readlink -f "$0")"
+
+AUR_HELPER=""
+if command -v paru >/dev/null 2>&1; then
+    AUR_HELPER="paru"
+elif command -v yay >/dev/null 2>&1; then
+    AUR_HELPER="yay"
+fi
+
+# Internal helper called by fzf reload in AUR mode (avoids nested shell quoting bugs)
+if [[ "${1:-}" == "--query-aur" ]]; then
+    q="${2:-}"
+    [[ -z "$q" || -z "$AUR_HELPER" ]] && exit 0
+    "$AUR_HELPER" -Ssq --aur -- "$q" 2>/dev/null \
+        | head -n 200 \
+        | awk '{printf "\033[33m[aur]\033[0m\t%s\n", $0}'
+    exit 0
+fi
+
+if ! command -v fzf >/dev/null 2>&1; then
+    echo "Error: fzf is required (sudo pacman -S fzf)"
+    read -rp "Press Enter to close..." _
+    exit 1
+fi
+
+HAS_FLATPAK=0
+command -v flatpak >/dev/null 2>&1 && HAS_FLATPAK=1
+
+MODE="${1:-repo}"
+
+list_repos() {
+    pacman -Sl | awk '{printf "\033[36m[repo:%s]\033[0m\t%s\n", $1, $2}'
+}
+
+list_flatpak() {
+    flatpak remote-ls --app --columns=application,name,description,origin 2>/dev/null \
+        | awk -F"\t" 'NF>=1 && $1 != "" {r=($4 != "" ? $4 : "flathub"); printf "\033[35m[flatpak:%s]\033[0m\t%s\t%s\t%s\t%s\n", r, $1, $2, $3, r}'
+}
+
+while true; do
+    RC=0
+    OUT=""
+    if [[ "$MODE" == "repo" ]]; then
+        HEADER="REPOS OFICIALES | Tab: marcar | Enter: instalar | Ctrl-A: AUR | Ctrl-F: Flatpak | Esc: salir"
+        OUT=$(list_repos | fzf \
+            --ansi \
+            --multi \
+            --delimiter="\t" \
+            --with-nth=1,2 \
+            --prompt="Repo > " \
+            --header="$HEADER" \
+            --preview="pacman -Si -- {2} 2>/dev/null" \
+            --preview-window="right:55%:wrap" \
+            --expect="ctrl-a,ctrl-f,ctrl-q" \
+            --height=100% \
+            --layout=reverse \
+            --border) || RC=$?
+    elif [[ "$MODE" == "aur" ]]; then
+        if [[ -z "$AUR_HELPER" ]]; then
+            clear
+            echo "No se encontró paru ni yay para buscar en AUR."
+            read -rp "Presioná Enter para volver a Repos..." _
+            MODE="repo"
+            continue
+        fi
+        HEADER="AUR ($AUR_HELPER) — escribí para buscar | Tab: marcar | Enter: instalar | Ctrl-R/Esc: Repos | Ctrl-F: Flatpak"
+        OUT=$(fzf \
+            --ansi \
+            --multi \
+            --disabled \
+            --delimiter="\t" \
+            --with-nth=1,2 \
+            --prompt="AUR > " \
+            --header="$HEADER" \
+            --bind "change:reload:sleep 0.15; \"$SELF\" --query-aur {q} || true" \
+            --preview="[ -n {2} ] && $AUR_HELPER -Si --aur -- {2} 2>/dev/null" \
+            --preview-window="right:55%:wrap" \
+            --expect="ctrl-r,ctrl-f,ctrl-q" \
+            --height=100% \
+            --layout=reverse \
+            --border < /dev/null) || RC=$?
+    else
+        if [[ "$HAS_FLATPAK" -eq 0 ]]; then
+            clear
+            echo "Flatpak no está instalado."
+            read -rp "Presioná Enter para volver a Repos..." _
+            MODE="repo"
+            continue
+        fi
+        HEADER="FLATPAK | Tab: marcar | Enter: instalar | Ctrl-R/Esc: Repos | Ctrl-A: AUR"
+        OUT=$(list_flatpak | fzf \
+            --ansi \
+            --multi \
+            --delimiter="\t" \
+            --with-nth=1,2,3 \
+            --prompt="Flatpak > " \
+            --header="$HEADER" \
+            --preview="[ -n {2} ] && (flatpak remote-info -- {5} {2} 2>/dev/null || echo {4})" \
+            --preview-window="right:55%:wrap" \
+            --expect="ctrl-r,ctrl-a,ctrl-q" \
+            --height=100% \
+            --layout=reverse \
+            --border) || RC=$?
+    fi
+
+    # On Esc / Ctrl-C: return to Repos from AUR/Flatpak; exit only from Repos
+    if [[ "$RC" -ne 0 ]]; then
+        if [[ "$MODE" != "repo" ]]; then
+            MODE="repo"
+            continue
+        fi
+        exit 0
+    fi
+
+    KEY=$(printf "%s\n" "$OUT" | head -n 1)
+    SELECTIONS=$(printf "%s\n" "$OUT" | tail -n +2 | sed "/^$/d")
+
+    case "$KEY" in
+        ctrl-q) exit 0 ;;
+        ctrl-a) MODE="aur"; continue ;;
+        ctrl-r) MODE="repo"; continue ;;
+        ctrl-f) MODE="flatpak"; continue ;;
+    esac
+
+    if [[ -z "$SELECTIONS" ]]; then
+        continue
+    fi
+
+    clear
+    if [[ "$MODE" == "flatpak" ]]; then
+        mapfile -t APPS < <(printf "%s\n" "$SELECTIONS" | cut -f2)
+        echo "Instalando desde Flatpak: ${APPS[*]}"
+        echo
+        flatpak install -- "${APPS[@]}"
+    elif [[ "$MODE" == "aur" ]]; then
+        mapfile -t PKGS < <(printf "%s\n" "$SELECTIONS" | cut -f2)
+        echo "Instalando desde AUR ($AUR_HELPER): ${PKGS[*]}"
+        echo
+        "$AUR_HELPER" -S -- "${PKGS[@]}"
+    else
+        mapfile -t PKGS < <(printf "%s\n" "$SELECTIONS" | cut -f2)
+        echo "Instalando desde Repos oficiales: ${PKGS[*]}"
+        echo
+        if [[ -n "$AUR_HELPER" ]]; then
+            "$AUR_HELPER" -S -- "${PKGS[@]}"
+        else
+            sudo pacman -S -- "${PKGS[@]}"
+        fi
+    fi
+
+    echo
+    read -rp "Presioná Enter para volver al instalador (o Ctrl-C para cerrar)..." _
+done

@@ -63,7 +63,9 @@ Item {
         { id: "cmd:lock", name: "Lock Screen", desc: "Lock the current session", icon: "󰌾", keywords: "lock screen session" },
         { id: "cmd:suspend", name: "Suspend / Sleep", desc: "Put the computer to sleep", icon: "󰤄", keywords: "sleep suspend hibernate" },
         { id: "cmd:reboot", name: "Reboot", desc: "Restart the computer", icon: "󰜉", keywords: "reboot restart system" },
-        { id: "cmd:poweroff", name: "Power Off", desc: "Shut down the computer", icon: "󰐥", keywords: "shutdown poweroff turn off" }
+        { id: "cmd:poweroff", name: "Power Off", desc: "Shut down the computer", icon: "󰐥", keywords: "shutdown poweroff turn off" },
+        { id: "cmd:pkg-install", name: "Install Package", desc: "Install apps from Repos, AUR, or Flatpak", icon: "󰏖", keywords: "install package pacman paru aur flatpak apps store tienda instalar" },
+        { id: "cmd:pkg-remove", name: "Remove Package", desc: "Uninstall installed packages and Flatpak apps", icon: "󰆴", keywords: "remove uninstall add or remove programs packages pacman flatpak desinstalar" }
     ]
 
     ListModel { id: appModel }
@@ -429,6 +431,12 @@ Item {
         } else if (cid === "cmd:poweroff") {
             requestClose();
             Core.dispatch("session.poweroff", {});
+        } else if (cid === "cmd:pkg-install") {
+            requestClose();
+            Core.dispatch("launcher.runTerminal", { cmd: "expd-pkg-install" });
+        } else if (cid === "cmd:pkg-remove") {
+            requestClose();
+            Core.dispatch("launcher.runTerminal", { cmd: "expd-pkg-remove" });
         }
     }
 
