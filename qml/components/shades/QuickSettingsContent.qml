@@ -334,6 +334,7 @@ Item {
 
     readonly property real volume: (Core.audio && Core.audio.volume !== undefined) ? Core.audio.volume : 0
     readonly property bool muted: Boolean(Core.audio && Core.audio.muted)
+    readonly property real micVolume: (Core.audio && Core.audio.micVolume !== undefined) ? Core.audio.micVolume : 0
     readonly property bool micMuted: Boolean(Core.audio && Core.audio.micMuted)
 
     readonly property bool hasBrightness: Boolean(Core.backlight && Core.backlight.available)
@@ -2319,6 +2320,145 @@ Item {
                             onClicked: {
                                 Core.playSound("tileClick", 0);
                                 Core.dispatch("audio.setDefaultSink", { name: sinkTile.modelData.name });
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Input Volume (Microphone)
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: "Input volume"
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                    Item { Layout.fillWidth: true }
+                    Text {
+                        text: qsRoot.micMuted ? "Muted" : (Math.round(qsRoot.micVolume * 100) + "%")
+                        color: qsRoot.micMuted ? Theme.error : Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    A17Slider {
+                        iconName: "mic"
+                        value: qsRoot.micVolume
+                        muted: qsRoot.micMuted
+                        onValueEdited: v => Core.dispatch("audio.setMicVolume", { value: v })
+                    }
+
+                    Rectangle {
+                        Layout.preferredWidth: 34
+                        Layout.preferredHeight: 34
+                        radius: 17
+                        color: qsRoot.micMuted
+                            ? Theme.error
+                            : (micMuteM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                        scale: micMuteM.pressed ? 0.90 : 1.0
+                        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        VectorIcon {
+                            anchors.centerIn: parent
+                            name: "mic"
+                            iconSize: 16
+                            color: qsRoot.micMuted ? Theme.fgError : Theme.fgSurface
+                            errorColor: color
+                            stateMuted: qsRoot.micMuted
+                        }
+
+                        MouseArea {
+                            id: micMuteM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onEntered: Core.playSound("hover", 0)
+                            onClicked: {
+                                Core.playSound("toggleSwitch", qsRoot.micMuted ? 1.0 : 0.0);
+                                Core.dispatch("audio.toggleMicMute", {});
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Input Sources Selector
+            ColumnLayout {
+                readonly property var sources: (Core.audio && Core.audio.sources) ? Core.audio.sources : []
+                visible: sources.length > 0
+                Layout.fillWidth: true
+                spacing: 6
+
+                Text {
+                    text: "Input device"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+
+                Repeater {
+                    model: parent.sources
+
+                    delegate: Rectangle {
+                        id: srcTile
+                        required property var modelData
+                        readonly property bool isDef: Boolean(modelData.isDefault)
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
+                        radius: isDef ? 16 : 12
+                        color: isDef
+                            ? Theme.primaryContainer
+                            : (srcM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            spacing: 8
+
+                            VectorIcon {
+                                name: srcTile.isDef ? "check" : "mic"
+                                iconSize: 14
+                                color: srcTile.isDef ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                stateMuted: false
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: srcTile.modelData.description || srcTile.modelData.name || "Input"
+                                color: srcTile.isDef ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: srcTile.isDef ? Font.DemiBold : Font.Medium
+                            }
+                        }
+
+                        MouseArea {
+                            id: srcM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onEntered: Core.playSound("hover", 0)
+                            onClicked: {
+                                Core.playSound("tileClick", 0);
+                                Core.dispatch("audio.setDefaultSource", { name: srcTile.modelData.name });
                             }
                         }
                     }

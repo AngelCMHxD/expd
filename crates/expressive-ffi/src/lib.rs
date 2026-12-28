@@ -1447,10 +1447,20 @@ pub extern "C" fn es_core_dispatch(
             }
         }
         "audio.toggleMute" => core.audio.toggle_mute(),
+        "audio.setMicVolume" => {
+            if let Some(v) = payload.get("value").and_then(Value::as_f64) {
+                core.audio.set_mic_volume(v);
+            }
+        }
         "audio.toggleMicMute" => core.audio.toggle_mic_mute(),
         "audio.setDefaultSink" => {
             if let Some(n) = payload.get("name").and_then(Value::as_str) {
                 core.audio.set_default_sink(n.to_string());
+            }
+        }
+        "audio.setDefaultSource" => {
+            if let Some(n) = payload.get("name").and_then(Value::as_str) {
+                core.audio.set_default_source(n.to_string());
             }
         }
         "audio.setAppVolume" => {
