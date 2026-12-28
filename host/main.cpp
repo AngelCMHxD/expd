@@ -165,6 +165,7 @@ int main(int argc, char *argv[])
     qmlRegisterType<WallpaperSurface>("Expressive", 1, 0, "WallpaperSurface");
 
     ShellBridge bridge(sideBySide);
+    LayerWindow::setPointerBridge(&bridge);
     bridge.start();
 
     QQmlApplicationEngine engine;

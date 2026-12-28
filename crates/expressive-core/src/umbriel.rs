@@ -78,8 +78,20 @@ pub struct ScratchpadSummary {
     pub visible: bool,
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct OutputInfo {
+    pub name: String,
+    #[serde(default)]
+    pub focused: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub active_workspace: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UmbrielState {
+    pub outputs: Vec<OutputInfo>,
     pub workspaces: Vec<Workspace>,
     pub windows: Vec<WindowInfo>,
     pub overview_open: bool,
@@ -88,6 +100,46 @@ pub struct UmbrielState {
 }
 
 impl UmbrielState {
+    pub fn focused_output(&self) -> &str {
+        if let Some(o) = self
+            .outputs
+            .iter()
+            .find(|o| o.enabled && o.focused && !o.name.is_empty())
+        {
+            return o.name.as_str();
+        }
+        if let Some(w) = self
+            .windows
+            .iter()
+            .find(|w| w.active && w.focused && !w.output.is_empty())
+        {
+            return w.output.as_str();
+        }
+        if let Some(ws) = self
+            .workspaces
+            .iter()
+            .find(|ws| ws.focused && !ws.output.is_empty())
+        {
+            return ws.output.as_str();
+        }
+        ""
+    }
+
+    pub fn focused_window_id(&self) -> &str {
+        self.windows
+            .iter()
+            .find(|w| w.active && w.focused && !w.id.is_empty())
+            .map(|w| w.id.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn focused_workspace_id(&self) -> &str {
+        self.workspaces
+            .iter()
+            .find(|ws| ws.focused && !ws.id.is_empty())
+            .map(|ws| ws.id.as_str())
+            .unwrap_or("")
+    }
     pub fn current_layout_name(&self) -> &str {
         self.keyboard_layouts
             .get(self.current_keyboard_layout_index)
@@ -232,7 +284,7 @@ pub fn spawn_umbriel_watcher(rt: &tokio::runtime::Handle) -> watch::Receiver<Umb
 
             match UnixStream::connect(&path).await {
                 Ok(mut stream) => {
-                    let sub_req = "{\"cmd\":\"subscribe\",\"events\":[\"workspaces\",\"windows\",\"overview\",\"keyboard_layout\"]}\n";
+                    let sub_req = "{\"cmd\":\"subscribe\",\"events\":[\"outputs\",\"workspaces\",\"windows\",\"overview\",\"keyboard_layout\"]}\n";
                     if let Err(err) = stream.write_all(sub_req.as_bytes()).await {
                         tracing::warn!("Umbriel subscribe write failed: {err}");
                         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
@@ -248,8 +300,18 @@ pub fn spawn_umbriel_watcher(rt: &tokio::runtime::Handle) -> watch::Receiver<Umb
                         if let Ok(env) = serde_json::from_str::<SubscribeEnvelope>(trimmed) {
                             let mut changed = false;
                             match env.event.as_str() {
+                                "outputs" => {
+                                    if let Ok(outs) =
+                                        serde_json::from_value::<Vec<OutputInfo>>(env.data)
+                                        && outs != state.outputs
+                                    {
+                                        state.outputs = outs;
+                                        changed = true;
+                                    }
+                                }
                                 "workspaces" => {
                                     if let Ok(ws) = serde_json::from_value::<Vec<Workspace>>(env.data)
+                                        && ws != state.workspaces
                                     {
                                         state.workspaces = ws;
                                         changed = true;
@@ -258,6 +320,7 @@ pub fn spawn_umbriel_watcher(rt: &tokio::runtime::Handle) -> watch::Receiver<Umb
                                 "windows" => {
                                     if let Ok(wins) =
                                         serde_json::from_value::<Vec<WindowInfo>>(env.data)
+                                        && wins != state.windows
                                     {
                                         state.windows = wins;
                                         changed = true;
@@ -266,6 +329,7 @@ pub fn spawn_umbriel_watcher(rt: &tokio::runtime::Handle) -> watch::Receiver<Umb
                                 "overview" => {
                                     if let Ok(ov) =
                                         serde_json::from_value::<OverviewPayload>(env.data)
+                                        && ov.open != state.overview_open
                                     {
                                         state.overview_open = ov.open;
                                         changed = true;
@@ -274,6 +338,8 @@ pub fn spawn_umbriel_watcher(rt: &tokio::runtime::Handle) -> watch::Receiver<Umb
                                 "keyboard_layout" => {
                                     if let Ok(kl) =
                                         serde_json::from_value::<KeyboardLayoutPayload>(env.data)
+                                        && (kl.names != state.keyboard_layouts
+                                            || kl.current_index != state.current_keyboard_layout_index)
                                     {
                                         state.keyboard_layouts = kl.names;
                                         state.current_keyboard_layout_index = kl.current_index;

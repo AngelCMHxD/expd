@@ -51,6 +51,12 @@ public:
     void start();
     EsCore *rawCore() const { return m_core; }
 
+    void noteLayerPointerEnter(const void *win, const QString &screenName);
+    void noteLayerPointerMotion(const void *win, const QString &screenName, double movedPx);
+    void noteLayerPointerClick(const void *win, const QString &screenName);
+    void noteLayerPointerLeave(const void *win, const QString &predictedScreenName);
+    void noteLayerDestroyed(const void *win);
+
     bool sideBySide() const { return m_sideBySide; }
     QVariantMap palette() const { return m_palette; }
     QVariantMap config() const { return m_config; }
@@ -94,6 +100,7 @@ public:
     Q_INVOKABLE QString saveCapturedRegion(int x, int y, int w, int h, int viewW, int viewH, const QString &dir, const QString &format, bool copyClip, const QVariantList &annotations = {});
     Q_INVOKABLE QString samplePixelHex(int x, int y, int viewW, int viewH) const;
     Q_INVOKABLE QVariantMap samplePixelInfo(int x, int y, int viewW, int viewH, int radius = 5) const;
+    Q_INVOKABLE void resetPointerMotionBudget();
     Q_INVOKABLE void clearFrozenFrame();
     Q_INVOKABLE void trimHeap() const;
     Q_INVOKABLE void clearQmlCache();
@@ -140,6 +147,7 @@ signals:
     void launcherEvalReady(const QVariantMap &payload);
     void fileSearchReady(const QVariantMap &payload);
     void filePreviewReady(const QVariantMap &payload);
+    void pointerScreenActivated(const QString &screenName);
 
 private:
     static void rustCallback(
@@ -190,4 +198,9 @@ private:
     QVariantMap m_sounds;
     QImage m_frozenFrame;
     QRect m_virtualBounds;
+
+    const void *m_hoveredLayerWin = nullptr;
+    QString m_lastPointerScreen;
+    bool m_needMotionToReclaim = false;
+    double m_motionSinceReset = 0.0;
 };
