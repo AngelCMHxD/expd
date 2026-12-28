@@ -62,6 +62,8 @@ LayerWindow {
     readonly property var resultsObj: Core.emojiResults || ({ items: [], recent: [], total: 0 })
     readonly property var recentItems: (resultsObj.recent && resultsObj.recent.length !== undefined) ? resultsObj.recent : []
     readonly property bool showRecentSection: activeCategory === "all" && query.trim().length === 0 && recentModel.count > 0
+    readonly property int recentCount: showRecentSection ? recentModel.count : 0
+    readonly property int combinedCount: recentCount + items.length
     readonly property int totalCount: Number(resultsObj.total || items.length)
     readonly property bool hasWtype: Boolean(resultsObj.hasWtype)
     readonly property string activeSkinTone: String(resultsObj.skinTone || "")
@@ -148,13 +150,87 @@ LayerWindow {
             pendingSelectCh = "";
             for (let i = 0; i < items.length; i++) {
                 if (items[i] && String(items[i].ch) === target) {
-                    selectedIdx = i;
+                    selectedIdx = recentCount + i;
                     emojiGrid.positionViewAtIndex(i, GridView.Contain);
                     return;
                 }
             }
         }
-        if (selectedIdx >= items.length) selectedIdx = 0;
+        if (selectedIdx >= combinedCount) selectedIdx = 0;
+    }
+
+    onRecentCountChanged: {
+        if (selectedIdx >= combinedCount) selectedIdx = 0;
+    }
+
+    function currentSelectedItem() {
+        if (combinedCount === 0) return null;
+        const idx = Math.max(0, Math.min(combinedCount - 1, selectedIdx));
+        if (idx < recentCount) {
+            const row = recentModel.get(idx);
+            return row ? { ch: String(row.ch || ""), kw: String(row.kw || ""), count: Number(row.count || 0), isRecent: true } : null;
+        }
+        const gridIdx = idx - recentCount;
+        const it = items[gridIdx];
+        return it ? { ch: String(it.ch || ""), kw: String(it.kw || ""), count: 0, isRecent: false } : null;
+    }
+
+    function ensureSelectedVisible() {
+        if (selectedIdx < recentCount) {
+            emojiGrid.positionViewAtBeginning();
+        } else {
+            emojiGrid.positionViewAtIndex(selectedIdx - recentCount, GridView.Contain);
+        }
+    }
+
+    function moveSelectionHorizontal(delta) {
+        if (combinedCount === 0) return;
+        hoveredCh = "";
+        hoveredKw = "";
+        selectedIdx = Math.max(0, Math.min(combinedCount - 1, selectedIdx + delta));
+        ensureSelectedVisible();
+    }
+
+    function moveSelectionVertical(dir) {
+        if (combinedCount === 0) return;
+        hoveredCh = "";
+        hoveredKw = "";
+        const idx = Math.max(0, Math.min(combinedCount - 1, selectedIdx));
+        if (dir > 0) {
+            if (idx < recentCount) {
+                const next = idx + cols;
+                if (next < recentCount) {
+                    selectedIdx = next;
+                } else if (items.length > 0) {
+                    const col = idx % cols;
+                    selectedIdx = recentCount + Math.min(items.length - 1, col);
+                }
+            } else {
+                const gridIdx = idx - recentCount;
+                selectedIdx = recentCount + Math.min(items.length - 1, gridIdx + cols);
+            }
+        } else {
+            if (idx < recentCount) {
+                selectedIdx = Math.max(0, idx - cols);
+            } else {
+                const gridIdx = idx - recentCount;
+                if (gridIdx >= cols) {
+                    selectedIdx = recentCount + (gridIdx - cols);
+                } else if (recentCount > 0) {
+                    const col = gridIdx;
+                    const lastRecRowStart = Math.floor((recentCount - 1) / cols) * cols;
+                    const target = lastRecRowStart + col;
+                    if (target < recentCount) {
+                        selectedIdx = target;
+                    } else if (lastRecRowStart > 0) {
+                        selectedIdx = target - cols;
+                    } else {
+                        selectedIdx = recentCount - 1;
+                    }
+                }
+            }
+        }
+        ensureSelectedVisible();
     }
 
     function flushPendingPaste() {
@@ -220,10 +296,8 @@ LayerWindow {
     }
 
     function pickCurrent() {
-        if (items.length === 0) return;
-        const idx = Math.max(0, Math.min(items.length - 1, selectedIdx));
-        const it = items[idx];
-        if (it && it.ch) pickEmoji(String(it.ch), true);
+        const it = currentSelectedItem();
+        if (it && it.ch) pickEmoji(it.ch, true);
     }
 
     Component.onCompleted: {
@@ -478,27 +552,23 @@ LayerWindow {
                         Keys.onReturnPressed: event => { event.accepted = true; if (!event.isAutoRepeat) emojiWin.pickCurrent(); }
                         Keys.onEnterPressed: event => { event.accepted = true; if (!event.isAutoRepeat) emojiWin.pickCurrent(); }
                         Keys.onRightPressed: {
-                            if (emojiWin.items.length > 0 && cursorPosition === text.length) {
-                                emojiWin.selectedIdx = Math.min(emojiWin.items.length - 1, emojiWin.selectedIdx + 1);
-                                emojiGrid.positionViewAtIndex(emojiWin.selectedIdx, GridView.Contain);
+                            if (emojiWin.combinedCount > 0 && cursorPosition === text.length) {
+                                emojiWin.moveSelectionHorizontal(1);
                             }
                         }
                         Keys.onLeftPressed: {
-                            if (emojiWin.items.length > 0 && cursorPosition === 0) {
-                                emojiWin.selectedIdx = Math.max(0, emojiWin.selectedIdx - 1);
-                                emojiGrid.positionViewAtIndex(emojiWin.selectedIdx, GridView.Contain);
+                            if (emojiWin.combinedCount > 0 && cursorPosition === 0) {
+                                emojiWin.moveSelectionHorizontal(-1);
                             }
                         }
                         Keys.onDownPressed: {
-                            if (emojiWin.items.length > 0) {
-                                emojiWin.selectedIdx = Math.min(emojiWin.items.length - 1, emojiWin.selectedIdx + emojiWin.cols);
-                                emojiGrid.positionViewAtIndex(emojiWin.selectedIdx, GridView.Contain);
+                            if (emojiWin.combinedCount > 0) {
+                                emojiWin.moveSelectionVertical(1);
                             }
                         }
                         Keys.onUpPressed: {
-                            if (emojiWin.items.length > 0) {
-                                emojiWin.selectedIdx = Math.max(0, emojiWin.selectedIdx - emojiWin.cols);
-                                emojiGrid.positionViewAtIndex(emojiWin.selectedIdx, GridView.Contain);
+                            if (emojiWin.combinedCount > 0) {
+                                emojiWin.moveSelectionVertical(-1);
                             }
                         }
 
@@ -588,9 +658,11 @@ LayerWindow {
                         model: recentModel
                         delegate: Item {
                             id: recCell
+                            required property int index
                             required property string ch
                             required property string kw
                             required property int count
+                            readonly property bool isSel: emojiWin.showRecentSection && emojiWin.selectedIdx === index
                             width: Math.floor((card.width - 32) / emojiWin.cols)
                             height: 38
 
@@ -598,9 +670,15 @@ LayerWindow {
                                 anchors.fill: parent
                                 anchors.margins: 2
                                 radius: 10
-                                color: Theme.alpha(Theme.fgSurface, 0.08)
-                                opacity: recM.containsMouse ? 1.0 : 0.0
-                                Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+                                color: recCell.isSel ? Theme.primaryContainer : "transparent"
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 10
+                                    color: Theme.alpha(Theme.fgSurface, 0.08)
+                                    opacity: (!recCell.isSel && recM.containsMouse) ? 1.0 : 0.0
+                                    Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+                                }
                             }
 
                             Text {
@@ -618,6 +696,7 @@ LayerWindow {
                                 cursorShape: Qt.PointingHandCursor
                                 onEntered: {
                                     Core.playSound("hover", 0);
+                                    emojiWin.selectedIdx = recCell.index;
                                     emojiWin.hoveredCh = recCell.ch;
                                     emojiWin.hoveredKw = (recCell.count > 0 ? ("Used " + recCell.count + "× · ") : "") + recCell.kw;
                                 }
@@ -654,7 +733,7 @@ LayerWindow {
                     id: cell
                     required property var modelData
                     required property int index
-                    readonly property bool isSel: emojiWin.selectedIdx === index
+                    readonly property bool isSel: emojiWin.selectedIdx === (emojiWin.recentCount + index)
                     width: emojiGrid.cellWidth
                     height: emojiGrid.cellHeight
 
@@ -688,7 +767,7 @@ LayerWindow {
                         cursorShape: Qt.PointingHandCursor
                         onEntered: {
                             Core.playSound("hover", 0);
-                            emojiWin.selectedIdx = cell.index;
+                            emojiWin.selectedIdx = emojiWin.recentCount + cell.index;
                             emojiWin.hoveredCh = String((cell.modelData && cell.modelData.ch) || "");
                             emojiWin.hoveredKw = String((cell.modelData && cell.modelData.kw) || "");
                         }
@@ -718,13 +797,19 @@ LayerWindow {
                 spacing: 8
 
                 Text {
-                    text: emojiWin.hoveredCh || (emojiWin.items[emojiWin.selectedIdx] ? String(emojiWin.items[emojiWin.selectedIdx].ch) : "")
+                    text: {
+                        if (emojiWin.hoveredCh) return emojiWin.hoveredCh;
+                        const it = emojiWin.currentSelectedItem();
+                        return it ? it.ch : "";
+                    }
                     font.pixelSize: 15
                 }
                 Text {
                     Layout.fillWidth: true
                     text: {
-                        const kw = emojiWin.hoveredKw || (emojiWin.items[emojiWin.selectedIdx] ? String(emojiWin.items[emojiWin.selectedIdx].kw) : "");
+                        if (emojiWin.hoveredKw) return emojiWin.hoveredKw;
+                        const it = emojiWin.currentSelectedItem();
+                        const kw = it ? ((it.isRecent && it.count > 0 ? ("Used " + it.count + "× · ") : "") + it.kw) : "";
                         return kw.length > 0 ? kw : (emojiWin.hasWtype ? "Click or press Enter to insert" : "Click or press Enter to copy");
                     }
                     color: Theme.fgSurfaceVariant
