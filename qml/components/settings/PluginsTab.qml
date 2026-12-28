@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Effects
 import "../../theme"
 
 ColumnLayout {
@@ -7,6 +8,23 @@ ColumnLayout {
     spacing: 16
 
     readonly property var pluginsRoot: Core.plugins || ({})
+    readonly property var catalogRoot: Core.pluginCatalog || ({})
+    readonly property var catalogItems: (catalogRoot.items !== undefined && catalogRoot.items !== null) ? catalogRoot.items : []
+    readonly property var catalogErrors: (catalogRoot.errors !== undefined && catalogRoot.errors !== null) ? catalogRoot.errors : []
+    property string activeView: "installed" // "installed" | "discover"
+    property string discoverQuery: ""
+    readonly property var filteredCatalog: {
+        const q = discoverQuery.trim().toLowerCase();
+        if (q.length === 0) return catalogItems;
+        const out = [];
+        for (let i = 0; i < catalogItems.length; i++) {
+            const it = catalogItems[i];
+            if (!it) continue;
+            const hay = (String(it.id || "") + " " + String(it.name || "") + " " + String(it.description || "") + " " + (it.tags || []).join(" ")).toLowerCase();
+            if (hay.indexOf(q) !== -1) out.push(it);
+        }
+        return out;
+    }
     readonly property var pluginsCfg: (Core.config && Core.config.plugins) ? Core.config.plugins : ({})
     readonly property var pluginItemsMap: pluginsRoot.items || ({})
     readonly property var pluginList: {
@@ -122,6 +140,58 @@ ColumnLayout {
 
         Rectangle {
             Layout.preferredHeight: 32
+            Layout.preferredWidth: openDirTxt.implicitWidth + 20
+            radius: 16
+            color: openDirMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+            Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+            Text {
+                id: openDirTxt
+                anchors.centerIn: parent
+                text: "Open folder"
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
+
+            MouseArea {
+                id: openDirMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Core.dispatch("plugin.openDir", {})
+            }
+        }
+
+        Rectangle {
+            Layout.preferredHeight: 32
+            Layout.preferredWidth: clearCacheTxt.implicitWidth + 20
+            radius: 16
+            color: clearCacheMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+            Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+            Text {
+                id: clearCacheTxt
+                anchors.centerIn: parent
+                text: "Clear cache"
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
+
+            MouseArea {
+                id: clearCacheMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Core.dispatch("plugin.clearCache", {})
+            }
+        }
+
+        Rectangle {
+            Layout.preferredHeight: 32
             Layout.preferredWidth: reloadTxt.implicitWidth + 24
             radius: 16
             color: reloadMouse.containsMouse ? Theme.primary : Theme.primaryContainer
@@ -147,8 +217,262 @@ ColumnLayout {
         }
     }
 
+    // Installed vs Discover switcher
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+
+        Repeater {
+            model: [
+                { id: "installed", label: "Installed (" + root.pluginList.length + ")" },
+                { id: "discover", label: "Discover (" + root.catalogItems.length + ")" }
+            ]
+            delegate: Rectangle {
+                required property var modelData
+                readonly property bool selected: root.activeView === modelData.id
+                Layout.preferredHeight: 30
+                Layout.preferredWidth: tabTxt.implicitWidth + 24
+                radius: 15
+                color: selected ? Theme.primaryContainer : (tabMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                Text {
+                    id: tabTxt
+                    anchors.centerIn: parent
+                    text: modelData.label
+                    color: selected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    font.weight: selected ? Font.DemiBold : Font.Medium
+                }
+
+                MouseArea {
+                    id: tabMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        root.activeView = modelData.id;
+                        if (modelData.id === "discover" && root.catalogItems.length === 0) {
+                            Core.dispatch("plugin.catalog.refresh", { force: false });
+                        }
+                    }
+                }
+            }
+        }
+
+        Item { Layout.fillWidth: true }
+
+        Rectangle {
+            visible: root.activeView === "discover"
+            Layout.preferredHeight: 30
+            Layout.preferredWidth: refCatTxt.implicitWidth + 20
+            radius: 15
+            color: refCatMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+            Text {
+                id: refCatTxt
+                anchors.centerIn: parent
+                text: "Refresh catalog"
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+                font.weight: Font.Medium
+            }
+            MouseArea {
+                id: refCatMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Core.dispatch("plugin.catalog.refresh", { force: true })
+            }
+        }
+    }
+
+    // Discover view
+    ColumnLayout {
+        visible: root.activeView === "discover"
+        Layout.fillWidth: true
+        spacing: 12
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 34
+            radius: 17
+            color: Theme.surfaceContainerHigh
+            border.width: 1
+            border.color: discoverSearch.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.35)
+
+            TextInput {
+                id: discoverSearch
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                verticalAlignment: Text.AlignVCenter
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 12
+                clip: true
+                text: root.discoverQuery
+                onTextChanged: root.discoverQuery = text
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: discoverSearch.text.length === 0
+                    text: "Search plugins by name, id, or tag…"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                }
+            }
+        }
+
+        SettingCard {
+            visible: root.filteredCatalog.length === 0
+            Text {
+                text: root.catalogErrors.length > 0 ? "Could not load catalog" : "No catalog plugins found"
+                color: root.catalogErrors.length > 0 ? Theme.error : Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 13
+                font.weight: Font.Medium
+            }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: root.catalogErrors.length > 0
+                    ? root.catalogErrors.join("\n")
+                    : "Click Refresh catalog to fetch plugins from AngelCMHxD/expd-plugins."
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+            }
+        }
+
+        Repeater {
+            model: root.filteredCatalog
+            delegate: SettingCard {
+                id: dCard
+                required property var modelData
+                readonly property string iconUrl: String(modelData.iconUrl || "")
+                readonly property bool iconTint: modelData.iconTint !== false
+                readonly property bool installed: Boolean(modelData.installed)
+                readonly property bool updateAvailable: Boolean(modelData.updateAvailable)
+                readonly property bool compatible: modelData.compatible !== false
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    Rectangle {
+                        visible: dCard.iconUrl.length > 0
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        radius: 10
+                        color: Theme.surfaceContainerHigh
+
+                        Image {
+                            id: dIconImg
+                            anchors.centerIn: parent
+                            width: 20
+                            height: 20
+                            visible: dCard.iconUrl.startsWith("file://") && !(dCard.iconTint && dCard.iconUrl.toLowerCase().endsWith(".svg"))
+                            source: dCard.iconUrl.startsWith("file://") ? dCard.iconUrl : ""
+                            sourceSize.width: 40
+                            sourceSize.height: 40
+                            fillMode: Image.PreserveAspectFit
+                        }
+
+                        MultiEffect {
+                            anchors.fill: dIconImg
+                            source: dIconImg
+                            visible: dCard.iconUrl.startsWith("file://") && dCard.iconTint && dCard.iconUrl.toLowerCase().endsWith(".svg")
+                            colorization: 1.0
+                            colorizationColor: Theme.fgSurface
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        RowLayout {
+                            spacing: 8
+                            Text {
+                                text: String(dCard.modelData.name || dCard.modelData.id || "")
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 14
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                text: "v" + String(dCard.modelData.version || "")
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontMono
+                                font.pixelSize: 11
+                            }
+                            Text {
+                                visible: String(dCard.modelData.author || "").length > 0
+                                text: "by " + String(dCard.modelData.author || "")
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: String(dCard.modelData.description || "")
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.preferredHeight: 28
+                        Layout.preferredWidth: actTxt.implicitWidth + 18
+                        radius: 14
+                        opacity: dCard.compatible ? 1.0 : 0.45
+                        color: dCard.installed && !dCard.updateAvailable
+                            ? Theme.surfaceContainerHigh
+                            : (actMouse.containsMouse ? Theme.primary : Theme.primaryContainer)
+
+                        Text {
+                            id: actTxt
+                            anchors.centerIn: parent
+                            text: !dCard.compatible
+                                ? "API v" + String(dCard.modelData.pluginApiMinver || "?")
+                                : (dCard.updateAvailable ? "Update" : (dCard.installed ? "Remove" : "Install"))
+                            color: dCard.installed && !dCard.updateAvailable
+                                ? Theme.fgSurface
+                                : (actMouse.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer)
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+
+                        MouseArea {
+                            id: actMouse
+                            anchors.fill: parent
+                            enabled: dCard.compatible
+                            hoverEnabled: true
+                            cursorShape: dCard.compatible ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                if (dCard.installed && !dCard.updateAvailable) {
+                                    Core.dispatch("plugin.catalog.remove", { pluginId: String(dCard.modelData.id || "") });
+                                } else {
+                                    Core.dispatch("plugin.catalog.install", { pluginId: String(dCard.modelData.id || "") });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     SettingCard {
-        visible: root.pluginList.length === 0
+        visible: root.activeView === "installed" && root.pluginList.length === 0
         Text {
             text: "No plugins found"
             color: Theme.fgSurface
@@ -172,6 +496,7 @@ ColumnLayout {
         delegate: SettingCard {
             id: pCard
             required property var modelData
+            visible: root.activeView === "installed"
             readonly property string pid: String(modelData.id || "")
             readonly property string status: String(modelData.status || "disabled")
             readonly property bool isEnabled: Boolean(modelData.enabled)
@@ -182,6 +507,22 @@ ColumnLayout {
             readonly property var schema: modelData.configSchema || ({})
             readonly property var sKeys: root.schemaKeys(schema)
             readonly property string iconSpec: String(modelData.icon || "")
+            readonly property bool iconTint: modelData.iconTint !== false
+            readonly property var logsList: (modelData.logs !== undefined && modelData.logs !== null) ? modelData.logs : []
+            property bool showLogs: false
+            readonly property string runtimeError: {
+                const errs = [];
+                if (String(modelData.dataError || "").length > 0) errs.push(String(modelData.dataError));
+                for (let i = 0; i < barSlots.length; i++) {
+                    const e = String(barSlots[i].error || "");
+                    if (e.length > 0 && errs.indexOf(e) === -1) errs.push("bar:" + barSlots[i].id + " — " + e);
+                }
+                for (let i = 0; i < widgetSlots.length; i++) {
+                    const e = String(widgetSlots[i].error || "");
+                    if (e.length > 0 && errs.indexOf(e) === -1) errs.push("widget:" + widgetSlots[i].id + " — " + e);
+                }
+                return errs.join("\n");
+            }
 
             RowLayout {
                 Layout.fillWidth: true
@@ -195,12 +536,23 @@ ColumnLayout {
                     color: Theme.surfaceContainerHigh
 
                     Image {
+                        id: fileIconImg
                         anchors.centerIn: parent
                         width: 20
                         height: 20
-                        visible: pCard.iconSpec.startsWith("file://")
+                        visible: pCard.iconSpec.startsWith("file://") && !(pCard.iconTint && pCard.iconSpec.toLowerCase().endsWith(".svg"))
                         source: pCard.iconSpec.startsWith("file://") ? pCard.iconSpec : ""
+                        sourceSize.width: 40
+                        sourceSize.height: 40
                         fillMode: Image.PreserveAspectFit
+                    }
+
+                    MultiEffect {
+                        anchors.fill: fileIconImg
+                        source: fileIconImg
+                        visible: pCard.iconSpec.startsWith("file://") && pCard.iconTint && pCard.iconSpec.toLowerCase().endsWith(".svg")
+                        colorization: 1.0
+                        colorizationColor: Theme.fgSurface
                     }
 
                     Image {
@@ -258,6 +610,30 @@ ColumnLayout {
                         color: Theme.fgSurfaceVariant
                         font.family: Theme.fontSans
                         font.pixelSize: 11
+                    }
+                }
+
+                Rectangle {
+                    visible: pCard.logsList.length > 0
+                    Layout.preferredHeight: 28
+                    Layout.preferredWidth: logsTxt.implicitWidth + 14
+                    radius: 14
+                    color: pCard.showLogs ? Theme.primaryContainer : (logsMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    Text {
+                        id: logsTxt
+                        anchors.centerIn: parent
+                        text: "Logs (" + pCard.logsList.length + ")"
+                        color: pCard.showLogs ? Theme.fgPrimaryContainer : Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                    MouseArea {
+                        id: logsMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pCard.showLogs = !pCard.showLogs
                     }
                 }
 
@@ -322,15 +698,47 @@ ColumnLayout {
                 }
             }
 
-            // Error banner if manifest/path validation failed
+            // Error banner if manifest/path validation failed or runtime dataSource errored
             Text {
-                visible: String(pCard.modelData.error || "").length > 0
+                visible: String(pCard.modelData.error || "").length > 0 || pCard.runtimeError.length > 0
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: String(pCard.modelData.error || "")
+                text: {
+                    const parts = [];
+                    if (String(pCard.modelData.error || "").length > 0) parts.push(String(pCard.modelData.error));
+                    if (pCard.runtimeError.length > 0) parts.push(pCard.runtimeError);
+                    return parts.join("\n");
+                }
                 color: Theme.error
                 font.family: Theme.fontMono
                 font.pixelSize: 11
+            }
+
+            // Collapsible per-plugin log viewer
+            Rectangle {
+                visible: pCard.showLogs && pCard.logsList.length > 0
+                Layout.fillWidth: true
+                implicitHeight: Math.min(180, logsBody.implicitHeight + 16)
+                radius: 10
+                color: Theme.surfaceContainerHighest
+                clip: true
+
+                Flickable {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    contentHeight: logsBody.implicitHeight
+                    clip: true
+
+                    Text {
+                        id: logsBody
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        text: pCard.logsList.join("\n")
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                    }
+                }
             }
 
             // Declared slot chips
