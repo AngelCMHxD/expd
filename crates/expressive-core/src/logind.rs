@@ -66,6 +66,29 @@ pub async fn lock_session() -> anyhow::Result<()> {
     Ok(())
 }
 
+pub async fn logout_session() -> anyhow::Result<()> {
+    if let Ok(sid) = std::env::var("XDG_SESSION_ID")
+        && !sid.trim().is_empty()
+    {
+        let status = tokio::process::Command::new("loginctl")
+            .args(["terminate-session", sid.trim()])
+            .status()
+            .await;
+        if status.is_ok_and(|s| s.success()) {
+            return Ok(());
+        }
+    }
+    if let Ok(user) = std::env::var("USER")
+        && !user.trim().is_empty()
+    {
+        let _ = tokio::process::Command::new("loginctl")
+            .args(["terminate-user", user.trim()])
+            .status()
+            .await;
+    }
+    Ok(())
+}
+
 async fn acquire_sleep_inhibitor(conn: &Connection) -> Option<OwnedFd> {
     let reply = conn
         .call_method(

@@ -32,17 +32,13 @@ ColumnLayout {
         || !scrollHorizontal
     readonly property bool evdevDenied: Boolean(snd.evdevPermissionDenied)
     readonly property int evdevCount: Number(snd.evdevDeviceCount || 0)
+    readonly property bool inputGroupConfigured: Boolean(snd.inputGroupConfigured)
+    readonly property bool inputGroupGranting: Boolean(snd.inputGroupGranting)
+    readonly property string inputGroupError: String(snd.inputGroupError || "")
     readonly property var customPacks: snd.customPacks || []
-    property bool cmdCopied: false
     property double _lastPreviewMs: 0
     property bool _scrollDirPreviewUp: true
     property int _scrollSpinStep: 0
-
-    Timer {
-        id: copiedReset
-        interval: 1600
-        onTriggered: root.cmdCopied = false
-    }
 
     Timer {
         id: scrollSpinTimer
@@ -196,79 +192,112 @@ ColumnLayout {
     Rectangle {
         visible: root.evdevDenied
         Layout.fillWidth: true
-        implicitHeight: permCol.implicitHeight + 24
+        implicitHeight: permRow.implicitHeight + 24
         radius: 18
         color: Theme.alpha(Theme.primaryContainer, 0.42)
         border.width: 1
         border.color: Theme.alpha(Theme.primary, 0.4)
 
-        ColumnLayout {
-            id: permCol
+        RowLayout {
+            id: permRow
             anchors.fill: parent
             anchors.margins: 12
-            spacing: 8
+            spacing: 12
 
-            Text {
+            ColumnLayout {
                 Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: "Global keyboard & mouse sounds require read access to /dev/input/event*. Shell UI sounds still work normally."
-                color: Theme.fgSurface
-                font.family: Theme.fontSans
-                font.pixelSize: 12
-            }
+                spacing: 4
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                Rectangle {
+                Text {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 30
-                    radius: 10
-                    color: Theme.surfaceContainer
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left
-                        anchors.leftMargin: 10
-                        text: "sudo usermod -aG input $USER"
-                        color: Theme.primary
-                        font.family: Theme.fontMono
-                        font.pixelSize: 11
-                    }
+                    wrapMode: Text.WordWrap
+                    text: root.inputGroupConfigured
+                        ? "Added to the input group. Log out and back in for global keyboard & mouse sounds to take effect."
+                        : "Global keyboard & mouse sounds require read access to /dev/input/event* (input group). Shell UI sounds still work normally."
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
                 }
 
-                Rectangle {
-                    Layout.preferredHeight: 30
-                    Layout.preferredWidth: cpyLbl.implicitWidth + 20
-                    radius: 15
-                    color: root.cmdCopied ? Theme.primary : Theme.surfaceContainerHigh
+                Text {
+                    Layout.fillWidth: true
+                    visible: !root.inputGroupConfigured && root.inputGroupError.length > 0
+                    wrapMode: Text.WordWrap
+                    text: root.inputGroupError
+                    color: Theme.error
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                }
+            }
+
+            Rectangle {
+                Layout.preferredHeight: 32
+                Layout.preferredWidth: permBtnRow.implicitWidth + 22
+                radius: 16
+                color: root.inputGroupGranting
+                    ? Theme.surfaceContainerHighest
+                    : (permBtnM.containsMouse ? Qt.lighter(Theme.primary, 1.06) : Theme.primary)
+                scale: (!root.inputGroupGranting && permBtnM.pressed) ? 0.96 : 1.0
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                RowLayout {
+                    id: permBtnRow
+                    anchors.centerIn: parent
+                    spacing: 6
+
+                    Canvas {
+                        id: permSpin
+                        visible: root.inputGroupGranting
+                        Layout.preferredWidth: 13
+                        Layout.preferredHeight: 13
+                        property color col: Theme.primary
+                        onColChanged: requestPaint()
+                        onVisibleChanged: if (visible) requestPaint()
+                        Component.onCompleted: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d");
+                            ctx.clearRect(0, 0, width, height);
+                            ctx.strokeStyle = col;
+                            ctx.lineWidth = 1.8;
+                            ctx.lineCap = "round";
+                            ctx.beginPath();
+                            ctx.arc(width / 2, height / 2, 4.5, 0, Math.PI * 1.45, false);
+                            ctx.stroke();
+                        }
+                        RotationAnimation on rotation {
+                            from: 0; to: 360; duration: 850
+                            loops: Animation.Infinite
+                            running: permSpin.visible
+                        }
+                    }
+
                     Text {
-                        id: cpyLbl
-                        anchors.centerIn: parent
-                        text: root.cmdCopied ? "Copied" : "Copy command"
-                        color: root.cmdCopied ? Theme.fgPrimary : Theme.fgSurface
+                        text: root.inputGroupGranting
+                            ? "Configuring…"
+                            : (root.inputGroupConfigured ? "Log out" : "Configure")
+                        color: root.inputGroupGranting ? Theme.fgSurface : Theme.fgPrimary
                         font.family: Theme.fontSans
                         font.pixelSize: 11
                         font.weight: Font.DemiBold
                     }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            Core.copyToClipboard("sudo usermod -aG input $USER");
-                            root.cmdCopied = true;
-                            copiedReset.restart();
-                            Core.playSound("settingsButton", 0);
+                }
+
+                MouseArea {
+                    id: permBtnM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: !root.inputGroupGranting
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: {
+                        Core.playSound("settingsButton", 0);
+                        if (root.inputGroupConfigured) {
+                            Core.dispatch("session.logout", {});
+                        } else {
+                            Core.dispatch("sounds.grantInputAccess", {});
                         }
                     }
                 }
-            }
-
-            Text {
-                text: "Log out and back in after running this command so the new group membership takes effect."
-                color: Theme.fgSurfaceVariant
-                font.family: Theme.fontSans
-                font.pixelSize: 10
             }
         }
     }

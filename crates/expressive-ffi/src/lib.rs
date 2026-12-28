@@ -267,7 +267,43 @@ fn sounds_scroll_json(s: &expressive_core::config::ScrollSoundConfig) -> Value {
     })
 }
 
-fn sounds_status_json(st: &expressive_core::sounds::SoundsStatus) -> Value {
+fn current_username() -> Option<String> {
+    let raw = std::env::var("USER").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn user_in_input_group_etc() -> bool {
+    let Some(user) = current_username() else {
+        return false;
+    };
+    let Ok(content) = std::fs::read_to_string("/etc/group") else {
+        return false;
+    };
+    for line in content.lines() {
+        let mut parts = line.split(':');
+        if parts.next() == Some("input")
+            && let Some(members) = parts.nth(2)
+            && members.split(',').any(|m| m.trim() == user)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn sounds_status_json_with(
+    st: &expressive_core::sounds::SoundsStatus,
+    granting: bool,
+    error: &str,
+) -> Value {
     json!({
         "evdevAvailable": st.evdev_available,
         "evdevPermissionDenied": st.evdev_permission_denied,
@@ -276,7 +312,14 @@ fn sounds_status_json(st: &expressive_core::sounds::SoundsStatus) -> Value {
         "streamRunning": st.stream_running,
         "mutedByFullscreen": st.muted_by_fullscreen,
         "mutedByDnd": st.muted_by_dnd,
+        "inputGroupConfigured": user_in_input_group_etc(),
+        "inputGroupGranting": granting,
+        "inputGroupError": error,
     })
+}
+
+fn sounds_status_json(st: &expressive_core::sounds::SoundsStatus) -> Value {
+    sounds_status_json_with(st, false, "")
 }
 
 fn has_bin(bin: &str) -> bool {
@@ -3359,6 +3402,61 @@ pub extern "C" fn es_core_dispatch(
         "session.poweroff" => {
             h.spawn(async {
                 let _ = logind::poweroff_system().await;
+            });
+        }
+        "session.logout" => {
+            h.spawn(async {
+                let _ = logind::logout_session().await;
+            });
+        }
+        "sounds.grantInputAccess" => {
+            let Some(user) = current_username() else {
+                let st = core.sounds.status_snapshot();
+                core.sink.emit(
+                    "sounds",
+                    &sounds_status_json_with(&st, false, "Could not determine current username"),
+                );
+                return;
+            };
+            let sink = core.sink;
+            let sounds = Arc::clone(&core.sounds);
+            sink.emit(
+                "sounds",
+                &sounds_status_json_with(&sounds.status_snapshot(), true, ""),
+            );
+            h.spawn(async move {
+                let out = tokio::process::Command::new("pkexec")
+                    .args(["usermod", "-aG", "input", &user])
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .output()
+                    .await;
+                let st = sounds.status_snapshot();
+                match out {
+                    Ok(o) if o.status.success() => {
+                        sink.emit("sounds", &sounds_status_json_with(&st, false, ""));
+                    }
+                    Ok(o) => {
+                        let stderr = String::from_utf8_lossy(&o.stderr);
+                        let stdout = String::from_utf8_lossy(&o.stdout);
+                        let msg = expressive_core::deps::extract_install_error(
+                            o.status.code(),
+                            &stderr,
+                            &stdout,
+                        );
+                        sink.emit("sounds", &sounds_status_json_with(&st, false, &msg));
+                    }
+                    Err(err) => {
+                        sink.emit(
+                            "sounds",
+                            &sounds_status_json_with(
+                                &st,
+                                false,
+                                &format!("Failed to launch pkexec: {err}"),
+                            ),
+                        );
+                    }
+                }
             });
         }
         _ => {}
