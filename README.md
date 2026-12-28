@@ -6,26 +6,26 @@ A Material 3 Expressive (Android 17 Desktop / Googlebook OS inspired) Wayland de
 
 ## Install
 
-### Arch Linux (recommended)
+### Quick install (recommended)
 
-**Prebuilt binary (`expd-bin`, fastest):**
+Auto-detects your distro and architecture (`arch`, `fedora`, `ubuntu-26.04` x86_64/arm64, `debian-trixie`, `opensuse-tumbleweed`), falls back to the self-contained **AppImage** on older/other x86_64 distros, verifies SHA-256, sets up shell completions + `PATH`, and offers to install missing runtime dependencies:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/AngelCMHxD/expd/main/install.sh | bash
+```
+
+You can also download release tarballs or the portable AppImage manually from [GitHub Releases](https://github.com/AngelCMHxD/expd/releases).
+
+### Arch Linux (PKGBUILD)
+
+For a `pacman`-tracked install using the prebuilt binary (`expd-bin`):
 
 ```sh
 curl -sLO https://raw.githubusercontent.com/AngelCMHxD/expd/main/packaging/arch/expd-bin/PKGBUILD
 makepkg -si
 ```
 
-You can also build the tagged release (`packaging/arch/expd/PKGBUILD`) or latest `main` (`packaging/arch/expd-git/PKGBUILD`).
-
-### Prebuilt binaries (other distros)
-
-Quick install script (auto-detects your distro/arch, falls back to portable AppImage):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/AngelCMHxD/expd/main/install.sh | bash
-```
-
-Or download a release tarball (`arch`, `fedora`, `ubuntu-26.04` x86_64/arm64, `debian-trixie`, `opensuse-tumbleweed`) or the portable **AppImage** manually from [GitHub Releases](https://github.com/AngelCMHxD/expd/releases).
+Source PKGBUILDs are also available for the tagged release (`packaging/arch/expd/PKGBUILD`) and latest `main` (`packaging/arch/expd-git/PKGBUILD`).
 
 ### Build from source
 
