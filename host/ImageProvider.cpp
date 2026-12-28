@@ -35,18 +35,34 @@ static QImage loadFileScaled(const QString &path, const QSize &requestedSize)
     return reader.read();
 }
 
+static QMutex g_iconCacheMutex;
+static QHash<QString, QImage> g_iconCache;
+static QString g_activeIconTheme;
+
+void ExpressiveImageProvider::setActiveIconTheme(const QString &themeName)
+{
+    QMutexLocker lock(&g_iconCacheMutex);
+    g_activeIconTheme = themeName;
+    g_iconCache.clear();
+}
+
+void ExpressiveImageProvider::clearIconCache()
+{
+    QMutexLocker lock(&g_iconCacheMutex);
+    g_iconCache.clear();
+}
+
 // QIcon / QPixmap are only safe on the GUI thread. Qt Quick calls requestImage() from its
 // QQuickPixmapReader worker thread, so theme icons are rasterized on the GUI thread (blocking
 // hop) and memoized to keep subsequent lookups lock-cheap.
 static QImage themeIconOnGuiThread(const QString &name, int target)
 {
-    static QMutex cacheMutex;
-    static QHash<QString, QImage> cache;
-    const QString key = name + QLatin1Char('@') + QString::number(target);
+    QString key;
     {
-        QMutexLocker lock(&cacheMutex);
-        const auto it = cache.constFind(key);
-        if (it != cache.constEnd()) {
+        QMutexLocker lock(&g_iconCacheMutex);
+        key = g_activeIconTheme + QLatin1Char('|') + name + QLatin1Char('@') + QString::number(target);
+        const auto it = g_iconCache.constFind(key);
+        if (it != g_iconCache.constEnd()) {
             return it.value();
         }
     }
@@ -70,8 +86,8 @@ static QImage themeIconOnGuiThread(const QString &name, int target)
 
     // Only memoize found icons so newly installed app/theme icons appear without restarting expd.
     if (!result.isNull()) {
-        QMutexLocker lock(&cacheMutex);
-        cache.insert(key, result);
+        QMutexLocker lock(&g_iconCacheMutex);
+        g_iconCache.insert(key, result);
     }
     return result;
 }
@@ -98,7 +114,9 @@ QImage ExpressiveImageProvider::requestImage(
 )
 {
     QImage img;
-    const QString decoded = QUrl::fromPercentEncoding(id.toUtf8());
+    const qsizetype qIdx = id.indexOf(QLatin1Char('?'));
+    const QString rawId = (qIdx >= 0) ? id.left(qIdx) : id;
+    const QString decoded = QUrl::fromPercentEncoding(rawId.toUtf8());
 
     if (decoded.startsWith(QLatin1String("tray/")) || decoded.startsWith(QLatin1String("notif/"))) {
         if (m_bridge && m_bridge->rawCore()) {

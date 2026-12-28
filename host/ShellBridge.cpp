@@ -1,11 +1,15 @@
 #include "ShellBridge.h"
+#include "ImageProvider.h"
 
 #include <QClipboard>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QScreen>
+#include <QSet>
+#include <QTextStream>
 #include <QPainter>
 #include <QPainterPath>
 #include <QProcess>
@@ -19,12 +23,17 @@
 #ifdef __linux__
 #include <malloc.h>
 #endif
+#include <algorithm>
 #include <cmath>
 
 ShellBridge::ShellBridge(bool sideBySide, QObject *parent)
     : QObject(parent)
     , m_sideBySide(sideBySide)
 {
+    m_systemIconTheme = QIcon::themeName();
+    m_systemFallbackIconTheme = QIcon::fallbackThemeName();
+    m_appliedIconTheme = m_systemIconTheme;
+    ExpressiveImageProvider::setActiveIconTheme(m_appliedIconTheme);
 }
 
 ShellBridge::~ShellBridge()
@@ -83,6 +92,7 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
         emit paletteChanged();
     } else if (topic == "config") {
         m_config = doc.object().toVariantMap();
+        applyIconTheme(m_config.value(QStringLiteral("iconTheme")).toString().trimmed());
         emit configChanged();
     } else if (topic == "deps") {
         m_deps = doc.object().toVariantMap();
@@ -249,6 +259,147 @@ QString ShellBridge::resolveIcon(const QString &appId) const
         return QString::fromUtf8(buf);
     }
     return {};
+}
+
+void ShellBridge::applyIconTheme(const QString &themeName)
+{
+    const QString effective = themeName.isEmpty() ? m_systemIconTheme : themeName;
+    if (effective == m_appliedIconTheme) {
+        return;
+    }
+    m_appliedIconTheme = effective;
+
+    if (themeName.isEmpty()) {
+        QIcon::setThemeName(m_systemIconTheme);
+        QIcon::setFallbackThemeName(m_systemFallbackIconTheme);
+    } else {
+        QIcon::setThemeName(themeName);
+        if (themeName == QLatin1String("hicolor")) {
+            QIcon::setFallbackThemeName(QStringLiteral("hicolor"));
+        } else {
+            QIcon::setFallbackThemeName(m_systemFallbackIconTheme);
+        }
+    }
+
+    ExpressiveImageProvider::setActiveIconTheme(effective);
+    ++m_iconThemeRev;
+    emit iconThemeRevChanged();
+}
+
+QVariantList ShellBridge::availableIconThemes() const
+{
+    QStringList searchDirs = QIcon::themeSearchPaths();
+    const QString home = QDir::homePath();
+    const QStringList extraDirs = {
+        home + QStringLiteral("/.local/share/icons"),
+        home + QStringLiteral("/.icons"),
+        QStringLiteral("/usr/local/share/icons"),
+        QStringLiteral("/usr/share/icons"),
+        QStringLiteral("/var/lib/flatpak/exports/share/icons"),
+    };
+    for (const QString &d : extraDirs) {
+        if (!searchDirs.contains(d)) {
+            searchDirs.append(d);
+        }
+    }
+
+    QSet<QString> seen;
+    struct ThemeEntry {
+        QString id;
+        QString name;
+        QString comment;
+    };
+    QList<ThemeEntry> entries;
+
+    for (const QString &base : searchDirs) {
+        QDir baseDir(base);
+        if (!baseDir.exists()) {
+            continue;
+        }
+        const QStringList subdirs = baseDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QString &dirName : subdirs) {
+            if (seen.contains(dirName) || dirName == QLatin1String("default")) {
+                continue;
+            }
+            const QString indexPath = baseDir.filePath(dirName + QStringLiteral("/index.theme"));
+            QFile file(indexPath);
+            if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                continue;
+            }
+
+            bool inHeader = false;
+            QString displayName;
+            QString comment;
+            QString directories;
+            QTextStream ts(&file);
+            while (!ts.atEnd()) {
+                const QString line = ts.readLine().trimmed();
+                if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) {
+                    continue;
+                }
+                if (line.startsWith(QLatin1Char('['))) {
+                    if (inHeader) {
+                        break;
+                    }
+                    inHeader = (line == QLatin1String("[Icon Theme]"));
+                    continue;
+                }
+                if (!inHeader) {
+                    continue;
+                }
+                if (line.startsWith(QLatin1String("Name=")) && displayName.isEmpty()) {
+                    displayName = line.mid(5).trimmed();
+                } else if (line.startsWith(QLatin1String("Comment=")) && comment.isEmpty()) {
+                    comment = line.mid(8).trimmed();
+                } else if (line.startsWith(QLatin1String("Directories=")) && directories.isEmpty()) {
+                    directories = line.mid(12).trimmed();
+                }
+            }
+
+            // Skip cursor-only or stub themes without icon directories
+            if (directories.isEmpty()) {
+                continue;
+            }
+            seen.insert(dirName);
+            entries.append({
+                dirName,
+                displayName.isEmpty() ? dirName : displayName,
+                comment,
+            });
+        }
+    }
+
+    std::sort(entries.begin(), entries.end(), [](const ThemeEntry &a, const ThemeEntry &b) {
+        if (a.id == QLatin1String("hicolor") && b.id != QLatin1String("hicolor")) return false;
+        if (b.id == QLatin1String("hicolor") && a.id != QLatin1String("hicolor")) return true;
+        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
+
+    QVariantList out;
+    QVariantMap sysEntry;
+    sysEntry.insert(QStringLiteral("id"), QString());
+    sysEntry.insert(
+        QStringLiteral("name"),
+        m_systemIconTheme.isEmpty()
+            ? QStringLiteral("System default")
+            : QStringLiteral("System default (%1)").arg(m_systemIconTheme)
+    );
+    sysEntry.insert(QStringLiteral("comment"), QStringLiteral("Follow Qt/desktop icon theme"));
+    out.append(sysEntry);
+
+    for (const ThemeEntry &e : entries) {
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), e.id);
+        m.insert(
+            QStringLiteral("name"),
+            e.id == QLatin1String("hicolor")
+                ? QStringLiteral("Hicolor (App originals)")
+                : e.name
+        );
+        m.insert(QStringLiteral("comment"), e.comment);
+        out.append(m);
+    }
+    return out;
 }
 
 void ShellBridge::copyToClipboard(const QString &text) const
