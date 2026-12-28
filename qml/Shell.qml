@@ -49,6 +49,10 @@ QtObject {
     property var pluginPopupSpec: null
     property var barTipWin: null
     property var bottomWin: null
+    property string requestedBottomScreen: ""
+    property string lastPointerScreen: ""
+    property string _lastFocusKey: ""
+    property var extraDocks: []
     property var settingsWin: null
     property var captureWins: []
     property QtObject captureSession: QtObject {
@@ -140,9 +144,187 @@ QtObject {
         shellRoot.lockWins = created;
     }
 
+    function hasScreenName(name) {
+        if (!name || name.length === 0) return false;
+        const screens = Qt.application.screens || [];
+        for (let i = 0; i < screens.length; i++) {
+            if (screens[i] && String(screens[i].name || "") === name) return true;
+        }
+        return false;
+    }
+
+    function focusedOutputName() {
+        const umb = Core.umbriel || ({});
+        if (umb.focusedOutput && String(umb.focusedOutput).length > 0) {
+            return String(umb.focusedOutput);
+        }
+        const wins = umb.windows || [];
+        for (let i = 0; i < wins.length; i++) {
+            const w = wins[i];
+            if (w && w.active && w.focused && w.output) {
+                return String(w.output);
+            }
+        }
+        const wss = umb.workspaces || [];
+        for (let i = 0; i < wss.length; i++) {
+            const ws = wss[i];
+            if (ws && ws.focused && ws.output) {
+                return String(ws.output);
+            }
+        }
+        return "";
+    }
+
+    function notePointerScreen(name) {
+        const s = name ? String(name) : "";
+        if (s.length > 0 && hasScreenName(s)) {
+            shellRoot.lastPointerScreen = s;
+        }
+    }
+
+    function preferredBottomOutput() {
+        if (hasScreenName(shellRoot.lastPointerScreen)) {
+            return shellRoot.lastPointerScreen;
+        }
+        const fo = shellRoot.focusedOutputName();
+        if (hasScreenName(fo)) {
+            return fo;
+        }
+        return shellRoot.primaryScreenName();
+    }
+
+    function primaryScreenName() {
+        const screens = Qt.application.screens || [];
+        if (screens.length === 0) return "";
+        const pi = findPrimaryScreenIndex(screens);
+        return (screens[pi] && screens[pi].name) ? String(screens[pi].name) : "";
+    }
+
+    function syncBottomDock(screenName) {
+        const desired = (screenName && screenName.length > 0) ? String(screenName) : primaryScreenName();
+        if (shellRoot.bottomDock && shellRoot.bottomDock.targetScreenName === desired) {
+            return;
+        }
+        const prev = shellRoot.bottomDock;
+        shellRoot.bottomDock = null;
+        if (prev) prev.destroy();
+        const props = {
+            bottomOverlayOpen: Qt.binding(() =>
+                shellRoot.activeOverlay === "launcher"
+                || shellRoot.activeOverlay === "wallpapers"
+                || shellRoot.activeOverlay === "session"
+            ),
+            suppressHover: Qt.binding(() => Core.sideBySide && shellRoot.isTopShade)
+        };
+        if (desired.length > 0) {
+            props.targetScreenName = desired;
+        }
+        const obj = createLazy("components/BottomDock.qml", props);
+        if (obj) {
+            obj.toggleLauncher.connect(() => {
+                if (desired.length > 0) shellRoot.requestedBottomScreen = desired;
+                shellRoot.toggleOverlay("launcher");
+            });
+            obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX));
+            shellRoot.bottomDock = obj;
+        }
+    }
+
+    function syncExtraDocks() {
+        const wantAll = Boolean(Core.config && Core.config.dockAllMonitors);
+        const screens = Qt.application.screens || [];
+        const primaryIdx = findPrimaryScreenIndex(screens);
+        const desired = [];
+        if (wantAll && screens.length > 1) {
+            for (let i = 0; i < screens.length; i++) {
+                if (i === primaryIdx) continue;
+                const scr = screens[i];
+                if (scr && scr.name) desired.push(String(scr.name));
+            }
+        }
+        const cur = extraDocks || [];
+        const same = cur.length === desired.length && cur.every((d, idx) => d && d.targetScreenName === desired[idx]);
+        if (same) return;
+        for (let i = 0; i < cur.length; i++) {
+            if (cur[i]) cur[i].destroy();
+        }
+        const created = [];
+        for (let i = 0; i < desired.length; i++) {
+            const scrName = desired[i];
+            const obj = createLazy("components/BottomDock.qml", {
+                targetScreenName: scrName,
+                bottomOverlayOpen: Qt.binding(() =>
+                    shellRoot.activeOverlay === "launcher"
+                    || shellRoot.activeOverlay === "wallpapers"
+                    || shellRoot.activeOverlay === "session"
+                ),
+                suppressHover: Qt.binding(() => Core.sideBySide && shellRoot.isTopShade)
+            });
+            if (obj) {
+                obj.toggleLauncher.connect(() => {
+                    shellRoot.requestedBottomScreen = scrName;
+                    shellRoot.toggleOverlay("launcher");
+                });
+                obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX));
+                created.push(obj);
+            }
+        }
+        extraDocks = created;
+    }
+
     Component.onCompleted: {
         if (Core.lockState && Core.lockState.locked) {
             shellRoot.ensureLockScreens();
+        }
+        shellRoot.syncBottomDock("");
+        Qt.callLater(shellRoot.syncExtraDocks);
+    }
+
+    property Connections _dockMonitorConn: Connections {
+        target: Core
+        function onConfigChanged() {
+            shellRoot.syncExtraDocks();
+            if (Boolean(Core.config && Core.config.dockAllMonitors)) {
+                shellRoot.syncBottomDock("");
+            }
+        }
+    }
+
+    property Connections _screensMonitorConn: Connections {
+        target: Qt.application
+        function onScreensChanged() {
+            if (shellRoot.lastPointerScreen.length > 0 && !shellRoot.hasScreenName(shellRoot.lastPointerScreen)) {
+                shellRoot.lastPointerScreen = "";
+            }
+            if (shellRoot.bottomDock && !shellRoot.hasScreenName(shellRoot.bottomDock.targetScreenName)) {
+                shellRoot.syncBottomDock("");
+            }
+            shellRoot.syncExtraDocks();
+        }
+    }
+
+    property Connections _umbrielFocusConn: Connections {
+        target: Core
+        function onUmbrielChanged() {
+            const umb = Core.umbriel || ({});
+            const fo = shellRoot.focusedOutputName();
+            if (!fo || fo.length === 0) return;
+            const winId = umb.focusedWindowId ? String(umb.focusedWindowId) : "";
+            const wsId = umb.focusedWorkspaceId ? String(umb.focusedWorkspaceId) : "";
+            // Ignore transient window-focus drops caused by our own exclusive overlay grabbing keyboard focus.
+            if (shellRoot.activeOverlay.length > 0 && winId.length === 0
+                && shellRoot._lastFocusKey.startsWith(fo + "|" + wsId + "|")) {
+                return;
+            }
+            const key = fo + "|" + wsId + "|" + winId;
+            if (key !== shellRoot._lastFocusKey) {
+                shellRoot._lastFocusKey = key;
+                shellRoot.lastPointerScreen = fo;
+                Core.resetPointerMotionBudget();
+            }
+        }
+        function onPointerScreenActivated(screenName) {
+            shellRoot.notePointerScreen(screenName);
         }
     }
     property var osdWin: null
@@ -362,7 +544,22 @@ QtObject {
 
     function toggleOverlay(name) {
         if (menuWin) menuWin.closeMenu();
-        activeOverlay = (activeOverlay === name) ? "" : name;
+        if (activeOverlay === name) {
+            if (isBottomOverlayName(name)
+                && requestedBottomScreen.length > 0
+                && bottomWin
+                && (bottomWin.targetScreenName || primaryScreenName()) !== requestedBottomScreen) {
+                const nextScreen = requestedBottomScreen;
+                activeOverlay = "";
+                requestedBottomScreen = nextScreen;
+                activeOverlay = name;
+                return;
+            }
+            requestedBottomScreen = "";
+            activeOverlay = "";
+            return;
+        }
+        activeOverlay = name;
     }
 
     function showBarTooltip(text, anchorX, fromBottom, barH) {
@@ -439,6 +636,7 @@ QtObject {
     }
 
     function closeOverlay() {
+        requestedBottomScreen = "";
         activeOverlay = "";
     }
 
@@ -473,8 +671,31 @@ QtObject {
         }
 
         if (isBottomOverlayName(activeOverlay)) {
+            let targetOut = shellRoot.requestedBottomScreen;
+            shellRoot.requestedBottomScreen = "";
+            const lmon = (Core.config && Core.config.launcherMonitor) ? String(Core.config.launcherMonitor) : "primary";
+            if (!targetOut) {
+                targetOut = (lmon === "active") ? shellRoot.preferredBottomOutput() : shellRoot.primaryScreenName();
+            }
+            if (!targetOut || !shellRoot.hasScreenName(targetOut)) {
+                targetOut = shellRoot.primaryScreenName();
+            }
+            const curOut = bottomWin ? (bottomWin.targetScreenName || shellRoot.primaryScreenName()) : "";
+            if (bottomWin && targetOut && curOut !== targetOut) {
+                bottomWin.destroy();
+                bottomWin = null;
+            }
+            // Recreate single dock on the same monitor as the launcher/bottom overlay
+            // (wlr-layer-shell binds wl_output at surface creation time).
+            if (!Boolean(Core.config && Core.config.dockAllMonitors) && targetOut && targetOut.length > 0) {
+                shellRoot.syncBottomDock(targetOut);
+            }
             if (!bottomWin) {
-                const obj = createLazy("components/BottomMorphShade.qml", { activeOverlay: activeOverlay });
+                const props = { activeOverlay: activeOverlay };
+                if (targetOut && targetOut.length > 0) {
+                    props.targetScreenName = targetOut;
+                }
+                const obj = createLazy("components/BottomMorphShade.qml", props);
                 if (obj) {
                     obj.requestClose.connect(() => shellRoot.closeOverlay());
                     obj.requestOpenOverlay.connect(name => shellRoot.openOverlay(name));
@@ -482,8 +703,13 @@ QtObject {
                     obj.requestCapture.connect(mode => shellRoot.openCapture(mode));
                     obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX));
                     obj.closedDone.connect(() => {
-                        if (shellRoot.bottomWin === obj) shellRoot.bottomWin = null;
+                        const isCurrent = (shellRoot.bottomWin === obj);
+                        if (isCurrent) shellRoot.bottomWin = null;
                         obj.destroy();
+                        // Return single dock back to the primary screen after overlay closes
+                        if (isCurrent && !shellRoot.bottomWin && !Boolean(Core.config && Core.config.dockAllMonitors)) {
+                            shellRoot.syncBottomDock("");
+                        }
                         Core.trimHeap();
                     });
                     bottomWin = obj;
@@ -628,14 +854,7 @@ QtObject {
         onTooltipDismissed: immediate => shellRoot.hideBarTooltip(immediate)
     }
 
-    property BottomDock bottomDock: BottomDock {
-        bottomOverlayOpen: shellRoot.activeOverlay === "launcher"
-            || shellRoot.activeOverlay === "wallpapers"
-            || shellRoot.activeOverlay === "session"
-        suppressHover: Core.sideBySide && shellRoot.isTopShade
-        onToggleLauncher: shellRoot.toggleOverlay("launcher")
-        onRequestAppMenu: (appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX)
-    }
+    property var bottomDock: null
 
     property DesktopWidgets desktopWidgets: DesktopWidgets {
         onDesktopMenuRequested: (x, y) => shellRoot.openDesktopMenu(x, y)
@@ -666,26 +885,7 @@ QtObject {
             emojiWin.closeAnimated();
             return;
         }
-        let targetOut = "";
-        const umb = Core.umbriel || ({});
-        const wins = umb.windows || [];
-        for (let i = 0; i < wins.length; i++) {
-            const w = wins[i];
-            if (w && w.active && w.focused && w.output) {
-                targetOut = String(w.output);
-                break;
-            }
-        }
-        if (targetOut.length === 0) {
-            const wss = umb.workspaces || [];
-            for (let i = 0; i < wss.length; i++) {
-                const ws = wss[i];
-                if (ws && ws.focused && ws.output) {
-                    targetOut = String(ws.output);
-                    break;
-                }
-            }
-        }
+        const targetOut = shellRoot.focusedOutputName();
         const obj = createLazy("components/EmojiPickerPopup.qml", targetOut.length > 0 ? { targetScreenName: targetOut } : {});
         if (obj) {
             obj.closedDone.connect(() => {

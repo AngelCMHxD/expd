@@ -197,6 +197,8 @@ fn config_json(c: &ShellConfig) -> Value {
         "trayIconSize": c.bar.tray_icon_size,
         "kbAlwaysShow": c.bar.kb_always_show,
         "sortByUsage": c.launcher.sort_by_usage,
+        "launcherMonitor": c.launcher.monitor_mode,
+        "dockAllMonitors": c.dock.all_monitors,
         "launchCounts": c.launcher.launch_counts,
         "wallpaperDir": c.wallpaper.dir,
         "wallpaperTransition": c.wallpaper.transition,
@@ -425,6 +427,9 @@ fn umbriel_json(st: &UmbrielState) -> Value {
     let has_fullscreen = st.windows.iter().any(|w| w.fullscreen && w.visible);
 
     json!({
+        "focusedOutput": st.focused_output(),
+        "focusedWindowId": st.focused_window_id(),
+        "focusedWorkspaceId": st.focused_workspace_id(),
         "workspaces": workspaces,
         "scratchpads": scratchpads,
         "windows": windows,
@@ -2463,6 +2468,14 @@ fn es_core_dispatch_inner(
                 }
                 if let Some(v) = payload.get("sortByUsage").and_then(Value::as_bool) {
                     c.launcher.sort_by_usage = v;
+                }
+                if let Some(v) = payload.get("launcherMonitor").and_then(Value::as_str)
+                    && (v == "primary" || v == "active")
+                {
+                    c.launcher.monitor_mode = v.to_string();
+                }
+                if let Some(v) = payload.get("dockAllMonitors").and_then(Value::as_bool) {
+                    c.dock.all_monitors = v;
                 }
                 if let Some(v) = payload.get("wallpaperDir").and_then(Value::as_str)
                     && !v.trim().is_empty()

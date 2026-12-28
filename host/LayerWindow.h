@@ -1,6 +1,8 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QMargins>
+#include <QPointF>
 #include <QQmlParserStatus>
 #include <QQuickWindow>
 #include <QRect>
@@ -8,6 +10,8 @@
 #include <QScreen>
 #include <QString>
 #include <QVariantList>
+
+class ShellBridge;
 
 class LayerWindow : public QQuickWindow, public QQmlParserStatus
 {
@@ -38,7 +42,9 @@ class LayerWindow : public QQuickWindow, public QQmlParserStatus
 
 public:
     explicit LayerWindow(QWindow *parent = nullptr);
-    ~LayerWindow() override = default;
+    ~LayerWindow() override;
+
+    static void setPointerBridge(ShellBridge *bridge);
 
     void classBegin() override {}
     void componentComplete() override;
@@ -105,6 +111,9 @@ protected:
 private:
     void applyLayerShell();
     void applyMask();
+    QScreen *resolvedScreen() const;
+    QString resolvedScreenName() const;
+    QString adjacentScreenForExit() const;
 
     bool m_layerVisible = false;
     bool m_anchorTop = false;
@@ -127,4 +136,9 @@ private:
     QRect m_maskRect;
     QVariantList m_maskRects;
     bool m_complete = false;
+
+    bool m_hasLastPointerPos = false;
+    QPointF m_lastPointerPos;
+    QPointF m_lastPointerDelta;
+    QElapsedTimer m_lastMoveTimer;
 };

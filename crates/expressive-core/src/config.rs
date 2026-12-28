@@ -234,6 +234,7 @@ pub struct DockConfig {
     pub mode: String,
     /// `"none"`, `"name"`, or `"window"`
     pub tooltips: String,
+    pub all_monitors: bool,
     pub pinned_apps: Vec<String>,
 }
 
@@ -255,6 +256,7 @@ pub struct WallpaperConfig {
 #[serde(default)]
 pub struct LauncherConfig {
     pub sort_by_usage: bool,
+    pub monitor_mode: String,
     pub launch_counts: HashMap<String, u32>,
 }
 
@@ -565,6 +567,7 @@ impl Default for DockConfig {
         Self {
             mode: "popup".to_string(),
             tooltips: "name".to_string(),
+            all_monitors: false,
             pinned_apps: vec![
                 "helium".to_string(),
                 "dev.zed.Zed".to_string(),
@@ -595,6 +598,7 @@ impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
             sort_by_usage: true,
+            monitor_mode: "primary".to_string(),
             launch_counts: HashMap::new(),
         }
     }

@@ -10,7 +10,42 @@ ColumnLayout {
     readonly property var cfg: Core.config || ({})
     readonly property string dockMode: String(cfg.dockMode || "popup")
     readonly property string dockTooltips: String(cfg.dockTooltips || "name")
+    readonly property bool dockAllMonitors: Boolean(cfg.dockAllMonitors)
+    readonly property string launcherMonitor: String(cfg.launcherMonitor || "primary")
     readonly property var pinnedApps: cfg.pinnedApps || []
+
+    component TogglePill: Rectangle {
+        id: tp
+        property bool checked: false
+        signal toggled()
+
+        Layout.preferredWidth: 46
+        Layout.preferredHeight: 26
+        radius: 13
+        color: checked ? Theme.primary : Theme.surfaceContainerHighest
+        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+        Rectangle {
+            width: 20
+            height: 20
+            radius: 10
+            y: 3
+            x: tp.checked ? 23 : 3
+            color: tp.checked ? Theme.fgPrimary : Theme.fgSurfaceVariant
+            Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 } }
+            Behavior on color { ColorAnimation { duration: Motion.fast } }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+                const next = !tp.checked;
+                tp.toggled();
+                Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+            }
+        }
+    }
 
     component SettingCard: Rectangle {
         default property alias body: col.data
@@ -141,6 +176,84 @@ ColumnLayout {
                         onClicked: {
                             Core.playSound("settingsButton", 0);
                             Core.dispatch("config.set", { dockTooltips: modelData.id });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SettingCard {
+        Text {
+            text: "Multi-monitor"
+            color: Theme.fgSurface
+            font.family: Theme.fontSans
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                spacing: 1
+                Text {
+                    text: "Show dock on all monitors"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: "Spawn the taskbar on secondary displays as well as the primary screen"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+            }
+            Item { Layout.fillWidth: true }
+            TogglePill {
+                checked: root.dockAllMonitors
+                onToggled: Core.dispatch("config.set", { dockAllMonitors: !root.dockAllMonitors })
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            ColumnLayout {
+                spacing: 1
+                Text {
+                    text: "Launcher monitor"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: "Open launcher on the primary screen or follow your active monitor"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+            }
+            Item { Layout.fillWidth: true }
+            Repeater {
+                model: [{ id: "primary", label: "Primary" }, { id: "active", label: "Active monitor" }]
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool sel: root.launcherMonitor === modelData.id
+                    Layout.preferredHeight: 28; Layout.preferredWidth: lmTxt.implicitWidth + 18; radius: 14
+                    color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                    Text { id: lmTxt; anchors.centerIn: parent; text: modelData.label; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: sel ? Font.DemiBold : Font.Medium }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            Core.playSound("settingsButton", 0);
+                            Core.dispatch("config.set", { launcherMonitor: modelData.id });
                         }
                     }
                 }

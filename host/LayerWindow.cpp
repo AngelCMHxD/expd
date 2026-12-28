@@ -1,10 +1,26 @@
 #include "LayerWindow.h"
+#include "ShellBridge.h"
 
 #include <LayerShellQt/Window>
+#include <QEnterEvent>
 #include <QEvent>
 #include <QGuiApplication>
+#include <QMouseEvent>
 #include <QPlatformSurfaceEvent>
+#include <QPointer>
 #include <QResizeEvent>
+
+#include <algorithm>
+#include <cmath>
+
+namespace {
+QPointer<ShellBridge> s_pointerBridge;
+}
+
+void LayerWindow::setPointerBridge(ShellBridge *bridge)
+{
+    s_pointerBridge = bridge;
+}
 
 LayerWindow::LayerWindow(QWindow *parent)
     : QQuickWindow(parent)
@@ -26,6 +42,113 @@ LayerWindow::LayerWindow(QWindow *parent)
             if (m_maskEnabled) applyMask();
         }
     });
+}
+
+LayerWindow::~LayerWindow()
+{
+    if (s_pointerBridge) {
+        s_pointerBridge->noteLayerDestroyed(this);
+    }
+}
+
+QScreen *LayerWindow::resolvedScreen() const
+{
+    if (!m_targetScreenName.isEmpty()) {
+        for (QScreen *s : QGuiApplication::screens()) {
+            if (s && s->name() == m_targetScreenName) {
+                return s;
+            }
+        }
+    }
+    return screen();
+}
+
+QString LayerWindow::resolvedScreenName() const
+{
+    if (!m_targetScreenName.isEmpty()) {
+        return m_targetScreenName;
+    }
+    if (QScreen *s = screen()) {
+        return s->name();
+    }
+    return {};
+}
+
+QString LayerWindow::adjacentScreenForExit() const
+{
+    if (!m_hasLastPointerPos || !m_lastMoveTimer.isValid() || m_lastMoveTimer.elapsed() >= 200) {
+        return {};
+    }
+    const auto screens = QGuiApplication::screens();
+    if (screens.size() <= 1) {
+        return {};
+    }
+    QScreen *cur = resolvedScreen();
+    if (!cur) {
+        return {};
+    }
+    const QRect curGeo = cur->geometry();
+    const double w = static_cast<double>(width());
+    const double h = static_cast<double>(height());
+    if (w <= 0.0 || h <= 0.0 || !curGeo.isValid()) {
+        return {};
+    }
+
+    const double lx = m_lastPointerPos.x();
+    const double ly = m_lastPointerPos.y();
+    const double dx = m_lastPointerDelta.x();
+    const double dy = m_lastPointerDelta.y();
+
+    const bool touchesLeft = m_anchorLeft && m_marginLeft == 0
+        && (m_exclusiveZone != 0 || w >= curGeo.width() - 1);
+    const bool touchesRight = m_anchorRight && m_marginRight == 0
+        && (m_exclusiveZone != 0 || w >= curGeo.width() - 1);
+    const bool touchesTop = m_anchorTop && m_marginTop == 0
+        && (m_exclusiveZone != 0 || h >= curGeo.height() - 1);
+    const bool touchesBottom = m_anchorBottom && m_marginBottom == 0
+        && (m_exclusiveZone != 0 || h >= curGeo.height() - 1);
+
+    double screenLocalX = lx;
+    if (!touchesLeft) {
+        screenLocalX = touchesRight
+            ? (curGeo.width() - w + lx)
+            : ((curGeo.width() - w) * 0.5 + lx);
+    }
+    double screenLocalY = ly;
+    if (!touchesTop) {
+        screenLocalY = touchesBottom
+            ? (curGeo.height() - h + ly)
+            : ((curGeo.height() - h) * 0.5 + ly);
+    }
+    const int sx = std::clamp(static_cast<int>(std::lround(screenLocalX)), 0, std::max(0, curGeo.width() - 1));
+    const int sy = std::clamp(static_cast<int>(std::lround(screenLocalY)), 0, std::max(0, curGeo.height() - 1));
+
+    auto findAt = [&](const QPoint &pt) -> QString {
+        for (QScreen *other : screens) {
+            if (other && other != cur && other->geometry().contains(pt)) {
+                return other->name();
+            }
+        }
+        return {};
+    };
+
+    if (touchesLeft && dx < -0.5 && lx <= 120.0 && (lx + dx * 2.5) <= 2.0) {
+        const QString hit = findAt(QPoint(curGeo.x() - 2, curGeo.y() + sy));
+        if (!hit.isEmpty()) return hit;
+    }
+    if (touchesRight && dx > 0.5 && lx >= (w - 120.0) && (lx + dx * 2.5) >= (w - 2.0)) {
+        const QString hit = findAt(QPoint(curGeo.x() + curGeo.width() + 2, curGeo.y() + sy));
+        if (!hit.isEmpty()) return hit;
+    }
+    if (touchesTop && dy < -0.5 && ly <= 120.0 && (ly + dy * 2.5) <= 2.0) {
+        const QString hit = findAt(QPoint(curGeo.x() + sx, curGeo.y() - 2));
+        if (!hit.isEmpty()) return hit;
+    }
+    if (touchesBottom && dy > 0.5 && ly >= (h - 120.0) && (ly + dy * 2.5) >= (h - 2.0)) {
+        const QString hit = findAt(QPoint(curGeo.x() + sx, curGeo.y() + curGeo.height() + 2));
+        if (!hit.isEmpty()) return hit;
+    }
+    return {};
 }
 
 void LayerWindow::componentComplete()
@@ -54,15 +177,84 @@ void LayerWindow::setLayerVisible(bool v)
 
 bool LayerWindow::event(QEvent *ev)
 {
-    if (ev->type() == QEvent::PlatformSurface) {
+    switch (ev->type()) {
+    case QEvent::PlatformSurface: {
         auto *surfaceEv = static_cast<QPlatformSurfaceEvent *>(ev);
         if (surfaceEv->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated) {
             applyLayerShell();
             applyMask();
         }
-    } else if (ev->type() == QEvent::Show) {
+        break;
+    }
+    case QEvent::Show:
         applyLayerShell();
         applyMask();
+        break;
+    case QEvent::Enter:
+        if (auto *enterEv = static_cast<QEnterEvent *>(ev)) {
+            m_lastPointerPos = enterEv->position();
+            m_hasLastPointerPos = true;
+            m_lastPointerDelta = QPointF(0.0, 0.0);
+            m_lastMoveTimer.invalidate();
+            if (s_pointerBridge) {
+                s_pointerBridge->noteLayerPointerEnter(this, resolvedScreenName());
+            }
+        }
+        break;
+    case QEvent::MouseMove:
+        if (auto *mouseEv = static_cast<QMouseEvent *>(ev)) {
+            const QPointF pos = mouseEv->position();
+            double movedPx = 0.0;
+            if (m_hasLastPointerPos) {
+                const QPointF delta = pos - m_lastPointerPos;
+                if (!delta.isNull()) {
+                    m_lastPointerDelta = delta;
+                    m_lastMoveTimer.restart();
+                    movedPx = std::hypot(delta.x(), delta.y());
+                }
+            }
+            m_lastPointerPos = pos;
+            m_hasLastPointerPos = true;
+            if (s_pointerBridge) {
+                s_pointerBridge->noteLayerPointerMotion(this, resolvedScreenName(), movedPx);
+            }
+        }
+        break;
+    case QEvent::MouseButtonPress:
+        if (auto *mouseEv = static_cast<QMouseEvent *>(ev)) {
+            m_lastPointerPos = mouseEv->position();
+            m_hasLastPointerPos = true;
+        }
+        if (s_pointerBridge) {
+            s_pointerBridge->noteLayerPointerClick(this, resolvedScreenName());
+        }
+        break;
+    case QEvent::Wheel:
+    case QEvent::TouchBegin:
+        if (s_pointerBridge) {
+            s_pointerBridge->noteLayerPointerClick(this, resolvedScreenName());
+        }
+        break;
+    case QEvent::Leave: {
+        const QString predicted = isVisible() ? adjacentScreenForExit() : QString();
+        m_hasLastPointerPos = false;
+        m_lastPointerDelta = QPointF(0.0, 0.0);
+        m_lastMoveTimer.invalidate();
+        if (s_pointerBridge) {
+            s_pointerBridge->noteLayerPointerLeave(this, predicted);
+        }
+        break;
+    }
+    case QEvent::Hide:
+        m_hasLastPointerPos = false;
+        m_lastPointerDelta = QPointF(0.0, 0.0);
+        m_lastMoveTimer.invalidate();
+        if (s_pointerBridge) {
+            s_pointerBridge->noteLayerPointerLeave(this, QString());
+        }
+        break;
+    default:
+        break;
     }
     return QQuickWindow::event(ev);
 }

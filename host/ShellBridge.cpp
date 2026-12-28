@@ -54,6 +54,80 @@ void ShellBridge::start()
     m_core = es_core_start(&ShellBridge::rustCallback, this);
 }
 
+void ShellBridge::resetPointerMotionBudget()
+{
+    m_needMotionToReclaim = true;
+    m_motionSinceReset = 0.0;
+}
+
+void ShellBridge::noteLayerPointerEnter(const void *win, const QString &screenName)
+{
+    if (screenName.isEmpty()) {
+        return;
+    }
+    m_hoveredLayerWin = win;
+    m_needMotionToReclaim = false;
+    m_motionSinceReset = 0.0;
+    m_lastPointerScreen = screenName;
+    emit pointerScreenActivated(screenName);
+}
+
+void ShellBridge::noteLayerPointerMotion(const void *win, const QString &screenName, double movedPx)
+{
+    if (screenName.isEmpty()) {
+        return;
+    }
+    m_hoveredLayerWin = win;
+    if (screenName != m_lastPointerScreen) {
+        m_needMotionToReclaim = false;
+        m_motionSinceReset = 0.0;
+        m_lastPointerScreen = screenName;
+        emit pointerScreenActivated(screenName);
+        return;
+    }
+    if (m_needMotionToReclaim && movedPx > 0.0) {
+        m_motionSinceReset += movedPx;
+        if (m_motionSinceReset >= 6.0) {
+            m_needMotionToReclaim = false;
+            m_motionSinceReset = 0.0;
+            emit pointerScreenActivated(screenName);
+        }
+    }
+}
+
+void ShellBridge::noteLayerPointerClick(const void *win, const QString &screenName)
+{
+    if (screenName.isEmpty()) {
+        return;
+    }
+    m_hoveredLayerWin = win;
+    m_needMotionToReclaim = false;
+    m_motionSinceReset = 0.0;
+    m_lastPointerScreen = screenName;
+    emit pointerScreenActivated(screenName);
+}
+
+void ShellBridge::noteLayerPointerLeave(const void *win, const QString &predictedScreenName)
+{
+    if (m_hoveredLayerWin == win) {
+        m_hoveredLayerWin = nullptr;
+    }
+    if (!predictedScreenName.isEmpty()
+        && (predictedScreenName != m_lastPointerScreen || m_needMotionToReclaim)) {
+        m_needMotionToReclaim = false;
+        m_motionSinceReset = 0.0;
+        m_lastPointerScreen = predictedScreenName;
+        emit pointerScreenActivated(predictedScreenName);
+    }
+}
+
+void ShellBridge::noteLayerDestroyed(const void *win)
+{
+    if (m_hoveredLayerWin == win) {
+        m_hoveredLayerWin = nullptr;
+    }
+}
+
 void ShellBridge::rustCallback(
     void *userData,
     const char *topicPtr,
