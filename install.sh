@@ -6,9 +6,40 @@ PREFIX="${PREFIX:-$HOME/.local}"
 VERSION="${EXPD_VERSION:-}"
 FORCE_APPIMAGE="${EXPD_APPIMAGE:-0}"
 
-info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
-err()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_RESET=$'\033[0m'
+    C_BOLD=$'\033[1m'
+    C_DIM=$'\033[2m'
+    C_ACCENT=$'\033[1;35m'
+    C_BLUE=$'\033[1;34m'
+    C_GREEN=$'\033[1;32m'
+    C_YELLOW=$'\033[1;33m'
+    C_RED=$'\033[1;31m'
+else
+    C_RESET="" C_BOLD="" C_DIM="" C_ACCENT="" C_BLUE="" C_GREEN="" C_YELLOW="" C_RED=""
+fi
+
+banner() {
+    printf '%s' "$C_ACCENT"
+    cat << 'EOF'
+                      _
+                     | |
+   _____  ___ __   __| |
+  / _ \ \/ / '_ \ / _` |
+ |  __/>  <| |_) | (_| |
+  \___/_/\_\ .__/ \__,_|
+           | |
+           |_|
+EOF
+    printf '%s  %sLightweight Wayland desktop shell installer%s\n\n' "$C_RESET" "$C_DIM" "$C_RESET"
+}
+
+info() { printf '%s▸%s %s\n' "$C_BLUE" "$C_RESET" "$*"; }
+ok()   { printf '%s✓%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+warn() { printf '%s!%s %s%s%s\n' "$C_YELLOW" "$C_RESET" "$C_YELLOW" "$*" "$C_RESET" >&2; }
+err()  { printf '%s✗%s %serror:%s %s\n' "$C_RED" "$C_RESET" "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
+
+banner
 
 need() {
     command -v "$1" >/dev/null 2>&1 || err "missing required command: $1"
@@ -90,7 +121,7 @@ verify_checksum() {
             if [ "$expected" != "$actual" ]; then
                 err "SHA-256 checksum mismatch for ${asset} (expected ${expected}, got ${actual})"
             fi
-            info "Verified SHA-256 checksum"
+            ok "Verified SHA-256 checksum"
         fi
     fi
 }
@@ -113,6 +144,7 @@ install_completions_from_dir() {
         install -Dm644 "${comp_dir}/_expd" \
             "${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions/_expd"
     fi
+    ok "Installed shell completions (fish, bash, zsh)"
 }
 
 if [ "$USE_APPIMAGE" -eq 1 ]; then
@@ -157,7 +189,13 @@ else
     fi
 fi
 
-info "Installed expd ${VERSION} to ${PREFIX}/bin/expd"
+printf '\n'
+ok "${C_BOLD}Installed expd ${VERSION}${C_RESET}"
+printf '  %sBinary:%s  %s/bin/expd\n' "$C_DIM" "$C_RESET" "$PREFIX"
+if [ "$USE_APPIMAGE" -eq 0 ]; then
+    printf '  %sQML:%s     %s/share/expd/qml\n' "$C_DIM" "$C_RESET" "$PREFIX"
+fi
+printf '  %sTarget:%s  %s (%s)\n' "$C_DIM" "$C_RESET" "$([ "$USE_APPIMAGE" -eq 1 ] && printf 'AppImage' || printf '%s' "$TARGET")" "$ARCH"
 
 # Ensure ${PREFIX}/bin is on PATH for the user's shell(s)
 BIN_DIR="${PREFIX}/bin"
@@ -169,7 +207,7 @@ case ":${PATH}:" in
         # Persist in Fish using universal fish_user_paths (takes effect in all Fish shells immediately)
         if command -v fish >/dev/null 2>&1; then
             if fish -c 'fish_add_path -U -- "$argv[1]"' -- "$BIN_DIR" 2>/dev/null; then
-                info "Added ${BIN_DIR} to Fish universal PATH (fish_user_paths)"
+                ok "Added ${BIN_DIR} to Fish universal PATH (fish_user_paths)"
             fi
         fi
 
@@ -185,7 +223,7 @@ case ":${PATH}:" in
                 fi
                 if [ "$ALREADY" -eq 0 ]; then
                     printf '\n# Added by expd installer\nexport PATH="%s:$PATH"\n' "$BIN_DIR" >> "$rc"
-                    info "Added ${BIN_DIR} to ${rc}"
+                    ok "Added ${BIN_DIR} to ${rc}"
                 fi
                 UPDATED_POSIX=1
             fi
@@ -193,17 +231,23 @@ case ":${PATH}:" in
         if [ "$UPDATED_POSIX" -eq 0 ] && [ "$SHELL_NAME" != "fish" ]; then
             if [ ! -f "$HOME/.profile" ] || ! grep -Fq "$BIN_DIR" "$HOME/.profile"; then
                 printf '\n# Added by expd installer\nexport PATH="%s:$PATH"\n' "$BIN_DIR" >> "$HOME/.profile"
-                info "Added ${BIN_DIR} to ~/.profile"
+                ok "Added ${BIN_DIR} to ~/.profile"
             fi
         fi
 
         case "$SHELL_NAME" in
             fish)
-                printf '\nFish PATH updated — `expd` should be available right away (or in a new Fish tab).\n'
+                printf '\n%sRun `expd` to start, or `expd --help` to see all commands.%s\n' "$C_DIM" "$C_RESET"
                 ;;
             *)
-                printf '\nRestart your shell (or run: export PATH="%s:$PATH") to use `expd`.\n' "$BIN_DIR"
+                printf '\n%sRestart your shell (or run: export PATH="%s:$PATH"), then run `expd`.%s\n' "$C_DIM" "$BIN_DIR" "$C_RESET"
                 ;;
         esac
+        ;;
+esac
+
+case ":${PATH}:" in
+    *":${BIN_DIR}:"*)
+        printf '\n%sRun `expd` to start, or `expd --help` to see all commands.%s\n' "$C_DIM" "$C_RESET"
         ;;
 esac
