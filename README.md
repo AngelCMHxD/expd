@@ -25,7 +25,7 @@ Quick install script (auto-detects your distro/arch, falls back to portable AppI
 curl -fsSL https://raw.githubusercontent.com/AngelCMHxD/expd/main/install.sh | bash
 ```
 
-Or download a release tarball (`arch`, `fedora`, `ubuntu-24.04` x86_64/arm64, `debian-trixie`, `opensuse-tumbleweed`) or the portable **AppImage** manually from [GitHub Releases](https://github.com/AngelCMHxD/expd/releases).
+Or download a release tarball (`arch`, `fedora`, `ubuntu-26.04` x86_64/arm64, `debian-trixie`, `opensuse-tumbleweed`) or the portable **AppImage** manually from [GitHub Releases](https://github.com/AngelCMHxD/expd/releases).
 
 ### Build from source
 

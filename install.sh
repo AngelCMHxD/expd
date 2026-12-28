@@ -57,9 +57,11 @@ case "$ARCH" in
 esac
 
 DISTRO="other"
+DISTRO_VER=""
 if [ -r /etc/os-release ]; then
     # shellcheck disable=SC1091
     . /etc/os-release
+    DISTRO_VER="${VERSION_ID:-}"
     ID_ALL=" $(printf '%s %s' "${ID:-}" "${ID_LIKE:-}" | tr '[:upper:]' '[:lower:]') "
     case "$ID_ALL" in
         *" arch "*|*" cachyos "*|*" endeavouros "*|*" manjaro "*|*" garuda "*|*" artix "*) DISTRO="arch" ;;
@@ -93,13 +95,21 @@ elif [ "$ARCH" = "x86_64" ]; then
     case "$DISTRO" in
         arch)     TARGET="arch-x86_64" ;;
         fedora)   TARGET="fedora-x86_64" ;;
-        ubuntu)   TARGET="ubuntu-24.04-x86_64" ;;
+        ubuntu)
+            UBUNTU_MAJOR="${DISTRO_VER%%.*}"
+            if [ -n "$UBUNTU_MAJOR" ] && [ "$UBUNTU_MAJOR" -ge 26 ] 2>/dev/null; then
+                TARGET="ubuntu-26.04-x86_64"
+            else
+                # Ubuntu 24.04 and older ship Qt < 6.5 (no QtQuick.Effects); use portable AppImage
+                USE_APPIMAGE=1
+            fi
+            ;;
         debian)   TARGET="debian-trixie-x86_64" ;;
         opensuse) TARGET="opensuse-tumbleweed-x86_64" ;;
         *)        USE_APPIMAGE=1 ;;
     esac
 elif [ "$ARCH" = "arm64" ]; then
-    TARGET="ubuntu-24.04-arm64"
+    TARGET="ubuntu-26.04-arm64"
 fi
 
 TMPDIR="$(mktemp -d)"

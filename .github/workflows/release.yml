@@ -26,13 +26,13 @@ jobs:
             runner: ubuntu-latest
             container: fedora:latest
             distro: fedora
-          - name: ubuntu-24.04-x86_64
-            runner: ubuntu-24.04
-            container: ""
+          - name: ubuntu-26.04-x86_64
+            runner: ubuntu-latest
+            container: ubuntu:26.04
             distro: ubuntu
-          - name: ubuntu-24.04-arm64
+          - name: ubuntu-26.04-arm64
             runner: ubuntu-24.04-arm
-            container: ""
+            container: ubuntu:26.04
             distro: ubuntu
           - name: debian-trixie-x86_64
             runner: ubuntu-latest
@@ -62,13 +62,14 @@ jobs:
             pipewire-devel pulseaudio-libs-devel pam-devel libxkbcommon-devel \
             curl tar gzip
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          printf '%s\n/usr/local/sbin\n/usr/local/bin\n/usr/sbin\n/usr/bin\n/sbin\n/bin\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies (Ubuntu / Debian)
         if: matrix.distro == 'ubuntu' || matrix.distro == 'debian'
         run: |
           SUDO=""
           if command -v sudo >/dev/null 2>&1; then SUDO="sudo"; fi
+          export DEBIAN_FRONTEND=noninteractive
           $SUDO apt-get update
           $SUDO apt-get install -y --no-install-recommends \
             build-essential git cmake ninja-build pkg-config libclang-dev ca-certificates curl \
@@ -87,7 +88,7 @@ jobs:
             qt6-base-devel qt6-declarative-devel qt6-svg-devel layer-shell-qt6-devel \
             pipewire-devel libpulse-devel pam-devel libxkbcommon-devel
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          printf '%s\n/usr/local/sbin\n/usr/local/bin\n/usr/sbin\n/usr/bin\n/sbin\n/bin\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -135,16 +136,20 @@ jobs:
   build-appimage:
     name: Build (AppImage x86_64)
     runs-on: ubuntu-24.04
+    container: debian:trixie
     steps:
       - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential git cmake ninja-build pkg-config libclang-dev curl file fuse3 \
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential git cmake ninja-build pkg-config libclang-dev ca-certificates curl file patchelf \
             qt6-base-dev qt6-declarative-dev libqt6svg6-dev liblayershellqtinterface-dev \
             qml6-module-qtquick qml6-module-qtquick-layouts qml6-module-qtquick-controls \
             qml6-module-qtquick-effects qml6-module-qtquick-window \
             libpipewire-0.3-dev libpulse-dev libpam0g-dev libxkbcommon-dev
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          printf '%s\n/usr/local/sbin\n/usr/local/bin\n/usr/sbin\n/usr/bin\n/sbin\n/bin\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Checkout repository
         uses: actions/checkout@v4
