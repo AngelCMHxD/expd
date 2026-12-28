@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Effects
+import ".."
 import "../../theme"
 
 ColumnLayout {
@@ -8,11 +9,140 @@ ColumnLayout {
     spacing: 16
 
     readonly property var pluginsRoot: Core.plugins || ({})
+    Component.onCompleted: {
+        if (catalogItems.length === 0) {
+            Core.dispatch("plugin.catalog.refresh", { force: false });
+        }
+    }
     readonly property var catalogRoot: Core.pluginCatalog || ({})
     readonly property var catalogItems: (catalogRoot.items !== undefined && catalogRoot.items !== null) ? catalogRoot.items : []
     readonly property var catalogErrors: (catalogRoot.errors !== undefined && catalogRoot.errors !== null) ? catalogRoot.errors : []
+    readonly property var catalogRegistries: (catalogRoot.registries !== undefined && catalogRoot.registries !== null) ? catalogRoot.registries : []
+    readonly property string officialCatalogUrl: String(catalogRoot.officialUrl || "")
+    property bool showCatalogManager: false
+    property string newCatalogUrl: ""
     property string activeView: "installed" // "installed" | "discover"
     property string discoverQuery: ""
+    property var selectedCatalogPlugin: null
+    property string selectedReadmeText: ""
+    property bool selectedReadmeLoading: false
+
+    function parseReadmeBlocks(md) {
+        if (!md) return [];
+        const lines = String(md).split(/\r?\n/);
+        const blocks = [];
+        let mdBuf = [];
+        let codeBuf = [];
+        let inCode = false;
+        const flushMd = () => {
+            const joined = mdBuf.join("\n").trim();
+            if (joined.length > 0) blocks.push({ kind: "html", content: root.renderReadmeHtml(joined) });
+            mdBuf = [];
+        };
+        for (let i = 0; i < lines.length; i++) {
+            const raw = lines[i];
+            if (raw.trim().startsWith("```")) {
+                if (!inCode) {
+                    flushMd();
+                    inCode = true;
+                    codeBuf = [];
+                } else {
+                    inCode = false;
+                    blocks.push({ kind: "code", content: codeBuf.join("\n") });
+                    codeBuf = [];
+                }
+                continue;
+            }
+            if (inCode) codeBuf.push(raw);
+            else mdBuf.push(raw);
+        }
+        if (inCode && codeBuf.length > 0) blocks.push({ kind: "code", content: codeBuf.join("\n") });
+        else flushMd();
+        return blocks;
+    }
+
+    readonly property var selectedReadmeBlocks: parseReadmeBlocks(selectedReadmeText)
+
+    function renderReadmeHtml(md) {
+        if (!md) return "";
+        const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const codeBg = String(Theme.surfaceContainerHigh);
+        const codeFg = String(Theme.primary);
+        const linkFg = String(Theme.primary);
+        const ruleCol = String(Theme.alpha(Theme.outlineVariant, 0.45));
+        const inlineFmt = (s) => esc(s)
+            .replace(/`([^`]+)`/g, "<span style=\"font-family:'" + Theme.fontMono + "',monospace;color:" + codeFg + ";font-weight:500;\">$1</span>")
+            .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+            .replace(/\*([^*]+)\*/g, "<i>$1</i>")
+            .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "<a href=\"$2\" style=\"color:" + linkFg + ";text-decoration:none;\">$1</a>");
+
+        const lines = String(md).split(/\r?\n/);
+        let out = "";
+        let inList = false;
+        let inCode = false;
+        let codeBuf = [];
+        for (let i = 0; i < lines.length; i++) {
+            const raw = lines[i];
+            if (raw.trim().startsWith("```")) {
+                if (inList) { out += "</ul>"; inList = false; }
+                if (!inCode) {
+                    inCode = true;
+                    codeBuf = [];
+                } else {
+                    inCode = false;
+                    out += "<pre style=\"font-family:'" + Theme.fontMono + "',monospace;background-color:" + codeBg + ";padding:8px;margin:8px 0;\">" + esc(codeBuf.join("\n")) + "</pre>";
+                }
+                continue;
+            }
+            if (inCode) { codeBuf.push(raw); continue; }
+            const t = raw.trim();
+            if (t.length === 0) {
+                if (inList) { out += "</ul>"; inList = false; }
+                continue;
+            }
+            const h = t.match(/^(#{1,3})\s+(.*)$/);
+            if (h) {
+                if (inList) { out += "</ul>"; inList = false; }
+                const lvl = h[1].length;
+                const sz = lvl === 1 ? 18 : (lvl === 2 ? 15 : 13);
+                const border = lvl <= 2 ? ("border-bottom:1px solid " + ruleCol + ";padding-bottom:4px;") : "";
+                out += "<p style=\"font-size:" + sz + "px;font-weight:600;margin-top:12px;margin-bottom:6px;" + border + "\">" + inlineFmt(h[2]) + "</p>";
+                continue;
+            }
+            const li = t.match(/^[-*]\s+(.*)$/);
+            if (li) {
+                if (!inList) { out += "<ul style=\"margin-top:4px;margin-bottom:8px;\">"; inList = true; }
+                out += "<li style=\"margin-bottom:4px;\">" + inlineFmt(li[1]) + "</li>";
+                continue;
+            }
+            if (inList) { out += "</ul>"; inList = false; }
+            out += "<p style=\"margin-top:4px;margin-bottom:8px;line-height:140%;\">" + inlineFmt(t) + "</p>";
+        }
+        if (inList) out += "</ul>";
+        return out;
+    }
+
+    function openCatalogDetail(item) {
+        selectedCatalogPlugin = item;
+        selectedReadmeText = "";
+        const url = item ? String(item.readmeUrl || "") : "";
+        if (url.length === 0) {
+            selectedReadmeLoading = false;
+            return;
+        }
+        selectedReadmeLoading = true;
+        const xhr = new XMLHttpRequest();
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState === XMLHttpRequest.DONE) {
+                if (root.selectedCatalogPlugin && String(root.selectedCatalogPlugin.id || "") === String(item.id || "")) {
+                    root.selectedReadmeLoading = false;
+                    root.selectedReadmeText = (xhr.status >= 200 && xhr.status < 300) ? String(xhr.responseText || "") : "";
+                }
+            }
+        };
+        xhr.open("GET", url);
+        xhr.send();
+    }
     readonly property var filteredCatalog: {
         const q = discoverQuery.trim().toLowerCase();
         if (q.length === 0) return catalogItems;
@@ -132,11 +262,12 @@ ColumnLayout {
         spacing: 12
 
         ColumnLayout {
-            Layout.fillWidth: true
             spacing: 2
             Text { text: "Plugins"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 22; font.weight: Font.DemiBold }
             Text { text: "Manage extensions in ~/.config/expd/plugins/"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 12 }
         }
+
+        Item { Layout.fillWidth: true }
 
         Rectangle {
             Layout.preferredHeight: 32
@@ -266,6 +397,30 @@ ColumnLayout {
         Rectangle {
             visible: root.activeView === "discover"
             Layout.preferredHeight: 30
+            Layout.preferredWidth: catMgrTxt.implicitWidth + 20
+            radius: 15
+            color: root.showCatalogManager ? Theme.primaryContainer : (catMgrMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+            Text {
+                id: catMgrTxt
+                anchors.centerIn: parent
+                text: "Catalogs (" + root.catalogRegistries.length + ")"
+                color: root.showCatalogManager ? Theme.fgPrimaryContainer : Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+                font.weight: Font.Medium
+            }
+            MouseArea {
+                id: catMgrMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.showCatalogManager = !root.showCatalogManager
+            }
+        }
+
+        Rectangle {
+            visible: root.activeView === "discover"
+            Layout.preferredHeight: 30
             Layout.preferredWidth: refCatTxt.implicitWidth + 20
             radius: 15
             color: refCatMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
@@ -294,7 +449,445 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 12
 
+        // Catalog / Repository manager
+        SettingCard {
+            visible: root.showCatalogManager
+
+            Text {
+                text: "Plugin Catalogs"
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+            }
+
+            Repeater {
+                model: root.catalogRegistries
+                delegate: RowLayout {
+                    required property var modelData
+                    readonly property string regUrl: String(modelData || "")
+                    readonly property bool isOfficial: regUrl === root.officialCatalogUrl
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Text {
+                        Layout.fillWidth: true
+                        elide: Text.ElideMiddle
+                        text: regUrl
+                        color: Theme.fgSurface
+                        font.family: Theme.fontMono
+                        font.pixelSize: 11
+                    }
+
+                    Rectangle {
+                        visible: isOfficial
+                        Layout.preferredHeight: 20
+                        Layout.preferredWidth: pinTxt.implicitWidth + 12
+                        radius: 10
+                        color: Theme.alpha(Theme.primary, 0.16)
+                        Text {
+                            id: pinTxt
+                            anchors.centerIn: parent
+                            text: "Pinned"
+                            color: Theme.primary
+                            font.family: Theme.fontSans
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    Rectangle {
+                        visible: !isOfficial
+                        Layout.preferredHeight: 24
+                        Layout.preferredWidth: rmRegTxt.implicitWidth + 14
+                        radius: 12
+                        color: rmRegMouse.containsMouse ? Theme.errorContainer : Theme.surfaceContainerHigh
+                        Text {
+                            id: rmRegTxt
+                            anchors.centerIn: parent
+                            text: "Remove"
+                            color: rmRegMouse.containsMouse ? Theme.fgErrorContainer : Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 10
+                            font.weight: Font.Medium
+                        }
+                        MouseArea {
+                            id: rmRegMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Core.dispatch("plugin.catalog.removeRegistry", { url: regUrl })
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 32
+                    radius: 16
+                    color: Theme.surfaceContainerHigh
+                    border.width: 1
+                    border.color: addRegInput.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.35)
+
+                    TextInput {
+                        id: addRegInput
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        verticalAlignment: Text.AlignVCenter
+                        color: Theme.fgSurface
+                        font.family: Theme.fontMono
+                        font.pixelSize: 11
+                        clip: true
+                        text: root.newCatalogUrl
+                        onTextChanged: root.newCatalogUrl = text
+                        onAccepted: {
+                            if (root.newCatalogUrl.trim().length > 0) {
+                                Core.dispatch("plugin.catalog.addRegistry", { url: root.newCatalogUrl.trim() });
+                                root.newCatalogUrl = "";
+                            }
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: addRegInput.text.length === 0
+                            text: "https://github.com/<user>/<repo> (or any Git repo URL)"
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.preferredHeight: 32
+                    Layout.preferredWidth: addRegTxt.implicitWidth + 20
+                    radius: 16
+                    color: addRegMouse.containsMouse ? Theme.primary : Theme.primaryContainer
+                    Text {
+                        id: addRegTxt
+                        anchors.centerIn: parent
+                        text: "Add"
+                        color: addRegMouse.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        id: addRegMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (root.newCatalogUrl.trim().length > 0) {
+                                Core.dispatch("plugin.catalog.addRegistry", { url: root.newCatalogUrl.trim() });
+                                root.newCatalogUrl = "";
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Detail view when a catalog plugin card is clicked
+        ColumnLayout {
+            visible: root.selectedCatalogPlugin !== null
+            Layout.fillWidth: true
+            spacing: 12
+            readonly property var item: root.selectedCatalogPlugin || ({})
+            readonly property string iconUrl: String(item.iconUrl || "")
+            readonly property bool iconTint: item.iconTint !== false
+            readonly property bool installed: Boolean(item.installed)
+            readonly property bool updateAvailable: Boolean(item.updateAvailable)
+            readonly property bool compatible: item.compatible !== false
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Rectangle {
+                    Layout.preferredHeight: 30
+                    Layout.preferredWidth: backTxt.implicitWidth + 20
+                    radius: 15
+                    color: backMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                    Text {
+                        id: backTxt
+                        anchors.centerIn: parent
+                        text: "← Back"
+                        color: Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+                    MouseArea {
+                        id: backMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.selectedCatalogPlugin = null
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Rectangle {
+                    visible: String(parent.parent.item.homepage || "").length > 0
+                    Layout.preferredHeight: 30
+                    Layout.preferredWidth: hpTxt.implicitWidth + 20
+                    radius: 15
+                    color: hpMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                    Text {
+                        id: hpTxt
+                        anchors.centerIn: parent
+                        text: "Homepage ↗"
+                        color: Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                    MouseArea {
+                        id: hpMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Core.dispatch("plugin.openUrl", { url: String(parent.parent.parent.item.homepage || "") })
+                    }
+                }
+
+                Rectangle {
+                    Layout.preferredHeight: 30
+                    Layout.preferredWidth: detActTxt.implicitWidth + 22
+                    radius: 15
+                    opacity: parent.parent.compatible ? 1.0 : 0.45
+                    color: parent.parent.installed && !parent.parent.updateAvailable
+                        ? Theme.surfaceContainerHigh
+                        : (detActMouse.containsMouse ? Theme.primary : Theme.primaryContainer)
+                    Text {
+                        id: detActTxt
+                        anchors.centerIn: parent
+                        text: !parent.parent.parent.compatible
+                            ? "API v" + String(parent.parent.parent.item.pluginApiMinver || "?")
+                            : (parent.parent.parent.updateAvailable ? "Update" : (parent.parent.parent.installed ? "Remove" : "Install"))
+                        color: parent.parent.parent.installed && !parent.parent.parent.updateAvailable
+                            ? Theme.fgSurface
+                            : (detActMouse.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer)
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        id: detActMouse
+                        anchors.fill: parent
+                        enabled: parent.parent.parent.compatible
+                        hoverEnabled: true
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: {
+                            const it = parent.parent.parent.item;
+                            if (parent.parent.parent.installed && !parent.parent.parent.updateAvailable) {
+                                Core.dispatch("plugin.catalog.remove", { pluginId: String(it.id || "") });
+                            } else {
+                                Core.dispatch("plugin.catalog.install", { pluginId: String(it.id || "") });
+                            }
+                        }
+                    }
+                }
+            }
+
+            SettingCard {
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Rectangle {
+                        visible: parent.parent.parent.parent.iconUrl.length > 0
+                        Layout.preferredWidth: 44
+                        Layout.preferredHeight: 44
+                        radius: 12
+                        color: Theme.surfaceContainerHigh
+
+                        Image {
+                            id: detIconImg
+                            anchors.centerIn: parent
+                            width: 26
+                            height: 26
+                            visible: parent.parent.parent.parent.parent.iconUrl.startsWith("file://") && !(parent.parent.parent.parent.parent.iconTint && parent.parent.parent.parent.parent.iconUrl.toLowerCase().endsWith(".svg"))
+                            source: parent.parent.parent.parent.parent.iconUrl.startsWith("file://") ? parent.parent.parent.parent.parent.iconUrl : ""
+                            sourceSize.width: 52
+                            sourceSize.height: 52
+                            fillMode: Image.PreserveAspectFit
+                        }
+
+                        MultiEffect {
+                            anchors.fill: detIconImg
+                            source: detIconImg
+                            visible: parent.parent.parent.parent.parent.iconUrl.startsWith("file://") && parent.parent.parent.parent.parent.iconTint && parent.parent.parent.parent.parent.iconUrl.toLowerCase().endsWith(".svg")
+                            colorization: 1.0
+                            colorizationColor: Theme.fgSurface
+                            brightness: 1.0
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 3
+                        RowLayout {
+                            spacing: 8
+                            Text {
+                                text: String(root.selectedCatalogPlugin ? (root.selectedCatalogPlugin.name || root.selectedCatalogPlugin.id || "") : "")
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 17
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                text: root.selectedCatalogPlugin ? ("v" + String(root.selectedCatalogPlugin.version || "")) : ""
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontMono
+                                font.pixelSize: 12
+                            }
+                        }
+                        Text {
+                            text: {
+                                const it = root.selectedCatalogPlugin;
+                                if (!it) return "";
+                                const bits = [String(it.id || "")];
+                                if (it.author) bits.push("by " + String(it.author));
+                                if (it.license) bits.push(String(it.license));
+                                return bits.join("  •  ");
+                            }
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                        }
+                    }
+                }
+
+                Image {
+                    visible: root.selectedCatalogPlugin && String(root.selectedCatalogPlugin.previewUrl || "").startsWith("file://")
+                    Layout.fillWidth: true
+                    Layout.maximumHeight: 220
+                    source: (root.selectedCatalogPlugin && String(root.selectedCatalogPlugin.previewUrl || "").startsWith("file://")) ? String(root.selectedCatalogPlugin.previewUrl) : ""
+                    fillMode: Image.PreserveAspectFit
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    visible: root.selectedCatalogPlugin !== null
+
+                    Repeater {
+                        model: (root.selectedCatalogPlugin && root.selectedCatalogPlugin.slots) ? root.selectedCatalogPlugin.slots : []
+                        delegate: Rectangle {
+                            required property var modelData
+                            height: 22
+                            width: slTxt.implicitWidth + 14
+                            radius: 11
+                            color: Theme.primaryContainer
+                            Text {
+                                id: slTxt
+                                anchors.centerIn: parent
+                                text: "slot: " + String(modelData)
+                                color: Theme.fgPrimaryContainer
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                            }
+                        }
+                    }
+
+                    Repeater {
+                        model: (root.selectedCatalogPlugin && root.selectedCatalogPlugin.requiresBins) ? root.selectedCatalogPlugin.requiresBins : []
+                        delegate: Rectangle {
+                            required property var modelData
+                            height: 22
+                            width: rbTxt.implicitWidth + 14
+                            radius: 11
+                            color: Theme.surfaceContainerHigh
+                            Text {
+                                id: rbTxt
+                                anchors.centerIn: parent
+                                text: "bin: " + String(modelData)
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    visible: root.selectedReadmeLoading || root.selectedReadmeBlocks.length === 0
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: root.selectedReadmeLoading
+                        ? "Loading README…"
+                        : String(root.selectedCatalogPlugin ? (root.selectedCatalogPlugin.description || "") : "")
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                }
+
+                ColumnLayout {
+                    visible: !root.selectedReadmeLoading && root.selectedReadmeBlocks.length > 0
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Repeater {
+                        model: root.selectedReadmeBlocks
+                        delegate: Item {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: modelData.kind === "code" ? codeBox.implicitHeight : mdTxt.implicitHeight
+
+                            Rectangle {
+                                id: codeBox
+                                visible: modelData.kind === "code"
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                radius: 10
+                                color: Theme.surfaceContainerHigh
+                                border.width: 1
+                                border.color: Theme.alpha(Theme.outlineVariant, 0.35)
+                                implicitHeight: codeTxt.implicitHeight + 20
+
+                                Text {
+                                    id: codeTxt
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    wrapMode: Text.WrapAnywhere
+                                    text: modelData.kind === "code" ? String(modelData.content || "") : ""
+                                    color: Theme.fgSurface
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 12
+                                }
+                            }
+
+                            Text {
+                                id: mdTxt
+                                visible: modelData.kind !== "code"
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                wrapMode: Text.WordWrap
+                                textFormat: Text.RichText
+                                text: modelData.kind !== "code" ? String(modelData.content || "") : ""
+                                color: Theme.fgSurface
+                                linkColor: Theme.primary
+                                font.family: Theme.fontSans
+                                font.pixelSize: 13
+                                onLinkActivated: (link) => Core.dispatch("plugin.openUrl", { url: link })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Rectangle {
+            visible: root.selectedCatalogPlugin === null
             Layout.fillWidth: true
             Layout.preferredHeight: 34
             radius: 17
@@ -327,7 +920,7 @@ ColumnLayout {
         }
 
         SettingCard {
-            visible: root.filteredCatalog.length === 0
+            visible: root.selectedCatalogPlugin === null && root.filteredCatalog.length === 0
             Text {
                 text: root.catalogErrors.length > 0 ? "Could not load catalog" : "No catalog plugins found"
                 color: root.catalogErrors.length > 0 ? Theme.error : Theme.fgSurface
@@ -352,6 +945,7 @@ ColumnLayout {
             delegate: SettingCard {
                 id: dCard
                 required property var modelData
+                visible: root.selectedCatalogPlugin === null
                 readonly property string iconUrl: String(modelData.iconUrl || "")
                 readonly property bool iconTint: modelData.iconTint !== false
                 readonly property bool installed: Boolean(modelData.installed)
@@ -387,12 +981,20 @@ ColumnLayout {
                             visible: dCard.iconUrl.startsWith("file://") && dCard.iconTint && dCard.iconUrl.toLowerCase().endsWith(".svg")
                             colorization: 1.0
                             colorizationColor: Theme.fgSurface
+                            brightness: 1.0
                         }
                     }
 
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 2
+
+                        MouseArea {
+                            anchors.fill: parent
+                            z: 1
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.openCatalogDetail(dCard.modelData)
+                        }
 
                         RowLayout {
                             spacing: 8
@@ -425,6 +1027,32 @@ ColumnLayout {
                             color: Theme.fgSurfaceVariant
                             font.family: Theme.fontSans
                             font.pixelSize: 11
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.preferredHeight: 28
+                        Layout.preferredWidth: viewTxt.implicitWidth + 16
+                        radius: 14
+                        color: viewMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        Text {
+                            id: viewTxt
+                            anchors.centerIn: parent
+                            text: "View"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                        }
+
+                        MouseArea {
+                            id: viewMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.openCatalogDetail(dCard.modelData)
                         }
                     }
 
@@ -473,20 +1101,111 @@ ColumnLayout {
 
     SettingCard {
         visible: root.activeView === "installed" && root.pluginList.length === 0
-        Text {
-            text: "No plugins found"
-            color: Theme.fgSurface
-            font.family: Theme.fontSans
-            font.pixelSize: 13
-            font.weight: Font.Medium
-        }
-        Text {
+
+        ColumnLayout {
             Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            text: "Drop a plugin folder containing manifest.json into ~/.config/expd/plugins/ and click Reload."
-            color: Theme.fgSurfaceVariant
-            font.family: Theme.fontSans
-            font.pixelSize: 11
+            Layout.topMargin: 12
+            Layout.bottomMargin: 12
+            spacing: 10
+
+            Rectangle {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredWidth: 44
+                Layout.preferredHeight: 44
+                radius: 22
+                color: Theme.alpha(Theme.primary, 0.14)
+
+                VectorIcon {
+                    anchors.centerIn: parent
+                    name: "plugin"
+                    iconSize: 22
+                    color: Theme.primary
+                }
+            }
+
+            Text {
+                Layout.alignment: Qt.AlignHCenter
+                text: "No plugins installed yet"
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+            }
+
+            Text {
+                Layout.fillWidth: true
+                Layout.leftMargin: 28
+                Layout.rightMargin: 28
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                text: "Install community plugins in one click from Discover, or drop a plugin folder with plugin.toml into ~/.config/expd/plugins/."
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontSans
+                font.pixelSize: 12
+            }
+
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.topMargin: 4
+                spacing: 8
+
+                Rectangle {
+                    Layout.preferredHeight: 32
+                    Layout.preferredWidth: browseBtnTxt.implicitWidth + 24
+                    radius: 16
+                    color: browseBtnMouse.containsMouse ? Theme.primary : Theme.primaryContainer
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                    Text {
+                        id: browseBtnTxt
+                        anchors.centerIn: parent
+                        text: "Browse Discover"
+                        color: browseBtnMouse.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+
+                    MouseArea {
+                        id: browseBtnMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.activeView = "discover";
+                            if (root.catalogItems.length === 0) {
+                                Core.dispatch("plugin.catalog.refresh", { force: false });
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.preferredHeight: 32
+                    Layout.preferredWidth: emptyOpenTxt.implicitWidth + 22
+                    radius: 16
+                    color: emptyOpenMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                    Text {
+                        id: emptyOpenTxt
+                        anchors.centerIn: parent
+                        text: "Open plugins folder"
+                        color: Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+
+                    MouseArea {
+                        id: emptyOpenMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Core.dispatch("plugin.openDir", {})
+                    }
+                }
+            }
         }
     }
 
@@ -553,6 +1272,7 @@ ColumnLayout {
                         visible: pCard.iconSpec.startsWith("file://") && pCard.iconTint && pCard.iconSpec.toLowerCase().endsWith(".svg")
                         colorization: 1.0
                         colorizationColor: Theme.fgSurface
+                        brightness: 1.0
                     }
 
                     Image {

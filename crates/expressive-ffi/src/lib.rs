@@ -3023,6 +3023,123 @@ pub extern "C" fn es_core_dispatch(
                 }
             }
         }
+        "plugin.catalog.addRegistry" => {
+            if let Some(url) = payload.get("url").and_then(Value::as_str) {
+                let url = url.trim().to_string();
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    let cfg_c = Arc::clone(&core.cfg);
+                    let pm_c = Arc::clone(&core.plugins);
+                    let sink = core.sink.clone();
+                    h.spawn(async move {
+                        let extra = match expressive_core::plugins_registry::fetch_catalog(&url, true).await {
+                            Ok(_) => {
+                                cfg_c
+                                    .lock()
+                                    .ok()
+                                    .map(|mut c| {
+                                        if !c.plugins.registries.iter().any(|x| x == &url)
+                                            && url != expressive_core::plugins_registry::OFFICIAL_CATALOG_URL
+                                        {
+                                            c.plugins.registries.push(url.clone());
+                                            let _ = c.save();
+                                            sink.emit("config", &config_json(&c));
+                                        }
+                                        c.plugins.registries.clone()
+                                    })
+                                    .unwrap_or_default()
+                            }
+                            Err(e) => {
+                                let extra = cfg_c
+                                    .lock()
+                                    .map(|c| c.plugins.registries.clone())
+                                    .unwrap_or_default();
+                                let all_regs = expressive_core::plugins_registry::effective_registries(&extra);
+                                sink.emit(
+                                    "pluginCatalog",
+                                    &expressive_core::plugins_registry::catalog_snapshot_json(
+                                        &[],
+                                        &[e],
+                                        &all_regs,
+                                    ),
+                                );
+                                return;
+                            }
+                        };
+                        let installed_versions: std::collections::HashMap<String, String> = {
+                            let snap = pm_c.snapshot();
+                            let mut map = std::collections::HashMap::new();
+                            if let Some(items) = snap.get("items").and_then(Value::as_object) {
+                                for (id, rec) in items {
+                                    if let Some(v) = rec.get("version").and_then(Value::as_str) {
+                                        map.insert(id.clone(), v.to_string());
+                                    }
+                                }
+                            }
+                            map
+                        };
+                        let all_regs = expressive_core::plugins_registry::effective_registries(&extra);
+                        let (views, errs) = expressive_core::plugins_registry::fetch_all_catalogs(
+                            &extra,
+                            &installed_versions,
+                            false,
+                        )
+                        .await;
+                        sink.emit(
+                            "pluginCatalog",
+                            &expressive_core::plugins_registry::catalog_snapshot_json(
+                                &views, &errs, &all_regs,
+                            ),
+                        );
+                    });
+                }
+            }
+        }
+        "plugin.catalog.removeRegistry" => {
+            if let Some(url) = payload.get("url").and_then(Value::as_str)
+                && url != expressive_core::plugins_registry::OFFICIAL_CATALOG_URL
+            {
+                let extra = core
+                    .cfg
+                    .lock()
+                    .ok()
+                    .map(|mut c| {
+                        c.plugins.registries.retain(|x| x != url);
+                        let _ = c.save();
+                        core.sink.emit("config", &config_json(&c));
+                        c.plugins.registries.clone()
+                    })
+                    .unwrap_or_default();
+                let pm_c = Arc::clone(&core.plugins);
+                let sink = core.sink.clone();
+                h.spawn(async move {
+                    let installed_versions: std::collections::HashMap<String, String> = {
+                        let snap = pm_c.snapshot();
+                        let mut map = std::collections::HashMap::new();
+                        if let Some(items) = snap.get("items").and_then(Value::as_object) {
+                            for (id, rec) in items {
+                                if let Some(v) = rec.get("version").and_then(Value::as_str) {
+                                    map.insert(id.clone(), v.to_string());
+                                }
+                            }
+                        }
+                        map
+                    };
+                    let all_regs = expressive_core::plugins_registry::effective_registries(&extra);
+                    let (views, errs) = expressive_core::plugins_registry::fetch_all_catalogs(
+                        &extra,
+                        &installed_versions,
+                        false,
+                    )
+                    .await;
+                    sink.emit(
+                        "pluginCatalog",
+                        &expressive_core::plugins_registry::catalog_snapshot_json(
+                            &views, &errs, &all_regs,
+                        ),
+                    );
+                });
+            }
+        }
         "plugin.notify" => {
             let title = payload.get("title").and_then(Value::as_str).unwrap_or("Plugin").to_string();
             let body = payload.get("body").and_then(Value::as_str).unwrap_or("").to_string();

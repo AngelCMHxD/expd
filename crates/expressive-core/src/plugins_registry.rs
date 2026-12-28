@@ -8,9 +8,52 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-pub const OFFICIAL_CATALOG_URL: &str =
-    "https://raw.githubusercontent.com/AngelCMHxD/expd-plugins/main/catalog.toml";
+pub const OFFICIAL_CATALOG_URL: &str = "https://github.com/AngelCMHxD/expd-plugins";
 const CACHE_TTL_SECS: u64 = 30 * 60; // 30 minutes
+
+/// Resolves a user-supplied registry URL (GitHub/GitLab/Codeberg repo URL or direct catalog.toml)
+/// to a raw HTTP `catalog.toml` URL when a known forge fast-path applies.
+pub fn resolve_raw_catalog_url(input: &str) -> Option<String> {
+    let trimmed = input.trim().trim_end_matches('/');
+    if trimmed.ends_with(".toml") {
+        return Some(trimmed.to_string());
+    }
+    let clean = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    if let Some(rest) = clean.strip_prefix("https://github.com/") {
+        let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.len() == 2 {
+            return Some(format!(
+                "https://raw.githubusercontent.com/{}/{}/HEAD/catalog.toml",
+                parts[0], parts[1]
+            ));
+        }
+    }
+    if let Some(rest) = clean.strip_prefix("https://gitlab.com/") {
+        let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.len() >= 2 {
+            return Some(format!("{clean}/-/raw/HEAD/catalog.toml"));
+        }
+    }
+    if let Some(rest) = clean.strip_prefix("https://codeberg.org/") {
+        let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.len() == 2 {
+            return Some(format!("{clean}/raw/branch/main/catalog.toml"));
+        }
+    }
+    None
+}
+
+/// Derives a cloneable Git URL from either a repo URL or a raw GitHub catalog.toml URL.
+fn git_clone_url(registry_url: &str) -> (String, Option<String>) {
+    let trimmed = registry_url.trim().trim_end_matches('/');
+    if let Some((repo, branch)) = github_repo_from_raw_url(trimmed) {
+        return (repo, Some(branch));
+    }
+    let clean = trimmed
+        .strip_suffix("/catalog.toml")
+        .unwrap_or(trimmed);
+    (clean.to_string(), None)
+}
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct CatalogFile {
@@ -172,10 +215,10 @@ pub fn catalog_cache_dir(url: &str) -> PathBuf {
 }
 
 pub fn registry_base_url(catalog_url: &str) -> String {
-    catalog_url
-        .trim_end_matches('/')
+    let raw = resolve_raw_catalog_url(catalog_url).unwrap_or_else(|| catalog_url.to_string());
+    raw.trim_end_matches('/')
         .strip_suffix("/catalog.toml")
-        .unwrap_or(catalog_url.trim_end_matches('/'))
+        .unwrap_or(raw.trim_end_matches('/'))
         .to_string()
 }
 
@@ -203,6 +246,51 @@ fn is_cache_fresh(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+async fn fetch_catalog_via_git_sparse(url: &str, dir: &Path) -> Result<CatalogFile, String> {
+    let repo_dir = dir.join("repo");
+    let (clone_url, branch) = git_clone_url(url);
+    if repo_dir.join(".git").is_dir() {
+        let _ = tokio::process::Command::new("git")
+            .current_dir(&repo_dir)
+            .args(["pull", "--ff-only"])
+            .output()
+            .await;
+    } else {
+        let _ = std::fs::remove_dir_all(&repo_dir);
+        let mut cmd = tokio::process::Command::new("git");
+        cmd.args(["clone", "--depth=1", "--filter=blob:none", "--sparse"]);
+        if let Some(br) = branch {
+            cmd.args(["--branch", &br]);
+        }
+        cmd.arg(&clone_url).arg(&repo_dir);
+        let out = cmd.output().await.map_err(|e| format!("git clone failed: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git clone failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        let sp = tokio::process::Command::new("git")
+            .current_dir(&repo_dir)
+            .args(["sparse-checkout", "set", "--no-cone", "catalog.toml"])
+            .output()
+            .await
+            .map_err(|e| format!("git sparse-checkout failed: {e}"))?;
+        if !sp.status.success() {
+            return Err(format!(
+                "git sparse-checkout failed: {}",
+                String::from_utf8_lossy(&sp.stderr).trim()
+            ));
+        }
+    }
+    let body = std::fs::read_to_string(repo_dir.join("catalog.toml"))
+        .map_err(|e| format!("catalog.toml not found in {url}: {e}"))?;
+    let parsed = toml::from_str::<CatalogFile>(&body)
+        .map_err(|e| format!("invalid catalog.toml from {url}: {e}"))?;
+    let _ = std::fs::write(dir.join("catalog.toml"), &body);
+    Ok(parsed)
+}
+
 pub async fn fetch_catalog(url: &str, force_refresh: bool) -> Result<CatalogFile, String> {
     let dir = catalog_cache_dir(url);
     let _ = std::fs::create_dir_all(&dir);
@@ -217,13 +305,17 @@ pub async fn fetch_catalog(url: &str, force_refresh: bool) -> Result<CatalogFile
         return Ok(parsed);
     }
 
+    let Some(raw_url) = resolve_raw_catalog_url(url) else {
+        return fetch_catalog_via_git_sparse(url, &dir).await;
+    };
+
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .user_agent("expd-plugin-client")
         .build()
         .map_err(|e| format!("http client error: {e}"))?;
 
-    let mut req = client.get(url);
+    let mut req = client.get(&raw_url);
     if !force_refresh
         && cached_toml.is_file()
         && let Ok(etag) = std::fs::read_to_string(&etag_path)
@@ -433,8 +525,7 @@ pub async fn install_from_catalog(entry: &CatalogEntryView) -> Result<PathBuf, S
             entry.id, entry.plugin_api_minver, PLUGIN_API_VERSION
         ));
     }
-    let (repo_url, branch) = github_repo_from_raw_url(&entry.registry_url)
-        .ok_or_else(|| format!("unsupported registry URL format: {}", entry.registry_url))?;
+    let (repo_url, branch) = git_clone_url(&entry.registry_url);
 
     let stage = std::env::temp_dir().join(format!(
         "expd-plugin-install-{}-{}",
@@ -443,16 +534,13 @@ pub async fn install_from_catalog(entry: &CatalogEntryView) -> Result<PathBuf, S
     ));
     let _ = std::fs::remove_dir_all(&stage);
 
-    let clone_out = tokio::process::Command::new("git")
-        .args([
-            "clone",
-            "--depth=1",
-            "--filter=blob:none",
-            "--sparse",
-            "--branch",
-            &branch,
-            &repo_url,
-        ])
+    let mut clone_cmd = tokio::process::Command::new("git");
+    clone_cmd.args(["clone", "--depth=1", "--filter=blob:none", "--sparse"]);
+    if let Some(br) = &branch {
+        clone_cmd.args(["--branch", br]);
+    }
+    let clone_out = clone_cmd
+        .arg(&repo_url)
         .arg(&stage)
         .output()
         .await
@@ -573,8 +661,8 @@ mod tests {
 
     #[test]
     fn registry_hash_is_deterministic_and_unique() {
-        let a = registry_hash("https://raw.githubusercontent.com/AngelCMHxD/expd-plugins/main/catalog.toml");
-        let b = registry_hash("https://raw.githubusercontent.com/OtherUser/expd-plugins/main/catalog.toml");
+        let a = registry_hash("https://github.com/AngelCMHxD/expd-plugins");
+        let b = registry_hash("https://github.com/OtherUser/expd-plugins");
         assert_eq!(a.len(), 16);
         assert_eq!(b.len(), 16);
         assert_ne!(a, b);
@@ -583,8 +671,13 @@ mod tests {
 
     #[test]
     fn github_raw_url_parses_repo_and_branch() {
-        let (repo, branch) = github_repo_from_raw_url(OFFICIAL_CATALOG_URL).unwrap();
+        let raw = resolve_raw_catalog_url(OFFICIAL_CATALOG_URL).unwrap();
+        assert_eq!(
+            raw,
+            "https://raw.githubusercontent.com/AngelCMHxD/expd-plugins/HEAD/catalog.toml"
+        );
+        let (repo, branch) = github_repo_from_raw_url(&raw).unwrap();
         assert_eq!(repo, "https://github.com/AngelCMHxD/expd-plugins.git");
-        assert_eq!(branch, "main");
+        assert_eq!(branch, "HEAD");
     }
 }
