@@ -15,7 +15,25 @@ LayerWindow {
     readonly property string dockMode: (Core.config && Core.config.dockMode) ? Core.config.dockMode : "popup"
     readonly property bool isPopupMode: dockMode === "popup"
     readonly property bool isOff: dockMode === "off"
-    readonly property bool isFullscreen: Boolean(Core.umbriel && Core.umbriel.hasFullscreen)
+    readonly property bool isFullscreen: {
+        const wins = allWindows;
+        const myScreen = dock.screen ? String(dock.screen.name || "") : "";
+        for (let i = 0; i < wins.length; i++) {
+            const w = wins[i];
+            if (w && w.fullscreen && w.visible) {
+                if (!myScreen || !w.output || String(w.output) === myScreen) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    onIsFullscreenChanged: {
+        if (isFullscreen) {
+            hovered = false;
+        }
+    }
 
     property bool hovered: false
     property bool _soundReady: false
@@ -29,7 +47,7 @@ LayerWindow {
         }
     }
 
-    layerVisible: !isOff
+    layerVisible: !isOff && (!isFullscreen || bottomOverlayOpen)
     anchorBottom: true
     anchorLeft: true
     anchorRight: true
