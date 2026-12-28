@@ -128,12 +128,20 @@ void LayerWindow::applyLayerShell()
 
 void LayerWindow::applyMask()
 {
+    auto setClickThrough = [this](bool transparent) {
+        if (flags().testFlag(Qt::WindowTransparentForInput) != transparent) {
+            setFlag(Qt::WindowTransparentForInput, transparent);
+        }
+    };
+
     if (!m_maskEnabled) {
+        setClickThrough(false);
         setMask(QRegion());
         return;
     }
+
+    QRegion region;
     if (!m_maskRects.isEmpty()) {
-        QRegion region;
         for (const QVariant &item : std::as_const(m_maskRects)) {
             QRect r;
             if (item.canConvert<QRect>()) {
@@ -151,14 +159,19 @@ void LayerWindow::applyMask()
                 region |= r;
             }
         }
-        setMask(region.isEmpty() ? QRegion(0, 0, 0, 0) : region);
-        return;
+    } else if (m_maskRect.isValid() && m_maskRect.width() > 0 && m_maskRect.height() > 0) {
+        region = QRegion(m_maskRect);
     }
-    if (m_maskRect.isValid() && m_maskRect.width() > 0 && m_maskRect.height() > 0) {
-        setMask(QRegion(m_maskRect));
+
+    if (region.isEmpty()) {
+        // Qt6 Wayland treats QWindow::setMask(QRegion()) / QRegion(0,0,0,0) as
+        // "no mask" (full surface accepts input). WindowTransparentForInput sets
+        // an empty wl_region so the surface is genuinely click-through.
+        setClickThrough(true);
+        setMask(QRegion());
     } else {
-        // Explicit 0x0 empty mask makes the entire surface click-through
-        setMask(QRegion(0, 0, 0, 0));
+        setClickThrough(false);
+        setMask(region);
     }
 }
 
