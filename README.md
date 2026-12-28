@@ -8,10 +8,18 @@ A Material 3 Expressive (Android 17 Desktop / Googlebook OS inspired) Wayland de
 
 ### Arch Linux (recommended)
 
+**Prebuilt binary (`expd-bin`, fastest):**
+
 ```sh
-curl -sLO https://raw.githubusercontent.com/AngelCMHxD/expd/main/packaging/arch/PKGBUILD
+curl -sLO https://raw.githubusercontent.com/AngelCMHxD/expd/main/packaging/arch/expd-bin/PKGBUILD
 makepkg -si
 ```
+
+You can also build the tagged release (`packaging/arch/expd/PKGBUILD`) or latest `main` (`packaging/arch/expd-git/PKGBUILD`).
+
+### Prebuilt binaries (other distros)
+
+Download a release tarball (`arch`, `fedora`, `ubuntu-24.04` x86_64/arm64, `debian-trixie`, `opensuse-tumbleweed`) or the portable **AppImage** from [GitHub Releases](https://github.com/AngelCMHxD/expd/releases).
 
 ### Build from source
 
