@@ -218,6 +218,7 @@ pub(crate) struct RtShared {
     scroll_decay_bits: AtomicU32,
     scroll_dir_pitch_bits: AtomicU32,
     scroll_speed_accent_bits: AtomicU32,
+    glide_roughness_bits: AtomicU32,
     event_vol_bits: [AtomicU32; NUM_CATEGORIES],
     event_pitch_bits: [AtomicU32; NUM_CATEGORIES],
     /// Mouse velocity accumulator in tenths of a count (lock-free between evdev and RT callback).
@@ -283,6 +284,7 @@ impl RtShared {
             scroll_decay_bits: AtomicU32::new((cfg.scroll.decay.clamp(0.0, 1.0) as f32).to_bits()),
             scroll_dir_pitch_bits: AtomicU32::new((cfg.scroll.direction_pitch.clamp(0.0, 1.0) as f32).to_bits()),
             scroll_speed_accent_bits: AtomicU32::new((cfg.scroll.speed_accent.clamp(0.0, 1.0) as f32).to_bits()),
+            glide_roughness_bits: AtomicU32::new((cfg.glide_roughness.clamp(0.0, 1.0) as f32).to_bits()),
             event_vol_bits: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
             event_pitch_bits: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
             mouse_dx_tenths: AtomicI32::new(0),
@@ -562,23 +564,20 @@ impl DcBlocker {
 // Continuous Wood-Surface Cursor Glide Synthesizer (`mouseMove`)
 // ============================================================================
 //
-// Physical-modeling contact friction synth inspired by sliding a mouse/palm
-// across a very smooth, satin-finished solid wooden desk (no breathy/windy
-// low-mid noise sweeps):
-// - Aperiodic velocity-scaled micro-grain contact exciter (stochastic wood
-//   pore/fiber micro-impulses whose density scales with cursor speed, giving a
-//   delicate, dry, slightly textured tactile grain with zero tonal buzz).
-// - Grain-modulated high-passed satin friction sheen (binds micro-grains into
-//   a smooth polished glide rather than flat static or breath).
-// - 4 fixed inharmonic hardwood board modes (normalized unity-peak Q so the
-//   desk sounds like dry solid wood, never a whistling pipe or vocal formant).
-// - Clean 420 Hz Butterworth high-pass eliminates mic-breath / wind rumble;
-//   smooth speed-tracking low-pass (3.1–5.0 kHz) keeps the finish silky.
-// - Instant start (~6 ms) and tight stop (~37 ms to exact 0.0 silence).
+// Morphable wood-surface cursor glide with a continuous `roughness` control
+// (`0.0` .. `1.0`):
+// - `roughness = 0.0` (Smooth): velvety warm pink/brown tabletop friction
+//   through broad low-Q palm band + warm wood body/slab + gentle pink satin.
+// - `roughness = 1.0` (Textured): physical micro-grain contact exciter
+//   (aperiodic speed-scaled wood-pore micro-impulses) driving 4 fixed
+//   inharmonic hardwood board modes + clean anti-breath 480 Hz high-pass.
+// - Both paths share the same ultra-tight presence gate (~6 ms attack, 12 ms
+//   125 Hz poll bridge, 20 ms smoothstep fade -> ~37 ms to exact 0.0 silence).
 
 struct WoodGlideSynth {
     noise_m: WarmNoise,
     noise_s: WarmNoise,
+    // --- Textured hardwood path (`roughness = 1.0`) ---
     // 4 fixed inharmonic hardwood board modes (mode 1-2 centered slab/body,
     // mode 3-4 subtle stereo surface crispness).
     mode1: Svf,
@@ -595,6 +594,16 @@ struct WoodGlideSynth {
     out_hp_r: Svf,
     out_lp_l: Svf,
     out_lp_r: Svf,
+    // --- Silky smooth tabletop path (`roughness = 0.0`) ---
+    smooth_primary_l: Svf,
+    smooth_primary_r: Svf,
+    smooth_body_l: Svf,
+    smooth_body_r: Svf,
+    smooth_slab: Svf,
+    smooth_satin_l: Svf,
+    smooth_satin_r: Svf,
+    smooth_lp_l: Svf,
+    smooth_lp_r: Svf,
     // Micro-grain surface contact state (aperiodic spatial pore scanner).
     grain_accum: f32,
     next_grain_thresh: f32,
@@ -614,6 +623,7 @@ struct WoodGlideSynth {
     moving: bool,
     since_motion_sec: f32,
     smooth_vol: f32,
+    smooth_roughness: f32,
     active: bool,
 }
 
@@ -630,18 +640,27 @@ impl WoodGlideSynth {
         Self {
             noise_m: WarmNoise::default(),
             noise_s: WarmNoise::default(),
-            mode1: Svf::new(520.0, 4.2),
-            mode2: Svf::new(990.0, 4.8),
-            mode3_l: Svf::new(1740.0, 5.2),
-            mode3_r: Svf::new(1760.0, 5.2),
-            mode4_l: Svf::new(3020.0, 4.4),
-            mode4_r: Svf::new(3060.0, 4.4),
-            satin_l: Svf::new(2600.0, 0.68),
-            satin_r: Svf::new(2640.0, 0.68),
-            out_hp_l: Svf::new(420.0, 0.707),
-            out_hp_r: Svf::new(420.0, 0.707),
-            out_lp_l: Svf::new(4200.0, 0.707),
-            out_lp_r: Svf::new(4200.0, 0.707),
+            mode1: Svf::new(540.0, 4.2),
+            mode2: Svf::new(1040.0, 4.8),
+            mode3_l: Svf::new(1820.0, 5.2),
+            mode3_r: Svf::new(1845.0, 5.2),
+            mode4_l: Svf::new(3050.0, 4.4),
+            mode4_r: Svf::new(3010.0, 4.4),
+            satin_l: Svf::new(2400.0, 0.68),
+            satin_r: Svf::new(2440.0, 0.68),
+            out_hp_l: Svf::new(480.0, 0.707),
+            out_hp_r: Svf::new(480.0, 0.707),
+            out_lp_l: Svf::new(3400.0, 0.707),
+            out_lp_r: Svf::new(3400.0, 0.707),
+            smooth_primary_l: Svf::new(420.0, 0.92),
+            smooth_primary_r: Svf::new(425.0, 0.92),
+            smooth_body_l: Svf::new(365.0, 1.45),
+            smooth_body_r: Svf::new(360.0, 1.45),
+            smooth_slab: Svf::new(180.0, 1.15),
+            smooth_satin_l: Svf::new(2200.0, 0.78),
+            smooth_satin_r: Svf::new(2240.0, 0.78),
+            smooth_lp_l: Svf::new(3150.0, 0.707),
+            smooth_lp_r: Svf::new(3150.0, 0.707),
             grain_accum: 0.0,
             next_grain_thresh: 0.8,
             grain_env_l: 0.0,
@@ -659,6 +678,7 @@ impl WoodGlideSynth {
             moving: false,
             since_motion_sec: 0.0,
             smooth_vol: 1.0,
+            smooth_roughness: 1.0,
             active: false,
         }
     }
@@ -714,9 +734,9 @@ impl WoodGlideSynth {
 
         let v_norm = ((1.0f32 + 3.0 * self.vel_env).ln() / (1.0f32 + 3.0 * 2.0).ln()).clamp(0.0, 1.0);
         let t = v_norm * (0.45 + 0.55 * self.motion_gate);
+        let p_soft = pitch_mul.powf(0.75);
 
-        // Fixed hardwood plate modes (inharmonic ratios — never sweep like a voice!)
-        // plus subtle speed-linked silky low-pass opening.
+        // --- Configure textured hardwood path (roughness = 1.0) ---
         let (f1, f2, f3, f4, q1, q2, q3, q4, hp_hz, satin_lo, satin_hi, lp_lo, lp_hi) = match profile {
             SoundProfile::Tactile => (
                 540.0, 1040.0, 1820.0, 3050.0,
@@ -740,7 +760,6 @@ impl WoodGlideSynth {
             ),
         };
 
-        let p_soft = pitch_mul.powf(0.75);
         self.q1 = q1;
         self.q2 = q2;
         self.q3 = q3;
@@ -761,12 +780,40 @@ impl WoodGlideSynth {
         let lp_hz = (lp_lo + (lp_hi - lp_lo) * t) * p_soft;
         self.out_lp_l.set(lp_hz, 0.707);
         self.out_lp_r.set(lp_hz, 0.707);
+
+        // --- Configure silky smooth tabletop path (roughness = 0.0) ---
+        let v_sm = ((1.0f32 + 3.2 * self.vel_env).ln() / (1.0f32 + 3.2 * 2.0).ln()).clamp(0.0, 1.0);
+        let t_sm = v_sm.powf(0.88) * (0.35 + 0.65 * self.motion_gate);
+        let (sp_lo, sp_hi, sp_q, sb_hz, sb_q, ss_hz, ssat_lo, ssat_hi, slp_hz) = match profile {
+            SoundProfile::Tactile => (340.0, 1140.0, 0.92, 365.0, 1.45, 180.0, 1950.0, 2650.0, 3150.0),
+            SoundProfile::Expressive => (420.0, 1360.0, 0.96, 455.0, 1.50, 215.0, 2250.0, 3000.0, 3750.0),
+            SoundProfile::Minimal => (280.0, 840.0, 0.85, 315.0, 1.30, 165.0, 1700.0, 2200.0, 2500.0),
+            SoundProfile::Mechanical => (370.0, 1220.0, 0.94, 395.0, 1.45, 190.0, 2100.0, 2800.0, 3450.0),
+        };
+        let sm_primary_hz = (sp_lo + (sp_hi - sp_lo) * t_sm) * pitch_mul;
+        self.smooth_primary_l.set(sm_primary_hz, sp_q);
+        self.smooth_primary_r.set(sm_primary_hz * 1.012, sp_q);
+        self.smooth_body_l.set(sb_hz * pitch_mul, sb_q);
+        self.smooth_body_r.set(sb_hz * 0.988 * pitch_mul, sb_q);
+        self.smooth_slab.set(ss_hz * pitch_mul, 1.15);
+        let sm_satin_hz = (ssat_lo + (ssat_hi - ssat_lo) * t_sm) * p_soft;
+        self.smooth_satin_l.set(sm_satin_hz, 0.78);
+        self.smooth_satin_r.set(sm_satin_hz * 1.018, 0.78);
+        self.smooth_lp_l.set(slp_hz * p_soft, 0.707);
+        self.smooth_lp_r.set(slp_hz * p_soft, 0.707);
     }
 
     #[inline]
-    fn tick(&mut self, rng: &mut XorShift64, profile: SoundProfile, target_vol: f32) -> [f32; 2] {
+    fn tick(
+        &mut self,
+        rng: &mut XorShift64,
+        profile: SoundProfile,
+        target_vol: f32,
+        target_roughness: f32,
+    ) -> [f32; 2] {
         if !self.active {
             self.smooth_vol = target_vol;
+            self.smooth_roughness = target_roughness;
             return [0.0, 0.0];
         }
 
@@ -787,7 +834,9 @@ impl WoodGlideSynth {
         };
         let coeff = 1.0 - (-1.0 / (vel_tau * SR_F)).exp();
         self.vel_env += (self.target_vel - self.vel_env) * coeff;
-        self.smooth_vol += (target_vol - self.smooth_vol) * (1.0 - (-1.0 / (0.012 * SR_F)).exp());
+        let param_c = 1.0 - (-1.0 / (0.012 * SR_F)).exp();
+        self.smooth_vol += (target_vol - self.smooth_vol) * param_c;
+        self.smooth_roughness += (target_roughness - self.smooth_roughness) * param_c;
 
         if !self.moving && self.motion_gate <= 0.0 {
             self.vel_env = 0.0;
@@ -797,35 +846,36 @@ impl WoodGlideSynth {
             return [0.0, 0.0];
         }
 
+        let rough_w = self.smooth_roughness.clamp(0.0, 1.0);
+        let smooth_w = 1.0 - rough_w;
+
         // Smoothstep contact envelope (C¹ continuous at 0 and 1 -> zero clicks, tight stop).
         let gate_shaped = self.motion_gate * self.motion_gate * (3.0 - 2.0 * self.motion_gate);
         let v_norm = ((1.0f32 + 3.0 * self.vel_env).ln() / (1.0f32 + 3.0 * 2.0).ln()).clamp(0.0, 1.0);
-        // Micro-grain density already scales energy with speed, so use a gentle loudness
-        // curve so slow glides remain delicately audible while fast sweeps stay softly capped.
-        let gain_curve = v_norm.powf(0.64) * gate_shaped;
 
-        // 1. Aperiodic spatial micro-grain contact exciter (fine satin wood pores grazing
-        // mouse skates). ~430/s at slow brush -> ~2800/s fast sweep, with random spacing
-        // [0.42..1.58] so there is zero pitched motor buzz and no coarse vinyl crackle.
+        // Shared noise source (single pair of Kellet pink + brown filters).
+        let w_m = rng.next_bipolar();
+        let w_s = rng.next_bipolar();
+        let pink_m = self.noise_m.tick_pink(w_m);
+        let pink_s = self.noise_s.tick_pink(w_s);
+        let warm_m = self.noise_m.tick_warm_from_pink(pink_m, w_m);
+        let warm_s = self.noise_s.tick_warm_from_pink(pink_s, w_s);
+
+        // === Path A: Textured micro-granular hardwood (`roughness = 1.0`) ===
         let grain_rate_hz = (260.0 + 1750.0 * self.vel_env).min(2850.0);
         self.grain_accum += grain_rate_hz / SR_F;
         if self.grain_accum >= self.next_grain_thresh {
             self.grain_accum -= self.next_grain_thresh;
             self.next_grain_thresh = 0.42 + (rng.next_bipolar() * 0.5 + 0.5) * 1.16;
             let u = rng.next_bipolar();
-            // Gentle non-Gaussian shaping: fine satin wood grain without spiky dust crackle.
             let imp = u * (0.62 + 0.38 * u.abs());
             let side = rng.next_bipolar() * 0.14;
             self.grain_env_l = (self.grain_env_l + imp + side).clamp(-2.0, 2.0);
             self.grain_env_r = (self.grain_env_r + imp - side).clamp(-2.0, 2.0);
         }
-        // Physical contact duration shortens as skates cross wood pores faster:
-        // ~0.44 ms at slow brush -> ~0.18 ms at fast sweep.
         let grain_decay = 0.954 - 0.064 * v_norm;
         self.grain_env_l *= grain_decay;
         self.grain_env_r *= grain_decay;
-        // Differentiated micro-bump contact force kills sub-400 Hz breathy thump while
-        // preserving crisp, dry hardwood micro-grain texture.
         let grain_l = self.grain_env_l - 0.84 * self.grain_prev_l;
         let grain_r = self.grain_env_r - 0.84 * self.grain_prev_r;
         self.grain_prev_l = self.grain_env_l;
@@ -833,12 +883,6 @@ impl WoodGlideSynth {
         let g_abs = 0.5 * (grain_l.abs() + grain_r.abs());
         self.grain_activity += (g_abs - self.grain_activity) * 0.018;
 
-        // 2. Dry fine satin-finish micro-friction, lightly amplitude-modulated by grain activity
-        // so it reads as solid surface contact rather than stationary wind/breath.
-        let w_m = rng.next_bipolar();
-        let w_s = rng.next_bipolar();
-        let pink_m = self.noise_m.tick_pink(w_m);
-        let pink_s = self.noise_s.tick_pink(w_s);
         let dry_m = pink_m * 0.65 + w_m * 0.10;
         let dry_s = pink_s * 0.65 + w_s * 0.10;
         let f_l = dry_m + dry_s * 0.14;
@@ -848,13 +892,10 @@ impl WoodGlideSynth {
         let (_, sat_r, _) = self.satin_r.tick(f_r);
         let grain_mod = 0.55 + 0.78 * (self.grain_activity * 3.8).min(1.0);
 
-        // 3. Hardwood board excitation: differentiated micro-grain impulses + subtle dry contact.
         let ex_l = grain_l * 1.05 + f_l * 0.22;
         let ex_r = grain_r * 1.05 + f_r * 0.22;
         let ex_m = 0.5 * (ex_l + ex_r);
 
-        // Unity-peak normalized modal outputs (divide band by Q so wood modes color cleanly
-        // without hollow ringing or vocal formant resonance).
         let (_, m1, _) = self.mode1.tick(ex_m);
         let (_, m2, _) = self.mode2.tick(ex_m);
         let (_, m3_l, _) = self.mode3_l.tick(ex_l);
@@ -871,7 +912,7 @@ impl WoodGlideSynth {
             + (m3_r / self.q3) * 0.76
             + (m4_r / self.q4) * 0.56;
 
-        let (wood_mix, grain_direct_mix, satin_mix, trim) = match profile {
+        let (wood_mix, grain_direct_mix, satin_mix, rough_trim) = match profile {
             SoundProfile::Tactile => (1.18, 0.22, 0.42, 0.68),
             SoundProfile::Expressive => (1.08, 0.18, 0.48, 0.58),
             SoundProfile::Minimal => (0.94, 0.14, 0.34, 0.44),
@@ -879,17 +920,46 @@ impl WoodGlideSynth {
         };
 
         let satin_amt = satin_mix * grain_mod * (0.42 + 0.58 * v_norm);
-        let raw_l = wood_l * wood_mix + grain_l * grain_direct_mix + sat_l * satin_amt;
-        let raw_r = wood_r * wood_mix + grain_r * grain_direct_mix + sat_r * satin_amt;
+        let raw_rough_l = wood_l * wood_mix + grain_l * grain_direct_mix + sat_l * satin_amt;
+        let raw_rough_r = wood_r * wood_mix + grain_r * grain_direct_mix + sat_r * satin_amt;
 
-        // 4. Clean anti-breath high-pass (>420 Hz) + smooth polished-wood low-pass.
-        let (_, _, hp_l) = self.out_hp_l.tick(raw_l);
-        let (_, _, hp_r) = self.out_hp_r.tick(raw_r);
-        let (out_l, _, _) = self.out_lp_l.tick(hp_l);
-        let (out_r, _, _) = self.out_lp_r.tick(hp_r);
+        let (_, _, hp_l) = self.out_hp_l.tick(raw_rough_l);
+        let (_, _, hp_r) = self.out_hp_r.tick(raw_rough_r);
+        let (rough_out_l, _, _) = self.out_lp_l.tick(hp_l);
+        let (rough_out_r, _, _) = self.out_lp_r.tick(hp_r);
+        let g_rough = v_norm.powf(0.64) * gate_shaped * rough_trim;
 
-        let g = gain_curve * trim * self.smooth_vol;
-        [out_l * g, out_r * g]
+        // === Path B: Silky smooth tabletop (`roughness = 0.0`) ===
+        let n_l = warm_m + warm_s * 0.16;
+        let n_r = warm_m - warm_s * 0.16;
+        let p_l = pink_m + pink_s * 0.18;
+        let p_r = pink_m - pink_s * 0.18;
+
+        let (_, s_bp_l, _) = self.smooth_primary_l.tick(n_l);
+        let (_, s_bp_r, _) = self.smooth_primary_r.tick(n_r);
+        let (_, s_bd_l, _) = self.smooth_body_l.tick(n_l);
+        let (_, s_bd_r, _) = self.smooth_body_r.tick(n_r);
+        let (_, s_sl_m, _) = self.smooth_slab.tick(warm_m);
+        let (_, s_sat_l, _) = self.smooth_satin_l.tick(p_l);
+        let (_, s_sat_r, _) = self.smooth_satin_r.tick(p_r);
+
+        let (s_body_mix, s_slab_mix, s_satin_mix, smooth_trim) = match profile {
+            SoundProfile::Tactile => (0.30, 0.24, 0.13, 0.56),
+            SoundProfile::Expressive => (0.26, 0.18, 0.16, 0.48),
+            SoundProfile::Minimal => (0.22, 0.20, 0.06, 0.34),
+            SoundProfile::Mechanical => (0.28, 0.22, 0.16, 0.52),
+        };
+        let v_sm = ((1.0f32 + 3.2 * self.vel_env).ln() / (1.0f32 + 3.2 * 2.0).ln()).clamp(0.0, 1.0);
+        let s_satin_amt = s_satin_mix * v_sm.powf(1.25);
+        let raw_sm_l = s_bp_l + s_bd_l * s_body_mix + s_sl_m * s_slab_mix + s_sat_l * s_satin_amt;
+        let raw_sm_r = s_bp_r + s_bd_r * s_body_mix + s_sl_m * s_slab_mix + s_sat_r * s_satin_amt;
+        let (smooth_out_l, _, _) = self.smooth_lp_l.tick(raw_sm_l);
+        let (smooth_out_r, _, _) = self.smooth_lp_r.tick(raw_sm_r);
+        let g_smooth = v_sm.powf(1.12) * gate_shaped * smooth_trim;
+
+        let out_l = (smooth_out_l * g_smooth * smooth_w + rough_out_l * g_rough * rough_w) * self.smooth_vol;
+        let out_r = (smooth_out_r * g_smooth * smooth_w + rough_out_r * g_rough * rough_w) * self.smooth_vol;
+        [out_l, out_r]
     }
 
     fn reset_filters(&mut self) {
@@ -907,6 +977,15 @@ impl WoodGlideSynth {
         self.out_hp_r.reset();
         self.out_lp_l.reset();
         self.out_lp_r.reset();
+        self.smooth_primary_l.reset();
+        self.smooth_primary_r.reset();
+        self.smooth_body_l.reset();
+        self.smooth_body_r.reset();
+        self.smooth_slab.reset();
+        self.smooth_satin_l.reset();
+        self.smooth_satin_r.reset();
+        self.smooth_lp_l.reset();
+        self.smooth_lp_r.reset();
         self.grain_accum = 0.0;
         self.grain_env_l = 0.0;
         self.grain_env_r = 0.0;
@@ -1734,6 +1813,8 @@ impl DspEngine {
         let muted = shared.effective_muted.load(Ordering::Relaxed);
         let target_mute = if muted { 0.0 } else { 1.0 };
         let (glide_vol, glide_pitch) = shared.event_tuning(SoundCategory::MouseMove);
+        let glide_roughness =
+            f32::from_bits(shared.glide_roughness_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
         let move_enabled = !muted
             && glide_vol > 0.001
             && shared.mouse_move_enabled.load(Ordering::Relaxed);
@@ -1787,7 +1868,9 @@ impl DspEngine {
                 }
             }
 
-            let [gl, gr] = self.wood_glide.tick(&mut self.rng, profile, glide_vol);
+            let [gl, gr] = self
+                .wood_glide
+                .tick(&mut self.rng, profile, glide_vol, glide_roughness);
             sum_l += gl;
             sum_r += gr;
 
@@ -2306,6 +2389,9 @@ impl SoundsHandle {
         self.shared
             .scroll_wheel_enabled
             .store(cfg.events.scroll_wheel, Ordering::Relaxed);
+        self.shared
+            .glide_roughness_bits
+            .store((cfg.glide_roughness.clamp(0.0, 1.0) as f32).to_bits(), Ordering::Relaxed);
         self.shared.store_tuning(&cfg.tuning);
         self.shared.store_scroll(&cfg.scroll);
         self.sync_effective_mute(&st);
@@ -2811,6 +2897,53 @@ mod tests {
         assert!(peak_fast < 0.35, "wood glide too loud at fast speed: {peak_fast}");
         assert!(hz_slow < hz_fast, "brightness should rise gently with speed: slow={hz_slow} fast={hz_fast}");
         assert!(hz_fast < 2800.0, "wood glide too bright/harsh: {hz_fast}Hz");
+
+        // Verify roughness morph (0.0 = smooth silky table .. 0.5 = blend .. 1.0 = crisp textured grain)
+        let measure_roughness = |roughness: f64| -> (f32, f32) {
+            let cfg = SoundsConfig {
+                enabled: true,
+                volume: 0.45,
+                glide_roughness: roughness,
+                ..SoundsConfig::default()
+            };
+            let shared = RtShared::new(&cfg);
+            let mut engine = DspEngine::new(2027, 0.45, Arc::new(CustomPackCache::default()));
+            let mut buf = vec![0.0f32; 256 * CHANNELS];
+            for _ in 0..25 {
+                shared.add_mouse_delta_tenths(64, 0);
+                engine.render_block(&shared, &mut buf);
+            }
+            let mut sum_sq = 0.0f64;
+            let mut diff_sq = 0.0f64;
+            let mut prev = 0.0f32;
+            let mut n = 0usize;
+            for _ in 0..16 {
+                shared.add_mouse_delta_tenths(64, 0);
+                engine.render_block(&shared, &mut buf);
+                for frame in buf.chunks_exact(2) {
+                    let mono = 0.5 * (frame[0] + frame[1]);
+                    sum_sq += (mono as f64) * (mono as f64);
+                    let d = mono - prev;
+                    diff_sq += (d as f64) * (d as f64);
+                    prev = mono;
+                    n += 1;
+                }
+            }
+            let rms = (sum_sq / n as f64).sqrt() as f32;
+            let hz = ((diff_sq / sum_sq).sqrt() * (SAMPLE_RATE as f64) / (2.0 * std::f64::consts::PI)) as f32;
+            (rms, hz)
+        };
+        let (rms_0, hz_0) = measure_roughness(0.0);
+        let (rms_50, hz_50) = measure_roughness(0.5);
+        let (rms_100, hz_100) = measure_roughness(1.0);
+        eprintln!(
+            "wood_glide roughness morph: 0% rms={rms_0:.5} ~{hz_0:.0}Hz | 50% rms={rms_50:.5} ~{hz_50:.0}Hz | 100% rms={rms_100:.5} ~{hz_100:.0}Hz"
+        );
+        assert!(rms_0 > 0.002 && rms_50 > 0.002 && rms_100 > 0.002);
+        assert!(
+            hz_0 < hz_50 && hz_50 < hz_100,
+            "roughness 0% -> 50% -> 100% must smoothly morph from warm silky to crisp textured wood"
+        );
     }
 
     #[test]

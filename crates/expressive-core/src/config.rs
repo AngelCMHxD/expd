@@ -406,6 +406,8 @@ pub struct SoundsConfig {
     pub profile: String,
     pub mute_in_fullscreen: bool,
     pub mute_in_dnd: bool,
+    /// Surface texture roughness for `mouseMove` wood glide (`0.0` = silky smooth .. `1.0` = crisp textured wood grain, default `1.0`).
+    pub glide_roughness: f64,
     pub events: SoundEventsConfig,
     pub tuning: SoundTuningConfig,
     pub scroll: ScrollSoundConfig,
@@ -419,6 +421,7 @@ impl Default for SoundsConfig {
             profile: "tactile".to_string(),
             mute_in_fullscreen: true,
             mute_in_dnd: true,
+            glide_roughness: 1.0,
             events: SoundEventsConfig::default(),
             tuning: SoundTuningConfig::default(),
             scroll: ScrollSoundConfig::default(),

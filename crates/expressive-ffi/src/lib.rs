@@ -215,6 +215,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "soundsProfile": c.sounds.profile,
         "soundsMuteFullscreen": c.sounds.mute_in_fullscreen,
         "soundsMuteDnd": c.sounds.mute_in_dnd,
+        "soundsGlideRoughness": c.sounds.glide_roughness,
         "soundsEvents": sounds_events_json(&c.sounds.events),
         "soundsTuning": sounds_tuning_json(&c.sounds.tuning),
         "soundsScroll": sounds_scroll_json(&c.sounds.scroll),
@@ -2768,10 +2769,13 @@ pub extern "C" fn es_core_dispatch(
                     *slot = expressive_core::config::SoundEventTuning::default();
                     if matches!(key, "scrollWheel" | "scroll_wheel" | "scroll") {
                         c.sounds.scroll = expressive_core::config::ScrollSoundConfig::default();
+                    } else if matches!(key, "mouseMove" | "mouse_move") {
+                        c.sounds.glide_roughness = 1.0;
                     }
                 } else {
                     c.sounds.tuning = expressive_core::config::SoundTuningConfig::default();
                     c.sounds.scroll = expressive_core::config::ScrollSoundConfig::default();
+                    c.sounds.glide_roughness = 1.0;
                 }
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
@@ -2779,6 +2783,23 @@ pub extern "C" fn es_core_dispatch(
             });
             if let Some(sc) = next_cfg {
                 core.sounds.apply_config(sc);
+            }
+        }
+        "sound.setGlideRoughness" => {
+            if let Some(v) = payload
+                .get("roughness")
+                .or_else(|| payload.get("value"))
+                .and_then(Value::as_f64)
+            {
+                let next_cfg = core.cfg.lock().ok().map(|mut c| {
+                    c.sounds.glide_roughness = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+                    let _ = c.save();
+                    core.sink.emit("config", &config_json(&c));
+                    c.sounds.clone()
+                });
+                if let Some(sc) = next_cfg {
+                    core.sounds.apply_config(sc);
+                }
             }
         }
         "sound.setScrollOptions" => {

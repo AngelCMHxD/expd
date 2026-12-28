@@ -15,6 +15,8 @@ ColumnLayout {
     readonly property bool muteDnd: cfg.soundsMuteDnd !== undefined ? Boolean(cfg.soundsMuteDnd) : true
     readonly property var eventsMap: cfg.soundsEvents || ({})
     readonly property var tuningMap: cfg.soundsTuning || ({})
+    readonly property real glideRoughness: cfg.soundsGlideRoughness !== undefined ? Number(cfg.soundsGlideRoughness) : 1.0
+    readonly property bool isGlideCustom: Math.abs(glideRoughness - 1.0) > 0.015
     readonly property var scrollCfg: cfg.soundsScroll || ({})
     readonly property string scrollStyle: (scrollCfg.style !== undefined && String(scrollCfg.style).length > 0) ? String(scrollCfg.style) : "ratchet"
     readonly property real scrollClickiness: scrollCfg.clickiness !== undefined ? Number(scrollCfg.clickiness) : 0.78
@@ -96,6 +98,7 @@ ColumnLayout {
 
     function isTuned(key) {
         if (key === "scrollWheel" && isScrollCustom) return true;
+        if (key === "mouseMove" && isGlideCustom) return true;
         return Math.abs(eventVol(key) - 1.0) > 0.015 || Math.abs(eventPitch(key) - 1.0) > 0.015;
     }
 
@@ -762,6 +765,53 @@ ColumnLayout {
                                     value: sEvCard.evSt
                                     when: !evPitchSlider.pressed
                                 }
+                            }
+                        }
+                    }
+
+                    // Wood cursor glide surface roughness slider (0% Smooth .. 100% Textured)
+                    ColumnLayout {
+                        visible: sEvCard.modelData.key === "mouseMove"
+                        Layout.fillWidth: true
+                        Layout.topMargin: 2
+                        spacing: 2
+                        opacity: sEvCard.isOn ? 1.0 : 0.42
+                        enabled: sEvCard.isOn
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: "Surface roughness (Smooth ↔ Textured)"
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Text {
+                                text: Math.round(root.glideRoughness * 100) + "%"
+                                color: root.isGlideCustom ? Theme.primary : Theme.fgSurfaceVariant
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        M3ESlider {
+                            id: glideRoughSlider
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 22
+                            from: 0.0
+                            to: 1.0
+                            stepSize: 0.05
+                            value: root.glideRoughness
+                            playDragSound: false
+                            onMoved: Core.dispatch("sound.setGlideRoughness", { roughness: value })
+                            Binding {
+                                target: glideRoughSlider
+                                property: "value"
+                                value: root.glideRoughness
+                                when: !glideRoughSlider.pressed
                             }
                         }
                     }

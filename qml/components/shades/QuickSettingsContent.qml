@@ -63,6 +63,8 @@ Item {
     readonly property bool soundsMuteDnd: (Core.config && Core.config.soundsMuteDnd !== undefined) ? Boolean(Core.config.soundsMuteDnd) : true
     readonly property var soundsEvents: (Core.config && Core.config.soundsEvents) ? Core.config.soundsEvents : ({})
     readonly property var soundsTuning: (Core.config && Core.config.soundsTuning) ? Core.config.soundsTuning : ({})
+    readonly property real soundsGlideRoughness: (Core.config && Core.config.soundsGlideRoughness !== undefined) ? Number(Core.config.soundsGlideRoughness) : 1.0
+    readonly property bool isGlideCustom: Math.abs(soundsGlideRoughness - 1.0) > 0.015
     readonly property var soundsScroll: (Core.config && Core.config.soundsScroll) ? Core.config.soundsScroll : ({})
     readonly property string soundsScrollStyle: (soundsScroll.style !== undefined && String(soundsScroll.style).length > 0) ? String(soundsScroll.style) : "ratchet"
     readonly property real soundsScrollClickiness: soundsScroll.clickiness !== undefined ? Number(soundsScroll.clickiness) : 0.78
@@ -169,6 +171,7 @@ Item {
 
     function isSoundTuned(key) {
         if (key === "scrollWheel" && isScrollCustom) return true;
+        if (key === "mouseMove" && isGlideCustom) return true;
         return Math.abs(soundEventVol(key) - 1.0) > 0.015 || Math.abs(soundEventPitch(key) - 1.0) > 0.015;
     }
 
@@ -3027,6 +3030,42 @@ Item {
                                                 Text { text: evCard.modelData.lowHint; color: Theme.alpha(Theme.fgSurfaceVariant, 0.72); font.family: Theme.fontSans; font.pixelSize: 9 }
                                                 Item { Layout.fillWidth: true }
                                                 Text { text: evCard.modelData.highHint; color: Theme.alpha(Theme.fgSurfaceVariant, 0.72); font.family: Theme.fontSans; font.pixelSize: 9 }
+                                            }
+                                        }
+
+                                        // Wood cursor glide surface roughness slider (0% Smooth .. 100% Textured)
+                                        ColumnLayout {
+                                            visible: evCard.modelData.key === "mouseMove"
+                                            Layout.fillWidth: true
+                                            spacing: 1
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Text { text: "Roughness"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 10 }
+                                                Item { Layout.fillWidth: true }
+                                                Text {
+                                                    text: Math.round(qsRoot.soundsGlideRoughness * 100) + "%"
+                                                    color: qsRoot.isGlideCustom ? Theme.primary : Theme.fgSurface
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.DemiBold
+                                                }
+                                            }
+                                            MiniTuneSlider {
+                                                from: 0.0
+                                                to: 1.0
+                                                stepSize: 0.05
+                                                value: qsRoot.soundsGlideRoughness
+                                                onDraggingChanged: active => qsRoot._soundSliderDragging = active
+                                                onValueEdited: v => {
+                                                    Core.dispatch("sound.setGlideRoughness", { roughness: v });
+                                                }
+                                            }
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Text { text: "Smooth"; color: Theme.alpha(Theme.fgSurfaceVariant, 0.72); font.family: Theme.fontSans; font.pixelSize: 9 }
+                                                Item { Layout.fillWidth: true }
+                                                Text { text: "Textured"; color: Theme.alpha(Theme.fgSurfaceVariant, 0.72); font.family: Theme.fontSans; font.pixelSize: 9 }
                                             }
                                         }
 
