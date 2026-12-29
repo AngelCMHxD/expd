@@ -133,6 +133,7 @@ LayerWindow {
     exclusiveZone: -1
     layer: "overlay"
     keyboardFocus: activeShade.length > 0 ? "ondemand" : "none"
+    maskEnabled: activeShade.length === 0
     scope: "expressive-shade"
 
     Timer {
@@ -213,8 +214,11 @@ LayerWindow {
             openTrigger.stop();
             if (card.state === "open") {
                 Core.playSound("panelCollapse", 0);
+                card.state = "closed";
+            } else {
+                card.state = "closed";
+                Qt.callLater(shadeWin.closedDone);
             }
-            card.state = "closed";
         }
     }
 

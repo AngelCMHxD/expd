@@ -54,6 +54,7 @@ LayerWindow {
     exclusiveZone: -1
     layer: "overlay"
     keyboardFocus: active ? "ondemand" : "none"
+    maskEnabled: !active
     scope: "expressive-menu"
 
     Timer {
@@ -95,7 +96,12 @@ LayerWindow {
     function closeMenu() {
         openTrigger.stop();
         active = false;
-        menuCard.state = "closed";
+        if (menuCard.state === "open") {
+            menuCard.state = "closed";
+        } else {
+            menuCard.state = "closed";
+            Qt.callLater(menuWin.closedDone);
+        }
     }
 
     Component.onCompleted: {
