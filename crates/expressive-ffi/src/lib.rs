@@ -144,6 +144,8 @@ fn config_json(c: &ShellConfig) -> Value {
         "fontSans": c.appearance.font_sans,
         "fontMono": c.appearance.font_mono,
         "iconTheme": c.appearance.icon_theme,
+        "cursorTheme": c.appearance.cursor_theme,
+        "cursorSize": c.appearance.cursor_size.clamp(16, 64),
         "use24hClock": c.appearance.use_24h_clock,
         "visualizerEnabled": c.media.visualizer_enabled,
         "dockMode": c.dock.mode,
@@ -699,9 +701,24 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     let initial_idle_suspend_sec = cfg.power.idle_suspend_sec;
     if !side_by_side {
         let boot_dark = cfg.appearance.dark_mode;
+        let boot_cursor_theme = cfg.appearance.cursor_theme.clone();
+        let boot_cursor_size = cfg.appearance.cursor_size.clamp(16, 64);
+        let sync_cursor_on_boot = !boot_cursor_theme.is_empty() || boot_cursor_size != 24;
         h.spawn(async move {
             let _ = tokio::task::spawn_blocking(move || {
                 expressive_core::system_theme::sync_system_color_scheme(boot_dark);
+                if sync_cursor_on_boot {
+                    expressive_core::system_theme::sync_cursor_theme(
+                        &boot_cursor_theme,
+                        boot_cursor_size,
+                    );
+                    if let Err(err) = expressive_core::compositor_config::apply_compositor_cursor(
+                        &boot_cursor_theme,
+                        boot_cursor_size,
+                    ) {
+                        tracing::warn!("compositor_config: startup cursor sync failed: {err}");
+                    }
+                }
             })
             .await;
         });
@@ -2692,6 +2709,7 @@ pub extern "C" fn es_core_dispatch(
         // Generic live config updates (persisted to config.toml and re-emitted to QML)
         "config.set" => {
             if let Ok(mut c) = core.cfg.lock() {
+                let mut cursor_dirty = false;
                 if let Some(v) = payload.get("use24hClock").and_then(Value::as_bool) {
                     c.appearance.use_24h_clock = v;
                 }
@@ -2710,6 +2728,25 @@ pub extern "C" fn es_core_dispatch(
                 }
                 if let Some(v) = payload.get("iconTheme").and_then(Value::as_str) {
                     c.appearance.icon_theme = v.trim().to_string();
+                }
+                if let Some(v) = payload.get("cursorTheme").and_then(Value::as_str) {
+                    let next = v.trim().to_string();
+                    if c.appearance.cursor_theme != next {
+                        c.appearance.cursor_theme = next;
+                        cursor_dirty = true;
+                    }
+                }
+                if let Some(v) = payload.get("cursorSize") {
+                    let parsed = v
+                        .as_u64()
+                        .or_else(|| v.as_f64().map(|f| f.round().max(0.0) as u64));
+                    if let Some(raw) = parsed {
+                        let next = (raw as u32).clamp(16, 64);
+                        if c.appearance.cursor_size != next {
+                            c.appearance.cursor_size = next;
+                            cursor_dirty = true;
+                        }
+                    }
                 }
                 if let Some(v) = payload.get("sortByUsage").and_then(Value::as_bool) {
                     c.launcher.sort_by_usage = v;
@@ -3185,12 +3222,36 @@ pub extern "C" fn es_core_dispatch(
                 if idle_dirty {
                     core.idle.apply(c.power.idle_lock_sec, c.power.idle_suspend_sec);
                 }
+                let cursor_sync = if cursor_dirty {
+                    Some((
+                        c.appearance.cursor_theme.clone(),
+                        c.appearance.cursor_size.clamp(16, 64),
+                    ))
+                } else {
+                    None
+                };
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
                 core.plugins.sync_runners(&c);
                 drop(c);
                 if updates_cfg_changed {
                     core.updates.refresh_local();
+                }
+                if let Some((ct, cs)) = cursor_sync {
+                    let sink = core.sink.clone();
+                    core.rt.spawn(async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            expressive_core::system_theme::sync_cursor_theme(&ct, cs);
+                            if let Err(err) =
+                                expressive_core::compositor_config::apply_compositor_cursor(&ct, cs)
+                            {
+                                tracing::warn!("compositor_config: cursor sync failed: {err}");
+                            }
+                            let st = expressive_core::compositor_config::read_compositor_state();
+                            sink.emit("compositor", &st);
+                        })
+                        .await;
+                    });
                 }
             }
         }

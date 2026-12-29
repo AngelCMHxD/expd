@@ -99,6 +99,7 @@ public:
     Q_INVOKABLE void playSound(const QString &event, double value = 0.0) const;
     Q_INVOKABLE QString resolveIcon(const QString &appId) const;
     Q_INVOKABLE QVariantList availableIconThemes() const;
+    Q_INVOKABLE QVariantList availableCursorThemes() const;
     Q_INVOKABLE void copyToClipboard(const QString &text) const;
     Q_INVOKABLE bool captureFreeze(const QString &tmpPath);
     Q_INVOKABLE bool captureFreezeDesktop(const QString &basePath);

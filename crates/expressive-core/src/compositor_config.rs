@@ -15,6 +15,11 @@ pub trait CompositorConfigAdapter: Send + Sync {
     fn is_available(&self) -> bool;
     fn read_state(&self) -> Value;
     fn apply_patch(&self, payload: &Value) -> Value;
+    /// Apply cursor theme and size in the active compositor configuration.
+    /// Default no-op keeps non-cursor-managing adapters compatible.
+    fn apply_cursor(&self, _theme: &str, _size: u32) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Returns the active compositor configuration adapter for the current session.
@@ -72,6 +77,13 @@ pub fn apply_compositor_patch(payload: &Value) -> Value {
             "available": false,
             "error": "No supported compositor detected",
         }),
+    }
+}
+
+pub fn apply_compositor_cursor(theme: &str, size: u32) -> Result<(), String> {
+    match active_adapter() {
+        Some(adapter) => adapter.apply_cursor(theme, size),
+        None => Ok(()),
     }
 }
 
@@ -567,6 +579,7 @@ impl CompositorConfigAdapter for UmbrielConfigAdapter {
                 "client_window_drag": get_bool(&cfg, "input.client_window_drag", true),
                 "window_drag_toggle": get_str(&cfg, "input.window_drag_toggle", "none"),
                 "mod_right_double_click": get_str(&cfg, "input.mod_right_double_click", "none"),
+                "cursor_theme": get_str(&cfg, "input.cursor.theme", ""),
                 "cursor_size": get_int(&cfg, "input.cursor.size", 24),
                 "cursor_follows_focus": get_bool(&cfg, "input.cursor.follows_focus", false),
                 "cursor_hardware": get_bool(&cfg, "input.cursor.hardware_cursor", true),
@@ -830,6 +843,62 @@ impl CompositorConfigAdapter for UmbrielConfigAdapter {
         }
         res
     }
+
+    fn apply_cursor(&self, theme: &str, size: u32) -> Result<(), String> {
+        if !self.config_path.is_file() {
+            return Ok(());
+        }
+        let orig_config = std::fs::read_to_string(&self.config_path)
+            .map_err(|e| format!("Read config failed: {e}"))?;
+        let text = Self::apply_cursor_to_toml(&orig_config, theme, size);
+        if text == orig_config {
+            return Ok(());
+        }
+        toml::from_str::<toml::Value>(&text)
+            .map_err(|e| format!("TOML syntax error: {e}"))?;
+
+        write_atomic_file(&self.config_path, &text)
+            .map_err(|e| format!("Write failed: {e}"))?;
+
+        if let Ok(out) = Command::new("umbriel").args(["config", "validate"]).output()
+            && !out.status.success()
+        {
+            let _ = write_atomic_file(&self.config_path, &orig_config);
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let err = if !stderr.is_empty() {
+                stderr
+            } else if !stdout.is_empty() {
+                stdout
+            } else {
+                "Validation failed".into()
+            };
+            return Err(err);
+        }
+
+        let _ = Command::new("umbriel").args(["msg", "config-reload"]).output();
+        Ok(())
+    }
+}
+
+impl UmbrielConfigAdapter {
+    fn apply_cursor_to_toml(text: &str, theme: &str, size: u32) -> String {
+        let theme = theme.trim();
+        let size = size.clamp(16, 64);
+        let mut out = if theme.is_empty() {
+            set_toml_key(text, "input.cursor", "theme", None)
+        } else {
+            set_toml_key(text, "input.cursor", "theme", Some(&json!(theme)))
+        };
+        out = set_toml_key(&out, "input.cursor", "size", Some(&json!(size)));
+        out
+    }
+}
+
+fn write_atomic_file(path: &Path, content: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, content.as_bytes())?;
+    std::fs::rename(&tmp, path)
 }
 
 fn get_toml<'a>(root: &'a toml::Value, path: &str) -> Option<&'a toml::Value> {
@@ -1141,5 +1210,23 @@ mod tests {
         assert!(out.starts_with("# Umbriel starting configuration\n"));
         assert!(out.contains("gap = 12\n"));
         assert!(toml::from_str::<toml::Value>(&out).is_ok());
+    }
+
+    #[test]
+    fn umbriel_apply_cursor_updates_and_clears_theme_cleanly() {
+        let src = "# Keep comment\n[layout]\ngap = 8\n\n[input.cursor]\nhardware_cursor = true\n";
+        let updated = UmbrielConfigAdapter::apply_cursor_to_toml(src, "breeze", 32);
+        let parsed: toml::Value = toml::from_str(&updated).expect("valid TOML");
+        assert_eq!(get_str(&parsed, "input.cursor.theme", ""), "breeze");
+        assert_eq!(get_int(&parsed, "input.cursor.size", 0), 32);
+        assert!(get_bool(&parsed, "input.cursor.hardware_cursor", false));
+        assert!(updated.contains("# Keep comment"));
+
+        // Clearing theme back to system default removes `theme` while preserving `size`
+        let cleared = UmbrielConfigAdapter::apply_cursor_to_toml(&updated, "", 24);
+        let parsed2: toml::Value = toml::from_str(&cleared).expect("valid TOML");
+        assert_eq!(get_str(&parsed2, "input.cursor.theme", ""), "");
+        assert_eq!(get_int(&parsed2, "input.cursor.size", 0), 24);
+        assert!(!cleared.contains("theme ="));
     }
 }

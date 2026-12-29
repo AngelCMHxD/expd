@@ -12,6 +12,14 @@ ColumnLayout {
     readonly property bool vizOn: Boolean(cfg.visualizerEnabled)
     readonly property string currentIconTheme: String(cfg.iconTheme || "")
     property var installedIconThemes: Core.availableIconThemes()
+    readonly property string currentCursorTheme: String(cfg.cursorTheme || "")
+    readonly property int currentCursorSize: Math.max(16, Math.min(64, Math.round(Number(cfg.cursorSize || 24))))
+    property var installedCursorThemes: Core.availableCursorThemes()
+    onCurrentCursorSizeChanged: {
+        if (cursorSizeSlider && !cursorSizeSlider.pressed) {
+            cursorSizeSlider.value = currentCursorSize;
+        }
+    }
 
     readonly property var previewApps: {
         const apps = Core.apps || [];
@@ -42,6 +50,18 @@ ColumnLayout {
         return Core.systemIconTheme.length > 0
             ? ("System default (" + Core.systemIconTheme + ")")
             : "System default";
+    }
+
+    readonly property string activeCursorThemeLabel: {
+        if (currentCursorTheme.length > 0) {
+            for (let i = 0; i < installedCursorThemes.length; i++) {
+                if (String(installedCursorThemes[i].id || "") === currentCursorTheme) {
+                    return String(installedCursorThemes[i].name || currentCursorTheme);
+                }
+            }
+            return currentCursorTheme;
+        }
+        return "System default";
     }
 
     component TogglePill: Rectangle {
@@ -382,6 +402,194 @@ ColumnLayout {
                     }
                 }
             }
+        }
+    }
+
+    // Cursor theme & size selector with system and compositor sync
+    SettingCard {
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text {
+                    text: "Cursor"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: "Active: " + root.activeCursorThemeLabel + " · " + root.currentCursorSize + " px"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+            }
+            Rectangle {
+                Layout.preferredHeight: 28
+                Layout.preferredWidth: refreshCursorTxt.implicitWidth + 18
+                radius: refreshCursorM.pressed ? 10 : 14
+                color: refreshCursorM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                Text {
+                    id: refreshCursorTxt
+                    anchors.centerIn: parent
+                    text: "Refresh"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                }
+                MouseArea {
+                    id: refreshCursorM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: Core.playSound("hover", 0)
+                    onClicked: {
+                        Core.playSound("settingsButton", 0);
+                        root.installedCursorThemes = Core.availableCursorThemes();
+                    }
+                }
+            }
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Repeater {
+                model: root.installedCursorThemes
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property string themeId: String(modelData.id || "")
+                    readonly property string themeName: String(modelData.name || themeId)
+                    readonly property bool selected: root.currentCursorTheme === themeId
+
+                    height: 30
+                    width: cursorChipLabel.implicitWidth + 24
+                    radius: cursorChipM.pressed ? 10 : 15
+                    color: selected
+                        ? Theme.primaryContainer
+                        : (cursorChipM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    border.width: selected ? 1.5 : 1
+                    border.color: selected ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.35)
+                    scale: cursorChipM.pressed ? 0.95 : 1.0
+
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 } }
+                    Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.005 } }
+
+                    Text {
+                        id: cursorChipLabel
+                        anchors.centerIn: parent
+                        text: parent.themeName
+                        color: parent.selected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: parent.selected ? Font.DemiBold : Font.Medium
+                    }
+
+                    MouseArea {
+                        id: cursorChipM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onEntered: Core.playSound("hover", 0)
+                        onClicked: {
+                            Core.playSound("settingsButton", 0);
+                            Core.dispatch("config.set", { cursorTheme: parent.themeId });
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: Theme.alpha(Theme.outlineVariant, 0.25)
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                text: "Cursor size"
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+            }
+            Item { Layout.fillWidth: true }
+            RowLayout {
+                spacing: 6
+                Repeater {
+                    model: [16, 24, 32, 40, 48, 64]
+                    delegate: Rectangle {
+                        required property int modelData
+                        readonly property bool selected: root.currentCursorSize === modelData
+                        Layout.preferredHeight: 24
+                        Layout.preferredWidth: sizePresetTxt.implicitWidth + 14
+                        radius: sizePresetM.pressed ? 8 : 12
+                        color: selected
+                            ? Theme.primaryContainer
+                            : (sizePresetM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                        border.width: selected ? 1.5 : 1
+                        border.color: selected ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.35)
+                        Text {
+                            id: sizePresetTxt
+                            anchors.centerIn: parent
+                            text: String(parent.modelData)
+                            color: parent.selected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                            font.family: Theme.fontMono
+                            font.pixelSize: 10
+                            font.weight: parent.selected ? Font.DemiBold : Font.Medium
+                        }
+                        MouseArea {
+                            id: sizePresetM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onEntered: Core.playSound("hover", 0)
+                            onClicked: {
+                                Core.playSound("settingsButton", 0);
+                                Core.dispatch("config.set", { cursorSize: parent.modelData });
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                text: Math.round(cursorSizeSlider.pressed ? cursorSizeSlider.value : root.currentCursorSize) + " px"
+                color: Theme.primary
+                font.family: Theme.fontMono
+                font.pixelSize: 11
+                Layout.minimumWidth: 38
+                horizontalAlignment: Text.AlignRight
+            }
+        }
+
+        M3ESlider {
+            id: cursorSizeSlider
+            Layout.fillWidth: true
+            from: 16
+            to: 64
+            stepSize: 2
+            value: root.currentCursorSize
+            onDragFinished: Core.dispatch("config.set", { cursorSize: Math.round(value) })
+        }
+
+        Text {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: "Applies immediately in Umbriel. Some Wayland, Electron, or Qt apps may need to be reopened to pick up updated XCURSOR environment settings."
+            color: Theme.fgSurfaceVariant
+            font.family: Theme.fontSans
+            font.pixelSize: 10
+            opacity: 0.85
         }
     }
 

@@ -480,6 +480,101 @@ QVariantList ShellBridge::availableIconThemes() const
     return out;
 }
 
+QVariantList ShellBridge::availableCursorThemes() const
+{
+    const QString home = QDir::homePath();
+    const QStringList searchDirs = {
+        home + QStringLiteral("/.icons"),
+        home + QStringLiteral("/.local/share/icons"),
+        QStringLiteral("/usr/local/share/icons"),
+        QStringLiteral("/usr/share/icons"),
+    };
+
+    QSet<QString> seen;
+    struct CursorThemeEntry {
+        QString id;
+        QString name;
+        QString comment;
+    };
+    QList<CursorThemeEntry> entries;
+
+    for (const QString &base : searchDirs) {
+        QDir baseDir(base);
+        if (!baseDir.exists()) {
+            continue;
+        }
+        const QStringList subdirs = baseDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QString &dirName : subdirs) {
+            if (seen.contains(dirName) || dirName == QLatin1String("default")) {
+                continue;
+            }
+            const QDir cursorsDir(baseDir.filePath(dirName + QStringLiteral("/cursors")));
+            if (!cursorsDir.exists()) {
+                continue;
+            }
+            if (cursorsDir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty()) {
+                continue;
+            }
+
+            QString displayName;
+            QString comment;
+            QFile file(baseDir.filePath(dirName + QStringLiteral("/index.theme")));
+            if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                bool inHeader = false;
+                QTextStream ts(&file);
+                while (!ts.atEnd()) {
+                    const QString line = ts.readLine().trimmed();
+                    if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) {
+                        continue;
+                    }
+                    if (line.startsWith(QLatin1Char('['))) {
+                        if (inHeader) {
+                            break;
+                        }
+                        inHeader = (line == QLatin1String("[Icon Theme]"));
+                        continue;
+                    }
+                    if (!inHeader) {
+                        continue;
+                    }
+                    if (line.startsWith(QLatin1String("Name=")) && displayName.isEmpty()) {
+                        displayName = line.mid(5).trimmed();
+                    } else if (line.startsWith(QLatin1String("Comment=")) && comment.isEmpty()) {
+                        comment = line.mid(8).trimmed();
+                    }
+                }
+            }
+
+            seen.insert(dirName);
+            entries.append({
+                dirName,
+                displayName.isEmpty() ? dirName : displayName,
+                comment,
+            });
+        }
+    }
+
+    std::sort(entries.begin(), entries.end(), [](const CursorThemeEntry &a, const CursorThemeEntry &b) {
+        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
+
+    QVariantList out;
+    QVariantMap sysEntry;
+    sysEntry.insert(QStringLiteral("id"), QString());
+    sysEntry.insert(QStringLiteral("name"), QStringLiteral("System default"));
+    sysEntry.insert(QStringLiteral("comment"), QStringLiteral("Use system/compositor default cursor"));
+    out.append(sysEntry);
+
+    for (const CursorThemeEntry &e : entries) {
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), e.id);
+        m.insert(QStringLiteral("name"), e.name);
+        m.insert(QStringLiteral("comment"), e.comment);
+        out.append(m);
+    }
+    return out;
+}
+
 void ShellBridge::copyToClipboard(const QString &text) const
 {
     if (auto *cb = QGuiApplication::clipboard()) {
