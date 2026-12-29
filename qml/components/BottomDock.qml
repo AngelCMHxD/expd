@@ -100,16 +100,11 @@ LayerWindow {
     readonly property bool isSuppressed: {
         if (gameMode || isFullscreen) return true;
         const wins = allWindows;
-        const scr = myScreenObj;
-        const outX = scr ? Number(scr.virtualX || 0) : 0;
-        const outY = scr ? Number(scr.virtualY || 0) : 0;
-        const outW = scr ? Number(scr.width || 0) : 0;
-        const outH = scr ? Number(scr.height || 0) : 0;
         for (let i = 0; i < wins.length; i++) {
             const w = wins[i];
             if (!w || !w.visible || w.minimized || w.scratchpad || w.tab_hidden === true) continue;
             if (!matchesOutput(w)) continue;
-            if (!isOnMonitorViewport(w, outX, outY, outW, outH)) continue;
+            if (!(w.active && w.focused)) continue;
             if (String(w.contentType || "").toLowerCase() === "game") {
                 return true;
             }

@@ -456,24 +456,12 @@ pub async fn focus_window(window_id: &str) -> anyhow::Result<()> {
 }
 
 pub async fn toggle_window_floating(window_id: &str) -> anyhow::Result<()> {
-    let payload = serde_json::json!({
+    send_action_payload(serde_json::json!({
         "cmd": "action",
         "action": "window-toggle-floating",
         "window": window_id,
-    });
-    if send_action_payload(payload).await.is_ok() {
-        return Ok(());
-    }
-    let status = tokio::process::Command::new("umbriel")
-        .args(["msg", "window-toggle-floating", window_id])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .await?;
-    if !status.success() {
-        anyhow::bail!("umbriel msg window-toggle-floating exited with {status}");
-    }
-    Ok(())
+    }))
+    .await
 }
 
 pub async fn center_window() -> anyhow::Result<()> {
