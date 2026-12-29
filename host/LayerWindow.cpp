@@ -3,6 +3,7 @@
 #include <LayerShellQt/Window>
 #include <QEvent>
 #include <QGuiApplication>
+#include <QPlatformSurfaceEvent>
 #include <QResizeEvent>
 
 LayerWindow::LayerWindow(QWindow *parent)
@@ -53,7 +54,13 @@ void LayerWindow::setLayerVisible(bool v)
 
 bool LayerWindow::event(QEvent *ev)
 {
-    if (ev->type() == QEvent::PlatformSurface || ev->type() == QEvent::Show) {
+    if (ev->type() == QEvent::PlatformSurface) {
+        auto *surfaceEv = static_cast<QPlatformSurfaceEvent *>(ev);
+        if (surfaceEv->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated) {
+            applyLayerShell();
+            applyMask();
+        }
+    } else if (ev->type() == QEvent::Show) {
         applyLayerShell();
         applyMask();
     }
@@ -145,6 +152,9 @@ void LayerWindow::applyMask()
     if (!m_maskEnabled) {
         setClickThrough(false);
         setMask(QRegion());
+        if (isVisible()) {
+            requestUpdate();
+        }
         return;
     }
 
@@ -180,6 +190,9 @@ void LayerWindow::applyMask()
     } else {
         setClickThrough(false);
         setMask(region);
+    }
+    if (isVisible()) {
+        requestUpdate();
     }
 }
 
