@@ -262,7 +262,6 @@ pub struct LauncherConfig {
 #[serde(default)]
 pub struct AppearanceConfig {
     pub dark_mode: bool,
-    pub qs_theme_button: bool,
     pub use_24h_clock: bool,
     pub font_sans: String,
     pub font_mono: String,
@@ -458,7 +457,6 @@ impl Default for BarConfig {
             "wifi".to_string(),
             "bluetooth".to_string(),
             "mic".to_string(),
-            "theme".to_string(),
             "dnd".to_string(),
             "ppd".to_string(),
             "audio".to_string(),
@@ -605,7 +603,6 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             dark_mode: true,
-            qs_theme_button: true,
             use_24h_clock: false,
             font_sans: "Poppins".to_string(),
             font_mono: "JetBrainsMono Nerd Font".to_string(),
