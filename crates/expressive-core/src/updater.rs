@@ -88,6 +88,14 @@ pub struct UpdatesState {
     pub repo_path: String,
     #[serde(rename = "runningFromLocalRepo")]
     pub running_from_local_repo: bool,
+    #[serde(rename = "runningExe")]
+    pub running_exe: String,
+    #[serde(rename = "installPrefix")]
+    pub install_prefix: String,
+    #[serde(rename = "duplicateInstalls")]
+    pub duplicate_installs: Vec<String>,
+    #[serde(rename = "pathShadowWarning")]
+    pub path_shadow_warning: String,
     pub branch: String,
     #[serde(rename = "localCommit")]
     pub local_commit: String,
@@ -133,6 +141,10 @@ impl Default for UpdatesState {
             repo_detected: false,
             repo_path: String::new(),
             running_from_local_repo: false,
+            running_exe: String::new(),
+            install_prefix: String::new(),
+            duplicate_installs: Vec::new(),
+            path_shadow_warning: String::new(),
             branch: String::new(),
             local_commit: String::new(),
             local_commit_subject: String::new(),
@@ -173,7 +185,25 @@ impl UpdatesHandle {
     pub fn spawn(cfg: Arc<Mutex<ShellConfig>>, toast: ToastFn) -> Arc<Self> {
         let initial = {
             let snap = cfg.lock().map(|c| c.clone()).unwrap_or_default();
-            inspect_local_state(&snap, UpdatesState::default())
+            let st = inspect_local_state(&snap, UpdatesState::default());
+            if !st.path_shadow_warning.is_empty() {
+                warn!("updater: {}", st.path_shadow_warning);
+            }
+            let cur_exe = std::env::current_exe().ok();
+            let repo_path_opt = (!st.repo_path.is_empty()).then(|| PathBuf::from(&st.repo_path));
+            if has_unconfigured_system_repo_mismatch(
+                cur_exe.as_deref(),
+                repo_path_opt.as_deref(),
+                st.running_from_local_repo,
+                &snap.updates.repo_path,
+            ) {
+                warn!(
+                    "updater: running system binary {} while auto-detected repo at {} (updates.repo_path is empty); background auto-updates will switch to ~/.local/bin/expd instead of invoking pkexec",
+                    st.running_exe,
+                    st.repo_path
+                );
+            }
+            st
         };
         let (state_tx, state_rx) = watch::channel(initial.clone());
         let handle = Arc::new(Self {
@@ -1628,15 +1658,160 @@ fn install_prefix_for_exe(exe: &Path) -> Option<PathBuf> {
     }
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_expd_installs_in_dirs(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut seen_canon = std::collections::HashSet::<PathBuf>::new();
+    for dir in dirs {
+        let candidate = dir.join("expd");
+        if !is_executable_file(&candidate) {
+            continue;
+        }
+        let canon = std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+        if seen_canon.insert(canon) {
+            found.push(candidate);
+        }
+    }
+    found
+}
+
+fn discover_expd_installs(path_env: Option<&str>, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(raw_path) = path_env {
+        for dir in std::env::split_paths(raw_path) {
+            if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    if let Some(h) = home {
+        let local_bin = h.join(".local/bin");
+        if !dirs.contains(&local_bin) {
+            dirs.push(local_bin);
+        }
+    }
+    for sys_dir in [PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")] {
+        if !dirs.contains(&sys_dir) {
+            dirs.push(sys_dir);
+        }
+    }
+    find_expd_installs_in_dirs(&dirs)
+}
+
+fn pretty_display_path(path: &Path, home: Option<&Path>) -> String {
+    if let Some(h) = home
+        && let Ok(rel) = path.strip_prefix(h)
+    {
+        return format!("~/{}", rel.display());
+    }
+    path.display().to_string()
+}
+
+fn describe_install_warning(
+    cur_exe: Option<&Path>,
+    installs: &[PathBuf],
+    home: Option<&Path>,
+) -> String {
+    if installs.len() <= 1 {
+        return String::new();
+    }
+    let is_local = |p: &Path| home.is_some_and(|h| p.starts_with(h));
+    let local_install = installs.iter().find(|p| is_local(p));
+    let first = &installs[0];
+
+    if install_prefix_for_exe(first).is_some()
+        && let Some(local) = local_install
+    {
+        return format!(
+            "Duplicate expd install: {} shadows {} in PATH. Remove the duplicate system binary or put ~/.local/bin earlier in PATH.",
+            pretty_display_path(first, home),
+            pretty_display_path(local, home),
+        );
+    }
+
+    if let Some(exe) = cur_exe
+        && install_prefix_for_exe(exe).is_some()
+        && let Some(local) = local_install
+    {
+        return format!(
+            "Running system install {} while {} also exists. Keep a single expd installation to avoid version mismatches.",
+            pretty_display_path(exe, home),
+            pretty_display_path(local, home),
+        );
+    }
+
+    let listed = installs
+        .iter()
+        .map(|p| pretty_display_path(p, home))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Multiple expd binaries detected ({listed}). Keep a single install in PATH to avoid running a stale binary."
+    )
+}
+
+fn has_unconfigured_system_repo_mismatch(
+    cur_exe: Option<&Path>,
+    repo_opt: Option<&Path>,
+    running_from_local: bool,
+    repo_path_cfg: &str,
+) -> bool {
+    repo_path_cfg.trim().is_empty()
+        && !running_from_local
+        && repo_opt.is_some()
+        && cur_exe.and_then(install_prefix_for_exe).is_some()
+}
+
 fn inspect_local_state(cfg: &ShellConfig, mut prev: UpdatesState) -> UpdatesState {
     let repo_opt = resolve_repo_dir(cfg);
+    let cur_exe = std::env::current_exe().ok();
+    let home = dirs::home_dir();
     let running_from_local = repo_opt.as_ref().is_some_and(|repo| {
-        std::env::current_exe()
-            .ok()
+        cur_exe
+            .as_ref()
             .and_then(|e| std::fs::canonicalize(e).ok())
             .zip(std::fs::canonicalize(repo).ok())
             .is_some_and(|(exe, r)| exe.starts_with(&r))
     });
+
+    let path_env = std::env::var("PATH").ok();
+    let installs = discover_expd_installs(path_env.as_deref(), home.as_deref());
+    prev.running_exe = cur_exe
+        .as_deref()
+        .map(|p| pretty_display_path(p, home.as_deref()))
+        .unwrap_or_default();
+    prev.install_prefix = cur_exe
+        .as_deref()
+        .and_then(install_prefix_for_exe)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    prev.duplicate_installs = if installs.len() > 1 {
+        installs
+            .iter()
+            .map(|p| pretty_display_path(p, home.as_deref()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    prev.path_shadow_warning =
+        describe_install_warning(cur_exe.as_deref(), &installs, home.as_deref());
 
     prev.repo_detected = repo_opt.is_some();
     prev.repo_path = repo_opt
@@ -2043,5 +2218,116 @@ mod tests {
         retry.reset();
         assert!(!retry.should_wait(t0));
         assert!(!retry.is_failed_commit("deadbeef"));
+    }
+
+    #[test]
+    fn warns_when_system_install_shadows_local_bin_in_path() {
+        let home = Path::new("/home/alice");
+        let sys_local = PathBuf::from("/usr/local/bin/expd");
+        let user_local = PathBuf::from("/home/alice/.local/bin/expd");
+
+        assert!(describe_install_warning(Some(&sys_local), &[sys_local.clone()], Some(home)).is_empty());
+
+        let msg = describe_install_warning(
+            Some(&sys_local),
+            &[sys_local.clone(), user_local.clone()],
+            Some(home),
+        );
+        assert!(msg.contains("/usr/local/bin/expd"));
+        assert!(msg.contains("~/.local/bin/expd"));
+        assert!(msg.contains("shadows"));
+
+        let rev = describe_install_warning(
+            Some(&sys_local),
+            &[user_local.clone(), sys_local.clone()],
+            Some(home),
+        );
+        assert!(rev.contains("/usr/local/bin/expd"));
+        assert!(rev.contains("~/.local/bin/expd"));
+    }
+
+    #[test]
+    fn detects_unconfigured_system_prefix_repo_mismatch() {
+        let sys_exe = Path::new("/usr/local/bin/expd");
+        let local_exe = Path::new("/home/alice/Proyectos/expd/build/expd");
+        let repo = Path::new("/home/alice/Proyectos/expd");
+
+        assert!(has_unconfigured_system_repo_mismatch(
+            Some(sys_exe),
+            Some(repo),
+            false,
+            ""
+        ));
+        assert!(!has_unconfigured_system_repo_mismatch(
+            Some(sys_exe),
+            Some(repo),
+            false,
+            "/home/alice/Proyectos/expd"
+        ));
+        assert!(!has_unconfigured_system_repo_mismatch(
+            Some(local_exe),
+            Some(repo),
+            true,
+            ""
+        ));
+        assert!(!has_unconfigured_system_repo_mismatch(
+            Some(sys_exe),
+            None,
+            false,
+            ""
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_duplicate_installs_and_deduplicates_identical_symlink_targets() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = std::env::temp_dir().join(format!(
+            "expd-updater-path-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir_sys = root.join("usr-local-bin");
+        let dir_usr = root.join("usr-bin");
+        let dir_bin_alias = root.join("bin-alias");
+        let dir_local = root.join("local-bin");
+        let dir_build = root.join("repo/build");
+        for d in [&dir_sys, &dir_usr, &dir_local, &dir_build] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        symlink(&dir_usr, &dir_bin_alias).unwrap();
+
+        let make_exec = |p: &Path| {
+            std::fs::write(p, b"#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+
+        let sys_bin = dir_sys.join("expd");
+        let usr_bin = dir_usr.join("expd");
+        let built_bin = dir_build.join("expd");
+        make_exec(&sys_bin);
+        make_exec(&usr_bin);
+        make_exec(&built_bin);
+        symlink(&built_bin, dir_local.join("expd")).unwrap();
+
+        // /usr/bin and /bin symlink to the same directory -> must deduplicate to 1 entry,
+        // while distinct binaries (/usr/local/bin/expd, /usr/bin/expd, ~/.local/bin/expd) remain.
+        let found = find_expd_installs_in_dirs(&[
+            dir_sys.clone(),
+            dir_usr.clone(),
+            dir_bin_alias.clone(),
+            dir_local.clone(),
+        ]);
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0], sys_bin);
+        assert_eq!(found[1], usr_bin);
+        assert_eq!(found[2], dir_local.join("expd"));
+
+        // Single binary reachable via usrmerge alias -> deduplicates to 1 (no false positive).
+        let single = find_expd_installs_in_dirs(&[dir_usr.clone(), dir_bin_alias.clone()]);
+        assert_eq!(single.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

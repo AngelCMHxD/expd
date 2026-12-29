@@ -16,6 +16,8 @@ ColumnLayout {
     readonly property bool repoDetected: Boolean(upd.repoDetected)
     readonly property string repoPath: String(upd.repoPath || "")
     readonly property bool runningFromLocal: Boolean(upd.runningFromLocalRepo)
+    readonly property string installPrefix: String(upd.installPrefix || "")
+    readonly property string pathShadowWarning: String(upd.pathShadowWarning || "")
     readonly property string repoBranch: String(upd.branch || "")
     readonly property string localCommit: String(upd.localCommit || "")
     readonly property bool localDirty: Boolean(upd.localDirty)
@@ -370,6 +372,22 @@ ColumnLayout {
                         }
                     }
                     Rectangle {
+                        visible: !root.runningFromLocal && root.installPrefix.length > 0
+                        height: 16
+                        width: sysRunTxt.implicitWidth + 10
+                        radius: 8
+                        color: Theme.surfaceContainerHighest
+                        Text {
+                            id: sysRunTxt
+                            anchors.centerIn: parent
+                            text: "System install (" + root.installPrefix + ")"
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 9
+                            font.weight: Font.DemiBold
+                        }
+                    }
+                    Rectangle {
                         visible: root.localDirty
                         height: 16
                         width: dirtyTxt.implicitWidth + 10
@@ -416,6 +434,30 @@ ColumnLayout {
                     font.family: Theme.fontSans
                     font.pixelSize: 10
                 }
+            }
+        }
+
+        // Duplicate / shadowed expd binary warning
+        Rectangle {
+            visible: root.pathShadowWarning.length > 0
+            Layout.fillWidth: true
+            implicitHeight: pathWarnTxt.implicitHeight + 16
+            radius: 12
+            color: Theme.alpha(Theme.error, 0.12)
+            border.width: 1
+            border.color: Theme.alpha(Theme.error, 0.4)
+
+            Text {
+                id: pathWarnTxt
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 8
+                wrapMode: Text.WordWrap
+                text: root.pathShadowWarning
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 10
             }
         }
 
