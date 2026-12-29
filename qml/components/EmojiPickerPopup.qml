@@ -17,7 +17,7 @@ LayerWindow {
     anchorRight: true
     exclusiveZone: -1
     layer: "overlay"
-    keyboardFocus: yieldingFocus ? "none" : "exclusive"
+    keyboardFocus: (yieldingFocus || closing) ? "none" : "exclusive"
     scope: "expressive-emoji"
 
     property string query: ""
@@ -244,6 +244,22 @@ LayerWindow {
         typeSendTimer.restart();
     }
 
+    property bool _closedEmitted: false
+
+    function finishClose() {
+        if (_closedEmitted) return;
+        _closedEmitted = true;
+        closeGuardTimer.stop();
+        layerVisible = false;
+        closedDone();
+    }
+
+    Timer {
+        id: closeGuardTimer
+        interval: 260
+        onTriggered: emojiWin.finishClose()
+    }
+
     function closeAnimated() {
         if (closing) return;
         // If a paste is mid-flight, wait for focusRestoreTimer so we never abort Ctrl+V (ported from v1 4cea223).
@@ -252,6 +268,7 @@ LayerWindow {
             return;
         }
         closing = true;
+        closeGuardTimer.restart();
         Core.playSound("panelCollapse", 0);
         if (pendingPasteBuffer.length > 0 && hasWtype) {
             const batch = pendingPasteBuffer;
@@ -371,7 +388,7 @@ LayerWindow {
             NumberAnimation { target: cardTrans; property: "y"; to: 12; duration: 130; easing.type: Easing.InCubic }
         }
         ScriptAction {
-            script: emojiWin.closedDone()
+            script: emojiWin.finishClose()
         }
     }
 

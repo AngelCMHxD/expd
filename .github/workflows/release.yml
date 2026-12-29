@@ -1,0 +1,223 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-distro:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: arch-x86_64
+            runner: ubuntu-latest
+            container: archlinux:latest
+            distro: arch
+          - name: fedora-x86_64
+            runner: ubuntu-latest
+            container: fedora:latest
+            distro: fedora
+          - name: ubuntu-26.04-x86_64
+            runner: ubuntu-latest
+            container: ubuntu:26.04
+            distro: ubuntu
+          - name: ubuntu-26.04-arm64
+            runner: ubuntu-24.04-arm
+            container: ubuntu:26.04
+            distro: ubuntu
+          - name: debian-trixie-x86_64
+            runner: ubuntu-latest
+            container: debian:trixie
+            distro: debian
+          - name: opensuse-tumbleweed-x86_64
+            runner: ubuntu-latest
+            container: opensuse/tumbleweed
+            distro: opensuse
+
+    steps:
+      - name: Install dependencies (Arch)
+        if: matrix.distro == 'arch'
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git cmake ninja pkgconf clang rustup \
+            qt6-base qt6-declarative qt6-svg layer-shell-qt \
+            pipewire libpulse pam libxkbcommon
+          rustup default stable
+
+      - name: Install dependencies (Fedora)
+        if: matrix.distro == 'fedora'
+        run: |
+          dnf install -y \
+            gcc-c++ git cmake ninja-build pkgconf-pkg-config clang-devel \
+            qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel layer-shell-qt-devel \
+            pipewire-devel pulseaudio-libs-devel pam-devel libxkbcommon-devel \
+            curl tar gzip
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          printf '%s\n/usr/local/sbin\n/usr/local/bin\n/usr/sbin\n/usr/bin\n/sbin\n/bin\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies (Ubuntu / Debian)
+        if: matrix.distro == 'ubuntu' || matrix.distro == 'debian'
+        run: |
+          SUDO=""
+          if command -v sudo >/dev/null 2>&1; then SUDO="sudo"; fi
+          export DEBIAN_FRONTEND=noninteractive
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends \
+            build-essential git cmake ninja-build pkg-config libclang-dev ca-certificates curl \
+            qt6-base-dev qt6-declarative-dev libqt6svg6-dev liblayershellqtinterface-dev \
+            libpipewire-0.3-dev libpulse-dev libpam0g-dev libxkbcommon-dev
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Install dependencies (openSUSE Tumbleweed)
+        if: matrix.distro == 'opensuse'
+        run: |
+          zypper --non-interactive install --no-recommends \
+            gcc-c++ git cmake ninja pkgconf-pkg-config clang-devel curl tar gzip \
+            qt6-base-devel qt6-declarative-devel qt6-svg-devel layer-shell-qt6-devel \
+            pipewire-devel libpulse-devel pam-devel libxkbcommon-devel
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          printf '%s\n/usr/local/sbin\n/usr/local/bin\n/usr/sbin\n/usr/bin\n/sbin\n/bin\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure & build release
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      - name: Package tarball
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          PKG="expd-${TAG}-${{ matrix.name }}"
+          STAGE="dist/${PKG}"
+          mkdir -p "${STAGE}/completions"
+          cp build/expd "${STAGE}/expd"
+          cp -r qml "${STAGE}/qml"
+          cp README.md LICENSE "${STAGE}/" 2>/dev/null || true
+          ./build/expd completions bash > "${STAGE}/completions/expd.bash" || true
+          ./build/expd completions zsh  > "${STAGE}/completions/_expd"     || true
+          ./build/expd completions fish > "${STAGE}/completions/expd.fish" || true
+          cat > "${STAGE}/install.sh" << 'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          PREFIX="${PREFIX:-$HOME/.local}"
+          SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          install -Dm755 "${SCRIPT_DIR}/expd" "${PREFIX}/bin/expd"
+          mkdir -p "${PREFIX}/share/expd"
+          rm -rf "${PREFIX}/share/expd/qml"
+          cp -r "${SCRIPT_DIR}/qml" "${PREFIX}/share/expd/qml"
+          echo "Installed expd to ${PREFIX}/bin/expd"
+          EOF
+          chmod +x "${STAGE}/install.sh"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          (cd dist && sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+
+  build-appimage:
+    name: Build (AppImage x86_64)
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    steps:
+      - name: Install dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential git cmake ninja-build pkg-config libclang-dev ca-certificates curl file patchelf \
+            qt6-base-dev qt6-declarative-dev libqt6svg6-dev liblayershellqtinterface-dev \
+            qml6-module-qtquick qml6-module-qtquick-layouts qml6-module-qtquick-controls \
+            qml6-module-qtquick-effects qml6-module-qtquick-window \
+            libpipewire-0.3-dev libpulse-dev libpam0g-dev libxkbcommon-dev
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          printf '%s\n/usr/local/sbin\n/usr/local/bin\n/usr/sbin\n/usr/bin\n/sbin\n/bin\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure & build release
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      - name: Build AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          QMAKE: /usr/lib/qt6/bin/qmake
+          QML_SOURCES_PATHS: qml
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          mkdir -p AppDir/usr/bin AppDir/usr/share/expd AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/scalable/apps
+          cp build/expd AppDir/usr/bin/expd
+          cp -r qml AppDir/usr/share/expd/qml
+          cat > AppDir/usr/share/applications/expd.desktop << 'EOF'
+          [Desktop Entry]
+          Name=expd
+          Exec=expd
+          Icon=expd
+          Type=Application
+          Categories=System;Utility;
+          EOF
+          cat > AppDir/usr/share/icons/hicolor/scalable/apps/expd.svg << 'EOF'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#6750A4"/><circle cx="32" cy="32" r="16" fill="#EADDFF"/></svg>
+          EOF
+          curl -fSL -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fSL -o linuxdeploy-plugin-qt https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy linuxdeploy-plugin-qt
+          ./linuxdeploy --appdir AppDir --plugin qt --output appimage
+          mkdir -p dist
+          mv expd-*.AppImage "dist/expd-${TAG}-x86_64.AppImage"
+          (cd dist && sha256sum "expd-${TAG}-x86_64.AppImage" > "expd-${TAG}-x86_64.AppImage.sha256")
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: appimage-x86_64
+          path: |
+            dist/*.AppImage
+            dist/*.AppImage.sha256
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-distro, build-appimage]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate combined SHA256SUMS.txt
+        run: |
+          cd artifacts
+          cat *.sha256 > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/*.tar.gz
+            artifacts/*.AppImage
+            artifacts/SHA256SUMS.txt

@@ -77,6 +77,9 @@ Item {
         return out;
     }
 
+    property var _pendingRuns: ({})
+    property var _pendingHttp: ({})
+
     Connections {
         target: Core
         function onPluginIpcEvent(pid, cmd, args) {
@@ -84,6 +87,27 @@ Item {
                 host.api.ipcCalled(cmd, args);
             }
         }
+        function onPluginRunResult(runId, pid, ok, exitCode, stdoutText, stderrText) {
+            if (pid !== host.pluginId) return;
+            const cb = host._pendingRuns[runId];
+            if (typeof cb === "function") {
+                delete host._pendingRuns[runId];
+                cb({ ok: ok, exitCode: exitCode, stdout: stdoutText, stderr: stderrText });
+            }
+        }
+        function onPluginHttpResult(reqId, pid, ok, status, body, error) {
+            if (pid !== host.pluginId) return;
+            const cb = host._pendingHttp[reqId];
+            if (typeof cb === "function") {
+                delete host._pendingHttp[reqId];
+                let json = null;
+                try { json = JSON.parse(body); } catch (e) {}
+                cb({ ok: ok, status: status, body: body, json: json, error: error });
+            }
+        }
+        function onPaletteChanged() { host.api.events.themeChanged(); }
+        function onUmbrielChanged() { host.api.events.workspaceChanged(); }
+        function onMediaChanged() { host.api.events.mediaChanged(); }
     }
 
     readonly property QtObject api: QtObject {
@@ -100,12 +124,74 @@ Item {
             apiVersion: host.pluginRecord ? Number(host.pluginRecord.apiVersion || 0) : 0
         })
         readonly property var config: host.mergedConfig
-        readonly property var data: (host.slotRecord && host.slotRecord.data) ? host.slotRecord.data : ({})
-        readonly property string error: host.slotRecord ? String(host.slotRecord.error || "") : ""
+        readonly property var data: {
+            if (!host.slotRecord) return ({});
+            if (host.slotType === "widget" && host.slotRecord.instanceData && host.slotRecord.instanceData[host.effectiveInstanceId]) {
+                return host.slotRecord.instanceData[host.effectiveInstanceId];
+            }
+            return host.slotRecord.data || ({});
+        }
+        readonly property string error: {
+            if (!host.slotRecord) return "";
+            if (host.slotType === "widget" && host.slotRecord.instanceErrors && host.slotRecord.instanceErrors[host.effectiveInstanceId] !== undefined) {
+                return String(host.slotRecord.instanceErrors[host.effectiveInstanceId] || "");
+            }
+            return String(host.slotRecord.error || "");
+        }
         readonly property string cacheDir: host.pluginRecord ? String(host.pluginRecord.cacheDir || "") : ""
         readonly property string dataDir: host.pluginRecord ? String(host.pluginRecord.dataDir || "") : ""
         readonly property bool popupOpen: host.popupOpen
         readonly property var theme: Theme
+        readonly property var system: ({
+            isDark: Boolean(Theme.isDark)
+        })
+        readonly property QtObject events: QtObject {
+            signal themeChanged()
+            signal workspaceChanged()
+            signal mediaChanged()
+        }
+        readonly property QtObject storage: QtObject {
+            function get(key, fallback) {
+                const st = (host.pluginRecord && host.pluginRecord.storage) ? host.pluginRecord.storage : null;
+                if (st && st[key] !== undefined) return st[key];
+                return fallback;
+            }
+            function set(key, value) {
+                Core.dispatch("plugin.storage.set", {
+                    pluginId: host.pluginId,
+                    key: String(key || ""),
+                    value: value
+                });
+            }
+        }
+        readonly property QtObject sounds: QtObject {
+            function play(name, value) {
+                Core.playSound(String(name || "buttonClick"), value !== undefined ? Number(value) : 1.0);
+            }
+        }
+        readonly property QtObject http: QtObject {
+            function request(method, url, body, opts, onDone) {
+                const rid = host.pluginId + ":http:" + Date.now() + ":" + Math.floor(Math.random() * 100000);
+                if (typeof onDone === "function") host._pendingHttp[rid] = onDone;
+                Core.dispatch("plugin.http", {
+                    reqId: rid,
+                    pluginId: host.pluginId,
+                    method: String(method || "GET"),
+                    url: String(url || ""),
+                    body: body !== undefined && body !== null ? String(body) : "",
+                    headers: (opts && opts.headers) ? opts.headers : ({}),
+                    timeoutSec: (opts && opts.timeoutSec) ? Number(opts.timeoutSec) : 10
+                });
+            }
+            function get(url, opts, onDone) {
+                if (typeof opts === "function") { onDone = opts; opts = ({}); }
+                request("GET", url, null, opts, onDone);
+            }
+            function post(url, body, opts, onDone) {
+                if (typeof opts === "function") { onDone = opts; opts = ({}); }
+                request("POST", url, body, opts, onDone);
+            }
+        }
         readonly property var context: ({
             slotType: host.slotType,
             pluginId: host.pluginId,
@@ -137,17 +223,34 @@ Item {
             });
         }
 
-        function run(args) {
+        function run(args, onDone) {
             if (!args || args.length === undefined) return;
             const list = [];
             for (let i = 0; i < args.length; i++) list.push(String(args[i]));
             if (list.length > 0) {
-                Core.dispatch("plugin.run", {
+                const payload = {
                     pluginId: host.pluginId,
                     instanceId: host.effectiveInstanceId,
                     args: list
-                });
+                };
+                if (typeof onDone === "function") {
+                    const rid = host.pluginId + ":" + Date.now() + ":" + Math.floor(Math.random() * 100000);
+                    payload.runId = rid;
+                    host._pendingRuns[rid] = onDone;
+                }
+                Core.dispatch("plugin.run", payload);
             }
+        }
+
+        function openUrl(url) {
+            const u = String(url || "");
+            if (u.startsWith("https://") || u.startsWith("http://")) {
+                Core.dispatch("plugin.openUrl", { url: u });
+            }
+        }
+
+        function copy(text) {
+            Core.dispatch("plugin.copy", { text: String(text || "") });
         }
 
         function notify(title, body) {

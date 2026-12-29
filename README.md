@@ -6,12 +6,26 @@ A Material 3 Expressive (Android 17 Desktop / Googlebook OS inspired) Wayland de
 
 ## Install
 
-### Arch Linux (recommended)
+### Quick install (recommended)
+
+Auto-detects your distro and architecture (`arch`, `fedora`, `ubuntu-26.04` x86_64/arm64, `debian-trixie`, `opensuse-tumbleweed`), falls back to the self-contained **AppImage** on older/other x86_64 distros, verifies SHA-256, sets up shell completions + `PATH`, and offers to install missing runtime dependencies:
 
 ```sh
-curl -sLO https://raw.githubusercontent.com/AngelCMHxD/expd/main/packaging/arch/PKGBUILD
+curl -fsSL https://raw.githubusercontent.com/AngelCMHxD/expd/main/install.sh | bash
+```
+
+You can also download release tarballs or the portable AppImage manually from [GitHub Releases](https://github.com/AngelCMHxD/expd/releases).
+
+### Arch Linux (PKGBUILD)
+
+For a `pacman`-tracked install using the prebuilt binary (`expd-bin`):
+
+```sh
+curl -sLO https://raw.githubusercontent.com/AngelCMHxD/expd/main/packaging/arch/expd-bin/PKGBUILD
 makepkg -si
 ```
+
+Source PKGBUILDs are also available for the tagged release (`packaging/arch/expd/PKGBUILD`) and latest `main` (`packaging/arch/expd-git/PKGBUILD`).
 
 ### Build from source
 

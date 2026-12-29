@@ -102,6 +102,8 @@ pub fn is_plugin_bar_item(id: &str) -> bool {
 #[serde(default)]
 pub struct PluginsConfig {
     pub enabled: Vec<String>,
+    pub registries: Vec<String>,
+    pub installed: Vec<String>,
     pub settings: HashMap<String, HashMap<String, toml::Value>>,
     pub instances: HashMap<String, HashMap<String, toml::Value>>,
 }
