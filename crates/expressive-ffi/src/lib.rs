@@ -192,6 +192,8 @@ fn config_json(c: &ShellConfig) -> Value {
         "sortByUsage": c.launcher.sort_by_usage,
         "launcherMonitor": c.launcher.monitor_mode,
         "dockAllMonitors": c.dock.all_monitors,
+        "dockGameMode": c.dock.game_mode,
+        "dockSuppressApps": c.dock.suppress_apps,
         "launchCounts": c.launcher.launch_counts,
         "fileSearchRoots": c.launcher.file_search_roots,
         "fileSearchIgnores": c.launcher.file_search_ignores,
@@ -410,10 +412,15 @@ fn umbriel_json(st: &UmbrielState, caps: &CompositorCapabilities) -> Value {
                 "active": w.active,
                 "focused": w.focused,
                 "visible": w.visible,
+                "maximized": w.maximized,
+                "maximizedToEdges": w.maximized_to_edges,
                 "fullscreen": w.fullscreen,
+                "windowedFullscreen": w.windowed_fullscreen,
                 "floating": w.floating,
                 "minimized": w.minimized,
                 "tab_hidden": w.tab_hidden,
+                "xwayland": w.xwayland,
+                "contentType": w.content_type,
                 "x": w.x,
                 "y": w.y,
                 "w": w.w,
@@ -423,7 +430,10 @@ fn umbriel_json(st: &UmbrielState, caps: &CompositorCapabilities) -> Value {
         })
         .collect();
 
-    let has_fullscreen = st.windows.iter().any(|w| w.fullscreen && w.visible);
+    let has_fullscreen = st
+        .windows
+        .iter()
+        .any(|w| (w.fullscreen || w.windowed_fullscreen) && w.visible);
 
     json!({
         "compositorId": caps.id,
@@ -815,7 +825,10 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         h.spawn(async move {
             loop {
                 let st = rx.borrow().clone();
-                let has_fs = st.windows.iter().any(|w| w.fullscreen && w.visible);
+                let has_fs = st
+                    .windows
+                    .iter()
+                    .any(|w| (w.fullscreen || w.windowed_fullscreen) && w.visible);
                 sh.set_fullscreen(has_fs);
                 s.emit("umbriel", &umbriel_json(&st, &caps));
                 if rx.changed().await.is_err() {
@@ -1602,7 +1615,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                         } else {
                             match cmd.as_str() {
                                 "help" => {
-                                    "usage: expd <toggle|launcher|wallpapers|session|settings|qs|close|screenshot|record|stop-record|colorpicker|clipboard|emoji|lock|dock|dock-mode|widgets|widgets-edit|plugin|stats|test-notification|test-polkit|quit|help|completions>\n".to_string()
+                                    "usage: expd <toggle|launcher|wallpapers|session|settings|qs|close|screenshot|record|stop-record|colorpicker|clipboard|emoji|lock|dock|dock-mode|game-mode|widgets|widgets-edit|plugin|stats|test-notification|test-polkit|quit|help|completions>\n".to_string()
                                 }
                                 "stats" => {
                                     let (pss, rss) = expressive_core::read_self_memory_mib();
@@ -2319,6 +2332,14 @@ pub extern "C" fn es_core_dispatch(
                 core.plugins.sync_runners(&c);
             }
         }
+        "dock.toggleGameMode" => {
+            if let Ok(mut c) = core.cfg.lock() {
+                c.dock.game_mode = !c.dock.game_mode;
+                let _ = c.save();
+                core.sink.emit("config", &config_json(&c));
+                core.plugins.sync_runners(&c);
+            }
+        }
         "dock.pinAppAt" => {
             if let Some(app_id) = payload.get("appId").and_then(Value::as_str)
                 && let Ok(mut c) = core.cfg.lock()
@@ -2614,6 +2635,23 @@ pub extern "C" fn es_core_dispatch(
                 }
                 if let Some(v) = payload.get("dockAllMonitors").and_then(Value::as_bool) {
                     c.dock.all_monitors = v;
+                }
+                if let Some(v) = payload.get("dockGameMode").and_then(Value::as_bool) {
+                    c.dock.game_mode = v;
+                }
+                if let Some(arr) = payload.get("dockSuppressApps").and_then(Value::as_array) {
+                    let mut list = Vec::new();
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            let t = s.trim();
+                            if !t.is_empty()
+                                && !list.iter().any(|x: &String| x.eq_ignore_ascii_case(t))
+                            {
+                                list.push(t.to_string());
+                            }
+                        }
+                    }
+                    c.dock.suppress_apps = list;
                 }
                 let mut fs_cfg_changed = false;
                 if let Some(arr) = payload.get("fileSearchRoots").and_then(Value::as_array) {
@@ -4178,7 +4216,7 @@ pub extern "C" fn es_core_dispatch(
             }
         }
         "qs.saveLayout" => {
-            const KNOWN: [&str; 10] = [
+            const KNOWN: [&str; 11] = [
                 "wifi",
                 "bluetooth",
                 "mic",
@@ -4189,6 +4227,7 @@ pub extern "C" fn es_core_dispatch(
                 "audio",
                 "visualizer",
                 "sounds",
+                "gamemode",
             ];
             if let Ok(mut c) = core.cfg.lock() {
                 if let Some(arr) = payload.get("tiles").and_then(Value::as_array) {

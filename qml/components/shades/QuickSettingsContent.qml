@@ -304,6 +304,7 @@ Item {
     }
 
     readonly property bool isDnd: Boolean(Core.notifications && Core.notifications.dnd)
+    readonly property bool gameModeOn: Boolean(Core.config && Core.config.dockGameMode)
     readonly property bool vizOn: Boolean(Core.config && Core.config.visualizerEnabled)
     readonly property string dockMode: (Core.config && Core.config.dockMode) ? Core.config.dockMode : "popup"
 
@@ -851,6 +852,7 @@ Item {
                         if (modelData === "ppd") return "powerProfile";
                         if (modelData === "audio") return "volume";
                         if (modelData === "sounds") return "sounds";
+                        if (modelData === "gamemode") return "gamemode";
                         return "visualizer";
                     }
                     readonly property bool isActive: {
@@ -863,6 +865,7 @@ Item {
                         if (modelData === "ppd") return qsRoot.powerProfile !== "balanced";
                         if (modelData === "audio") return !qsRoot.muted;
                         if (modelData === "sounds") return qsRoot.soundsOn;
+                        if (modelData === "gamemode") return qsRoot.gameModeOn;
                         return qsRoot.vizOn;
                     }
                     readonly property string tileLabel: {
@@ -875,6 +878,7 @@ Item {
                         if (modelData === "ppd") return "Power";
                         if (modelData === "audio") return "Sound";
                         if (modelData === "sounds") return "Shell Sounds";
+                        if (modelData === "gamemode") return "Game Mode";
                         return "Visualizer";
                     }
                     readonly property string tileSublabel: {
@@ -886,6 +890,7 @@ Item {
                         if (modelData === "ppd") return qsRoot.powerProfileLabel;
                         if (modelData === "audio") return qsRoot.muted ? "Muted" : (Math.round(qsRoot.volume * 100) + "%");
                         if (modelData === "sounds") return qsRoot.soundsOn ? (qsRoot.soundsProfileLabel + " · " + Math.round(qsRoot.soundsVolume * 100) + "%") : "Off";
+                        if (modelData === "gamemode") return qsRoot.gameModeOn ? "Dock suppressed" : "Off";
                         if (modelData === "visualizer") return qsRoot.vizOn ? "Top bar bars" : "Off";
                         return "";
                     }
@@ -901,6 +906,7 @@ Item {
                         else if (modelData === "ppd") Core.dispatch("power.cycle", {});
                         else if (modelData === "audio") Core.dispatch("audio.toggleMute", {});
                         else if (modelData === "sounds") Core.dispatch("sound.setEnabled", { enabled: !qsRoot.soundsOn });
+                        else if (modelData === "gamemode") Core.dispatch("dock.toggleGameMode", {});
                         else if (modelData === "visualizer") Core.dispatch("media.setVisualizer", { enabled: !qsRoot.vizOn });
                     }
 
