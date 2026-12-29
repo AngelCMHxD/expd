@@ -54,6 +54,7 @@ LayerWindow {
     exclusiveZone: -1
     layer: "overlay"
     keyboardFocus: active ? "ondemand" : "none"
+    maskEnabled: !active
     scope: "expressive-menu"
 
     Timer {

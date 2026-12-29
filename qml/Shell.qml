@@ -200,6 +200,8 @@ QtObject {
         return (screens[pi] && screens[pi].name) ? String(screens[pi].name) : "";
     }
 
+    property var unpinnedDockOrder: []
+
     function syncBottomDock(screenName) {
         const desired = (screenName && screenName.length > 0) ? String(screenName) : primaryScreenName();
         if (shellRoot.bottomDock && shellRoot.bottomDock.targetScreenName === desired) {
@@ -214,7 +216,8 @@ QtObject {
                 || shellRoot.activeOverlay === "wallpapers"
                 || shellRoot.activeOverlay === "session"
             ),
-            suppressHover: Qt.binding(() => Core.sideBySide && shellRoot.isTopShade)
+            suppressHover: Qt.binding(() => Core.sideBySide && shellRoot.isTopShade),
+            sharedUnpinnedOrder: Qt.binding(() => shellRoot.unpinnedDockOrder)
         };
         if (desired.length > 0) {
             props.targetScreenName = desired;
@@ -226,6 +229,7 @@ QtObject {
                 shellRoot.toggleOverlay("launcher");
             });
             obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX));
+            obj.unpinnedOrderEdited.connect(order => { shellRoot.unpinnedDockOrder = order; });
             shellRoot.bottomDock = obj;
         }
     }
@@ -258,7 +262,8 @@ QtObject {
                     || shellRoot.activeOverlay === "wallpapers"
                     || shellRoot.activeOverlay === "session"
                 ),
-                suppressHover: Qt.binding(() => Core.sideBySide && shellRoot.isTopShade)
+                suppressHover: Qt.binding(() => Core.sideBySide && shellRoot.isTopShade),
+                sharedUnpinnedOrder: Qt.binding(() => shellRoot.unpinnedDockOrder)
             });
             if (obj) {
                 obj.toggleLauncher.connect(() => {
@@ -266,6 +271,7 @@ QtObject {
                     shellRoot.toggleOverlay("launcher");
                 });
                 obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX));
+                obj.unpinnedOrderEdited.connect(order => { shellRoot.unpinnedDockOrder = order; });
                 created.push(obj);
             }
         }

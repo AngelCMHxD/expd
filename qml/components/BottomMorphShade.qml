@@ -66,6 +66,7 @@ LayerWindow {
     exclusiveZone: -1
     layer: "overlay"
     keyboardFocus: activeOverlay.length > 0 ? "exclusive" : "none"
+    maskEnabled: activeOverlay.length === 0
     scope: "expressive-launcher"
 
     Timer {

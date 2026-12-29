@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Local};
 use notify::{EventKind, RecursiveMode, Watcher};
+use notify::event::ModifyKind;
 use serde::Serialize;
 use tracing::{info, warn};
 
@@ -188,15 +189,26 @@ pub fn spawn_file_search(initial_roots: Vec<String>, initial_ignores: Vec<String
     std::thread::Builder::new()
         .name("file-indexer".into())
         .spawn(move || {
-            // 1. Load disk cache immediately for instant search on startup
+            set_background_io_priority();
+
+            // 1. Load disk cache immediately for instant search on startup.
+            // When a valid cache matching the current roots/ignores signature exists,
+            // skip the expensive startup full-disk crawl (especially painful on large
+            // rotational HDDs) and go straight to the live inotify watcher. Full scans
+            // still run on first launch, config changes, or manual Reindex.
+            let mut skip_initial_scan = false;
             if let Ok(cur_cfg) = cfg_bg.read() {
                 if let Some(cached) = load_index_cache(&cur_cfg.signature) {
                     let count = cached.len();
-                    indexed_live_bg.store(count, Ordering::Relaxed);
-                    if let Ok(mut guard) = entries_bg.write() {
-                        *guard = cached;
+                    if count > 0 {
+                        indexed_live_bg.store(count, Ordering::Relaxed);
+                        if let Ok(mut guard) = entries_bg.write() {
+                            *guard = cached;
+                        }
+                        indexing_bg.store(false, Ordering::Relaxed);
+                        skip_initial_scan = true;
+                        info!("file_search: loaded {count} cached entries from disk (skipping startup rescan)");
                     }
-                    info!("file_search: loaded {count} cached entries from disk");
                 }
             }
 
@@ -206,53 +218,67 @@ pub fn spawn_file_search(initial_roots: Vec<String>, initial_ignores: Vec<String
                     Err(_) => break,
                 };
 
-                // 2. Full scan across all configured roots (no artificial entry cap)
-                indexing_bg.store(true, Ordering::Relaxed);
-                let had_entries = entries_bg.read().map(|g| !g.is_empty()).unwrap_or(false);
-                if !had_entries {
-                    indexed_live_bg.store(0, Ordering::Relaxed);
-                }
-                let start = std::time::Instant::now();
-                let mut scanned = Vec::with_capacity(65_536);
-                let mut last_publish = std::time::Instant::now();
-                for root in &active_cfg.roots {
-                    if !root.exists() {
-                        warn!("file_search: configured root does not exist: {}", root.display());
+                if skip_initial_scan {
+                    skip_initial_scan = false;
+                } else {
+                    // 2. Full scan across all configured roots (no artificial entry cap)
+                    indexing_bg.store(true, Ordering::Relaxed);
+                    let had_entries = entries_bg.read().map(|g| !g.is_empty()).unwrap_or(false);
+                    if !had_entries {
+                        indexed_live_bg.store(0, Ordering::Relaxed);
+                    }
+                    let start = std::time::Instant::now();
+                    let mut scanned = Vec::with_capacity(65_536);
+                    let mut last_publish = std::time::Instant::now();
+                    let mut cancelled = false;
+                    for root in &active_cfg.roots {
+                        if !root.exists() {
+                            warn!("file_search: configured root does not exist: {}", root.display());
+                            continue;
+                        }
+                        if walk_dir_iterative(
+                            root,
+                            &active_cfg.ignores,
+                            &mut scanned,
+                            &indexed_live_bg,
+                            &entries_bg,
+                            had_entries,
+                            &mut last_publish,
+                            &reindex_rx,
+                        ) {
+                            cancelled = true;
+                            break;
+                        }
+                    }
+                    if cancelled {
+                        while reindex_rx.try_recv().is_ok() {}
+                        info!("file_search: scan cancelled for updated config/reindex");
                         continue;
                     }
-                    walk_dir_iterative(
-                        root,
-                        &active_cfg.ignores,
-                        &mut scanned,
-                        &indexed_live_bg,
-                        &entries_bg,
-                        had_entries,
-                        &mut last_publish,
+                    scanned.shrink_to_fit();
+                    let count = scanned.len();
+                    indexed_live_bg.store(count, Ordering::Relaxed);
+                    let roots_desc = active_cfg
+                        .roots
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    save_index_cache(&active_cfg.signature, &scanned);
+                    let old_entries = if let Ok(mut guard) = entries_bg.write() {
+                        Some(std::mem::replace(&mut *guard, scanned))
+                    } else {
+                        None
+                    };
+                    drop(old_entries);
+                    indexing_bg.store(false, Ordering::Relaxed);
+                    info!(
+                        "file_search: indexed {} entries across [{}] in {:?}",
+                        count,
+                        roots_desc,
+                        start.elapsed()
                     );
                 }
-                scanned.shrink_to_fit();
-                let count = scanned.len();
-                indexed_live_bg.store(count, Ordering::Relaxed);
-                let roots_desc = active_cfg
-                    .roots
-                    .iter()
-                    .map(|p| p.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                save_index_cache(&active_cfg.signature, &scanned);
-                let old_entries = if let Ok(mut guard) = entries_bg.write() {
-                    Some(std::mem::replace(&mut *guard, scanned))
-                } else {
-                    None
-                };
-                drop(old_entries);
-                indexing_bg.store(false, Ordering::Relaxed);
-                info!(
-                    "file_search: indexed {} entries across [{}] in {:?}",
-                    count,
-                    roots_desc,
-                    start.elapsed()
-                );
 
                 // 3. Live incremental updates via notify (restarts if config/reindex signaled)
                 let (ev_tx, ev_rx) = mpsc::channel();
@@ -325,7 +351,7 @@ pub fn spawn_file_search(initial_roots: Vec<String>, initial_ignores: Vec<String
                                     continue;
                                 }
                                 match ev.kind {
-                                    EventKind::Create(_) | EventKind::Modify(_) => {
+                                    EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)) => {
                                         if p.exists() {
                                             pending_add.insert(p);
                                         } else {
@@ -357,14 +383,21 @@ pub fn spawn_file_search(initial_roots: Vec<String>, initial_ignores: Vec<String
                                     });
                                 }
                                 if !pending_add.is_empty() {
-                                    let mut existing: HashSet<String> =
-                                        guard.iter().map(|e| e.path.to_string()).collect();
-                                    for p in pending_add.drain() {
-                                        let ps = p.to_string_lossy().to_string();
-                                        if existing.insert(ps) {
-                                            if let Some(ent) = make_entry(&p) {
-                                                guard.push(ent);
-                                            }
+                                    let mut to_add: std::collections::HashMap<String, PathBuf> =
+                                        pending_add
+                                            .drain()
+                                            .map(|p| (p.to_string_lossy().to_string(), p))
+                                            .collect();
+                                    for e in guard.iter() {
+                                        if to_add.remove(e.path.as_ref()).is_some()
+                                            && to_add.is_empty()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    for (_, p) in to_add {
+                                        if let Some(ent) = make_entry(&p) {
+                                            guard.push(ent);
                                         }
                                     }
                                 }
@@ -940,6 +973,21 @@ fn should_skip_path(p: &Path, ignores: &HashSet<String>) -> bool {
     false
 }
 
+#[cfg(target_os = "linux")]
+fn set_background_io_priority() {
+    // IOPRIO_WHO_PROCESS = 1, pid = 0 (current thread),
+    // IOPRIO_PRIO_VALUE(IOPRIO_CLASS_IDLE = 3, data = 0) = 3 << 13.
+    const IOPRIO_WHO_PROCESS: libc::c_int = 1;
+    const IOPRIO_PRIO_IDLE: libc::c_int = 3 << 13;
+    unsafe {
+        libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, IOPRIO_PRIO_IDLE);
+        libc::setpriority(libc::PRIO_PROCESS, 0, 15);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_background_io_priority() {}
+
 fn walk_dir_iterative(
     root: &Path,
     ignores: &HashSet<String>,
@@ -948,9 +996,15 @@ fn walk_dir_iterative(
     entries_arc: &Arc<RwLock<Vec<FileEntry>>>,
     had_entries: bool,
     last_publish: &mut std::time::Instant,
-) {
+    cancel_rx: &mpsc::Receiver<()>,
+) -> bool {
     let mut stack = vec![root.to_path_buf()];
+    let mut dirs_visited: usize = 0;
     while let Some(dir) = stack.pop() {
+        dirs_visited += 1;
+        if dirs_visited & 255 == 0 && cancel_rx.try_recv().is_ok() {
+            return true;
+        }
         let Ok(rd) = fs::read_dir(&dir) else {
             continue;
         };
@@ -977,9 +1031,12 @@ fn walk_dir_iterative(
         }
         if !had_entries {
             live_count.store(out.len(), Ordering::Relaxed);
-            // Publish partial index every 2s so search works even during first scan.
-            // Clone and drop outside the write lock to avoid blocking concurrent searches.
-            if last_publish.elapsed() >= Duration::from_secs(2) && !out.is_empty() {
+            // Publish partial index during initial scan while index is still small;
+            // cloning millions of entries every 2s would spike RAM and stall I/O.
+            if out.len() <= 200_000
+                && last_publish.elapsed() >= Duration::from_secs(3)
+                && !out.is_empty()
+            {
                 let snapshot = out.clone();
                 let old = if let Ok(mut guard) = entries_arc.write() {
                     Some(std::mem::replace(&mut *guard, snapshot))
@@ -991,6 +1048,7 @@ fn walk_dir_iterative(
             }
         }
     }
+    false
 }
 
 fn make_entry(path: &Path) -> Option<FileEntry> {
