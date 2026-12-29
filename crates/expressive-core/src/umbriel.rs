@@ -425,6 +425,64 @@ pub async fn focus_window(window_id: &str) -> anyhow::Result<()> {
     .await
 }
 
+pub async fn toggle_window_floating(window_id: &str) -> anyhow::Result<()> {
+    send_action_payload(serde_json::json!({
+        "cmd": "action",
+        "action": "window-toggle-floating",
+        "window": window_id,
+    }))
+    .await
+}
+
+pub async fn center_window() -> anyhow::Result<()> {
+    send_action("window-center").await
+}
+
+pub fn find_settings_window<'a>(
+    st: &'a UmbrielState,
+    exclude_id: Option<&str>,
+) -> Option<&'a WindowInfo> {
+    st.windows.iter().find(|w| {
+        !w.id.is_empty()
+            && exclude_id.is_none_or(|ex| w.id != ex)
+            && (w.title == "expd Settings" || w.app_id.eq_ignore_ascii_case("expd"))
+    })
+}
+
+/// Ensures the `expd Settings` window is floating, centered (when transitioned from tiled),
+/// raised above both tiled and floating windows, and focused.
+/// Waits briefly for newly mapped windows to appear in the compositor snapshot, optionally
+/// skipping a closing window ID (`exclude_id`) when recreating Settings on the active workspace.
+pub async fn present_settings_window(
+    mut rx: watch::Receiver<UmbrielState>,
+    exclude_id: Option<String>,
+) {
+    let exclude = exclude_id.filter(|s| !s.is_empty());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
+    let target = loop {
+        if let Some(w) = find_settings_window(&rx.borrow(), exclude.as_deref()) {
+            break Some((w.id.clone(), w.floating));
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break None;
+        }
+        match tokio::time::timeout(deadline - now, rx.changed()).await {
+            Ok(Ok(())) => continue,
+            _ => break None,
+        }
+    };
+    if let Some((id, was_floating)) = target {
+        if !was_floating {
+            let _ = toggle_window_floating(&id).await;
+        }
+        let _ = focus_window(&id).await;
+        if !was_floating {
+            let _ = center_window().await;
+        }
+    }
+}
+
 pub async fn close_window(window_id: &str) -> anyhow::Result<()> {
     send_action_payload(serde_json::json!({
         "cmd": "action",
@@ -514,6 +572,24 @@ mod tests {
             h: 600.0,
             scratchpad: scratchpad.to_string(),
         }
+    }
+
+    #[test]
+    fn find_settings_window_matches_and_respects_exclude_id() {
+        let mut st = UmbrielState::default();
+        let mut w1 = make_test_window("w-old", false, false, "");
+        w1.app_id = "expd".to_string();
+        w1.title = "expd Settings".to_string();
+        let mut w2 = make_test_window("w-new", false, false, "");
+        w2.app_id = "expd".to_string();
+        w2.title = "expd Settings".to_string();
+        st.windows = vec![make_test_window("w-other", true, true, ""), w1, w2];
+
+        assert_eq!(find_settings_window(&st, None).map(|w| w.id.as_str()), Some("w-old"));
+        assert_eq!(
+            find_settings_window(&st, Some("w-old")).map(|w| w.id.as_str()),
+            Some("w-new")
+        );
     }
 
     #[test]

@@ -151,6 +151,12 @@ QImage ExpressiveImageProvider::requestImage(
             if (img.isNull()) {
                 img = loadThemeOrFileIcon(appId.toLower(), requestedSize);
             }
+            if (img.isNull() && appId.compare(QLatin1String("expd"), Qt::CaseInsensitive) == 0) {
+                img = loadThemeOrFileIcon(QStringLiteral("preferences-system"), requestedSize);
+                if (img.isNull()) {
+                    img = loadThemeOrFileIcon(QStringLiteral("applications-system"), requestedSize);
+                }
+            }
         }
     } else if (decoded.startsWith(QLatin1String("icon/"))) {
         img = loadThemeOrFileIcon(decoded.mid(5), requestedSize);

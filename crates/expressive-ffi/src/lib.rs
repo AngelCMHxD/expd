@@ -1698,6 +1698,16 @@ fn es_core_dispatch_inner(
                 });
             }
         }
+        "umbriel.presentSettings" => {
+            let exclude_id = payload
+                .get("excludeId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let rx = core.umbriel_rx.clone();
+            h.spawn(async move {
+                umbriel::present_settings_window(rx, exclude_id).await;
+            });
+        }
         "umbriel.closeWindow" => {
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
                 let id = id.to_string();
