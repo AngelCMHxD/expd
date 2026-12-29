@@ -247,6 +247,9 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "pluginCatalog") {
         m_pluginCatalog = doc.object().toVariantMap();
         emit pluginCatalogChanged();
+    } else if (topic == "cursorCatalog") {
+        m_cursorCatalog = doc.object().toVariantMap();
+        emit cursorCatalogChanged();
     } else if (topic == "sounds") {
         m_sounds = doc.object().toVariantMap();
         emit soundsChanged();

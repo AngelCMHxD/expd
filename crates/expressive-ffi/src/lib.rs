@@ -114,6 +114,7 @@ pub struct EsCore {
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     mpris_state_rx: tokio::sync::watch::Receiver<mpris::MediaState>,
     umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
+    cursor_catalog: Arc<expressive_core::cursor_catalog::CursorCatalogHandle>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
 }
 
@@ -701,10 +702,18 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
         })
     };
 
+    let cursor_catalog_handle = {
+        let s = sink;
+        expressive_core::cursor_catalog::CursorCatalogHandle::new(move |v| {
+            s.emit("cursorCatalog", &v);
+        })
+    };
+
     // Emit initial palette, config, deps, and desktop catalog synchronously so QML Frame 1 is styled!
     sink.emit("palette", &palette_json(&Palette::load(cfg.appearance.dark_mode)));
     sink.emit("config", &config_json(&cfg));
     sink.emit("deps", &deps_json(""));
+    sink.emit("cursorCatalog", &cursor_catalog_handle.snapshot());
     {
         let comp_sink = sink.clone();
         rt.spawn(async move {
@@ -1657,6 +1666,7 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
         mpris_cmd_tx: mpris_handle.cmd_tx,
         mpris_state_rx,
         umbriel_rx,
+        cursor_catalog: cursor_catalog_handle,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
     });
 
@@ -2527,6 +2537,46 @@ fn es_core_dispatch_inner(
                     "suggestions": suggestions,
                 }),
             );
+        }
+        "cursor.catalogRefresh" => {
+            core.cursor_catalog.emit_refresh();
+        }
+        "cursor.install" => {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                core.cursor_catalog.install(h, id.trim().to_string());
+            }
+        }
+        "cursor.uninstall" => {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                let cfg_arc = Arc::clone(&core.cfg);
+                let sink = core.sink.clone();
+                core.cursor_catalog.uninstall(
+                    h,
+                    id.trim().to_string(),
+                    move |removed_id, still_installed_elsewhere| {
+                        if still_installed_elsewhere {
+                            return;
+                        }
+                        let mut reset_info = None;
+                        if let Ok(mut c) = cfg_arc.lock()
+                            && c.appearance.cursor_theme == removed_id
+                        {
+                            c.appearance.cursor_theme.clear();
+                            let sz = c.appearance.cursor_size.clamp(16, 64);
+                            let _ = c.save();
+                            reset_info = Some((sz, config_json(&c)));
+                        }
+                        if let Some((sz, ev)) = reset_info {
+                            sink.emit("config", &ev);
+                            expressive_core::system_theme::sync_cursor_theme("", sz);
+                            let _ =
+                                expressive_core::compositor_config::apply_compositor_cursor("", sz);
+                            let st = expressive_core::compositor_config::read_compositor_state();
+                            sink.emit("compositor", &st);
+                        }
+                    },
+                );
+            }
         }
 
         // System monitor (always sampled; shipped to the UI only while viewing)

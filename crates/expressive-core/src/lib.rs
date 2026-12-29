@@ -7,6 +7,7 @@ pub mod calendar;
 pub mod clipboard;
 pub mod compositor_config;
 pub mod config;
+pub mod cursor_catalog;
 pub mod deps;
 pub mod desktop;
 pub mod emoji;
