@@ -247,7 +247,7 @@ ColumnLayout {
                     font.weight: Font.Medium
                 }
                 Text {
-                    text: "Active: " + root.activeIconThemeLabel
+                    text: "Shell icons only (does not modify GTK/KDE) — Active: " + root.activeIconThemeLabel
                     color: Theme.fgSurfaceVariant
                     font.family: Theme.fontSans
                     font.pixelSize: 11
