@@ -23,6 +23,7 @@ LayerWindow {
     readonly property bool isRestored: Boolean(st.restored)
     readonly property bool inGrace: Boolean(st.inGrace)
     readonly property bool authenticating: Boolean(st.authenticating)
+    readonly property bool waitingCooldown: Boolean(st.waitingCooldown)
     readonly property bool fprintActive: Boolean(st.fprintActive)
     readonly property string hint: String(st.hint || "")
     readonly property string errorText: String(st.error || "")
@@ -44,9 +45,15 @@ LayerWindow {
 
     property bool localErrorCleared: false
     property bool submitting: false
+    property bool pendingSubmit: false
+    property bool showBusyUi: false
+    property int submittedDotCount: 0
     readonly property bool isAuthBusy: authenticating || submitting
+    readonly property bool isBusyVisual: isAuthBusy && showBusyUi
     readonly property bool isError: serverError && !localErrorCleared && !isAuthBusy
-    readonly property string statusMessage: isAuthBusy ? "Unlocking..." : (isError ? errorText : "")
+    readonly property string statusMessage: isBusyVisual
+        ? (waitingCooldown ? "Please wait..." : "Unlocking...")
+        : (isError ? errorText : "")
     property bool activeView: false
     property bool revealStarted: false
     property bool unlocking: false
@@ -79,22 +86,52 @@ LayerWindow {
     }
 
     function submitPassword() {
-        if (isAuthBusy || pwInput.text.length === 0) return;
+        if (pwInput.text.length === 0) return;
+        if (isAuthBusy) {
+            pendingSubmit = true;
+            return;
+        }
+        const pw = pwInput.text;
+        submittedDotCount = pw.length;
         localErrorCleared = false;
+        pendingSubmit = false;
         submitting = true;
-        Core.dispatch("lock.submit", { password: pwInput.text });
+        showBusyUi = false;
+        busyUiTimer.restart();
+        pwInput.text = "";
+        Core.dispatch("lock.submit", { password: pw });
     }
 
     onAuthenticatingChanged: {
-        if (!authenticating) submitting = false;
+        if (!authenticating) {
+            submitting = false;
+            showBusyUi = false;
+            busyUiTimer.stop();
+            if (pendingSubmit && isLocked && pwInput.text.length > 0) {
+                pendingSubmit = false;
+                Qt.callLater(lockWin.submitPassword);
+            }
+        }
     }
 
     onShakeTickChanged: {
         if (shakeTick > 0) {
             submitting = false;
-            localErrorCleared = false;
+            showBusyUi = false;
+            busyUiTimer.stop();
+            submittedDotCount = 0;
+            shakeAnim.restart();
+            if (pwInput.text.length === 0) {
+                localErrorCleared = false;
+                dotsArea.syncDots(0);
+            } else {
+                localErrorCleared = true;
+                if (pendingSubmit) {
+                    pendingSubmit = false;
+                    Qt.callLater(lockWin.submitPassword);
+                }
+            }
             if (!isSecondary) {
-                pwInput.text = "";
                 pwInput.forceActiveFocus();
             }
         }
@@ -103,6 +140,9 @@ LayerWindow {
     onIsLockedChanged: {
         if (!isLocked && !unlocking) {
             submitting = false;
+            pendingSubmit = false;
+            showBusyUi = false;
+            busyUiTimer.stop();
             pwInput.text = "";
             powerRow.pendingAction = "";
             powerRow.confirmFocused = false;
@@ -151,6 +191,16 @@ LayerWindow {
         id: focusTimer
         interval: 50
         onTriggered: pwInput.forceActiveFocus()
+    }
+
+    Timer {
+        id: busyUiTimer
+        interval: 150
+        onTriggered: {
+            if (lockWin.isAuthBusy) {
+                lockWin.showBusyUi = true;
+            }
+        }
     }
 
     NumberAnimation {
@@ -507,6 +557,7 @@ LayerWindow {
                 id: authCard
                 visible: lockWin.showFullUi
                 readonly property bool authVisible: pwInput.text.length > 0
+                    || lockWin.submittedDotCount > 0
                     || lockWin.isAuthBusy
                     || lockWin.statusMessage.length > 0
                     || lockWin.isError
@@ -526,8 +577,18 @@ LayerWindow {
                 clip: true
 
                 transformOrigin: Item.Center
+                transform: Translate { id: shakeTx; x: 0 }
                 opacity: authVisible ? 1.0 : 0.0
                 scale: authVisible ? 1.0 : 0.86
+
+                SequentialAnimation {
+                    id: shakeAnim
+                    NumberAnimation { target: shakeTx; property: "x"; to: -12; duration: 42; easing.type: Easing.OutQuad }
+                    NumberAnimation { target: shakeTx; property: "x"; to: 11; duration: 52; easing.type: Easing.InOutQuad }
+                    NumberAnimation { target: shakeTx; property: "x"; to: -8; duration: 52; easing.type: Easing.InOutQuad }
+                    NumberAnimation { target: shakeTx; property: "x"; to: 5; duration: 48; easing.type: Easing.InOutQuad }
+                    NumberAnimation { target: shakeTx; property: "x"; to: 0; duration: 42; easing.type: Easing.OutQuad }
+                }
 
                 Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
@@ -633,12 +694,21 @@ LayerWindow {
                                     anchors.fill: parent
                                     echoMode: TextInput.Password
                                     opacity: 0
-                                    enabled: !lockWin.isSecondary && !lockWin.isAuthBusy
+                                    enabled: !lockWin.isSecondary
 
                                     onTextChanged: {
-                                        dotsArea.syncDots(text.length);
-                                        if (text.length > 0 && lockWin.isError) {
-                                            lockWin.localErrorCleared = true;
+                                        if (text.length > 0) {
+                                            if (lockWin.submittedDotCount > 0) {
+                                                lockWin.submittedDotCount = 0;
+                                                dotsArea.syncDots(0);
+                                            }
+                                            dotsArea.syncDots(text.length);
+                                            if (lockWin.isError) {
+                                                lockWin.localErrorCleared = true;
+                                            }
+                                        } else if (lockWin.submittedDotCount === 0) {
+                                            lockWin.pendingSubmit = false;
+                                            dotsArea.syncDots(0);
                                         }
                                     }
 
@@ -660,6 +730,7 @@ LayerWindow {
                                     }
                                     Keys.onEscapePressed: {
                                         text = "";
+                                        lockWin.pendingSubmit = false;
                                         lockWin.localErrorCleared = true;
                                     }
                                 }
@@ -672,7 +743,7 @@ LayerWindow {
 
                                 Text {
                                     anchors.centerIn: parent
-                                    visible: pwInput.text.length === 0
+                                    visible: pwInput.text.length === 0 && lockWin.submittedDotCount === 0
                                     text: lockWin.isError ? "Try again..." : "Enter password..."
                                     color: lockWin.isError ? Theme.error : Theme.fgSurfaceVariant
                                     font.family: Theme.fontSans
@@ -780,22 +851,22 @@ LayerWindow {
                             Rectangle {
                                 Layout.preferredWidth: 34
                                 Layout.preferredHeight: 34
-                                radius: lockWin.isAuthBusy ? 10 : 17
+                                radius: lockWin.isBusyVisual ? 10 : 17
                                 color: lockWin.isError
                                     ? Theme.error
-                                    : ((pwInput.text.length > 0 || lockWin.isAuthBusy) ? Theme.primary : Theme.surfaceContainerHighest)
+                                    : ((pwInput.text.length > 0 || lockWin.submittedDotCount > 0 || lockWin.isBusyVisual) ? Theme.primary : Theme.surfaceContainerHighest)
                                 scale: subM.pressed ? 0.90 : 1.0
                                 Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
                                 Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
                                 Behavior on color { ColorAnimation { duration: Motion.fast } }
 
                                 Text {
-                                    visible: !lockWin.isAuthBusy
+                                    visible: !lockWin.isBusyVisual
                                     anchors.centerIn: parent
                                     text: lockWin.isError ? "󰀦" : "󰁔"
                                     color: lockWin.isError
                                         ? Theme.fgError
-                                        : (pwInput.text.length > 0 ? Theme.fgPrimary : Theme.fgSurfaceVariant)
+                                        : ((pwInput.text.length > 0 || lockWin.submittedDotCount > 0) ? Theme.fgPrimary : Theme.fgSurfaceVariant)
                                     font.family: Theme.fontMono
                                     font.pixelSize: 16
                                 }
@@ -803,7 +874,7 @@ LayerWindow {
                                 // Pixel-centered Material 3 arc spinner (visible while PAM verifies)
                                 Canvas {
                                     id: spinnerArc
-                                    visible: lockWin.isAuthBusy
+                                    visible: lockWin.isBusyVisual
                                     anchors.centerIn: parent
                                     width: 18
                                     height: 18
@@ -829,14 +900,14 @@ LayerWindow {
                                         to: 360
                                         duration: 700
                                         loops: Animation.Infinite
-                                        running: lockWin.isAuthBusy
+                                        running: lockWin.isBusyVisual
                                     }
                                 }
 
                                 MouseArea {
                                     id: subM
                                     anchors.fill: parent
-                                    enabled: !lockWin.isAuthBusy
+                                    enabled: pwInput.text.length > 0
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: lockWin.submitPassword()
                                 }
@@ -848,8 +919,9 @@ LayerWindow {
                     Rectangle {
                         visible: lockWin.statusMessage.length > 0
                         Layout.alignment: Qt.AlignHCenter
+                        Layout.maximumWidth: authCol.width
                         Layout.preferredHeight: 26
-                        Layout.preferredWidth: statusRow.implicitWidth + 20
+                        Layout.preferredWidth: Math.min(authCol.width, statusRow.implicitWidth + 20)
                         radius: 13
                         color: lockWin.isError
                             ? Theme.alpha(Theme.error, 0.2)
@@ -858,7 +930,11 @@ LayerWindow {
 
                         RowLayout {
                             id: statusRow
-                            anchors.centerIn: parent
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
                             spacing: 6
 
                             Text {
@@ -869,6 +945,8 @@ LayerWindow {
                             }
 
                             Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
                                 text: lockWin.statusMessage
                                 color: lockWin.isError ? Theme.error : Theme.fgPrimaryContainer
                                 font.family: Theme.fontSans

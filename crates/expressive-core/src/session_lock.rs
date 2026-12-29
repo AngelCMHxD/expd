@@ -1,5 +1,5 @@
 use crate::config::ShellConfig;
-use crate::lock::{current_username, verify_pam_password};
+use crate::lock::{compute_fail_cooldown, current_username, verify_pam_password};
 use crate::theme::Palette;
 use chrono::Local;
 use fontdue::{Font, FontSettings};
@@ -34,7 +34,11 @@ use wayland_protocols::ext::session_lock::v1::client::{
 use xkbcommon::xkb;
 
 enum AuthMsg {
-    PamResult { ok: bool, msg: String },
+    PamResult {
+        ok: bool,
+        msg: String,
+        fail_delay_usec: u32,
+    },
     FingerprintMatch,
     FingerprintStatus {
         active: bool,
@@ -221,6 +225,11 @@ struct SessionLockState {
     dots: Vec<DotEntry>,
     shape_counter: u8,
     checking: bool,
+    checking_since: Option<Instant>,
+    waiting_cooldown: bool,
+    pending_submit: bool,
+    failed_attempts: u32,
+    cooldown_until: Option<Instant>,
     error_text: String,
     is_error: bool,
     fp_active: bool,
@@ -1154,12 +1163,17 @@ fn render_lock_surface(
         let dots_cy = pill_y as f32 + pill_h as f32 * 0.5;
         if let Some(ref f_reg) = state.font_regular {
             if state.morph_t > 0.02 {
+                let busy_label = if state.waiting_cooldown {
+                    "Please wait…"
+                } else {
+                    "Verifying…"
+                };
                 draw_text_centered(
                     &mut frame,
                     bw,
                     bh,
                     f_reg,
-                    "Verifying…",
+                    busy_label,
                     13.0,
                     card_cx,
                     dots_cy + 4.5,
@@ -1521,7 +1535,18 @@ impl SessionLockState {
         !self.password.is_empty() || self.checking || self.is_error
     }
 
+    fn show_busy_morph(&self) -> bool {
+        self.checking
+            && self.password.is_empty()
+            && self
+                .checking_since
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(150))
+    }
+
     fn has_active_animation(&self) -> bool {
+        if self.checking {
+            return true;
+        }
         let ui_target = if self.unlocking_at.is_some() { 0.0 } else { 1.0 };
         if (self.ui_t - ui_target).abs() > 0.01 {
             return true;
@@ -1530,7 +1555,7 @@ impl SessionLockState {
         let scale_target = if self.auth_visible() && self.unlocking_at.is_none() { 1.0 } else { 0.86 };
         let has_err = self.is_error && !self.error_text.is_empty();
         let h_target = if has_err { 158.0 } else { 130.0 };
-        let morph_target = if self.checking { 1.0 } else { 0.0 };
+        let morph_target = if self.show_busy_morph() { 1.0 } else { 0.0 };
         let err_target = if has_err { 1.0 } else { 0.0 };
         let confirm_target = if self.pending_power.is_some() { 1.0 } else { 0.0 };
         if (self.blur_t - target).abs() > 0.01
@@ -1620,7 +1645,7 @@ impl SessionLockState {
             self.dirty = true;
         }
 
-        let morph_target = if self.checking { 1.0 } else { 0.0 };
+        let morph_target = if self.show_busy_morph() { 1.0 } else { 0.0 };
         let next_m = self.morph_t + (morph_target - self.morph_t) * (dt * 14.0).min(1.0);
         if (next_m - self.morph_t).abs() > 0.002 {
             self.morph_t = if (next_m - morph_target).abs() < 0.008 {
@@ -1698,12 +1723,23 @@ impl SessionLockState {
     }
 
     fn submit_password(&mut self) {
-        if self.checking || self.password.is_empty() {
+        if self.password.is_empty() {
             return;
         }
+        if self.checking {
+            self.pending_submit = true;
+            return;
+        }
+        let wait_dur = self
+            .cooldown_until
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+            .unwrap_or(Duration::ZERO);
         let pw = std::mem::take(&mut self.password);
         self.dots.clear();
         self.checking = true;
+        self.checking_since = Some(Instant::now());
+        self.waiting_cooldown = !wait_dur.is_zero();
+        self.pending_submit = false;
         self.error_text.clear();
         self.is_error = false;
         self.dirty = true;
@@ -1711,21 +1747,43 @@ impl SessionLockState {
         let user = self.username.clone();
         let _ = std::thread::Builder::new()
             .name("lock-pam".into())
-            .spawn(move || match verify_pam_password(&user, &pw) {
-                Ok(true) => {
-                    let _ = tx.send(AuthMsg::PamResult {
-                        ok: true,
-                        msg: String::new(),
-                    });
+            .spawn(move || {
+                let mut pw = pw;
+                if !wait_dur.is_zero() {
+                    std::thread::sleep(wait_dur);
                 }
-                Ok(false) => {
-                    let _ = tx.send(AuthMsg::PamResult {
-                        ok: false,
-                        msg: "Incorrect password".to_string(),
-                    });
+                let res = verify_pam_password(&user, &pw);
+                unsafe {
+                    pw.as_bytes_mut().fill(0);
                 }
-                Err(e) => {
-                    let _ = tx.send(AuthMsg::PamResult { ok: false, msg: e });
+                std::sync::atomic::compiler_fence(Ordering::SeqCst);
+                drop(pw);
+                match res {
+                    Ok(outcome) if outcome.authenticated => {
+                        let _ = tx.send(AuthMsg::PamResult {
+                            ok: true,
+                            msg: String::new(),
+                            fail_delay_usec: 0,
+                        });
+                    }
+                    Ok(outcome) => {
+                        let msg = outcome
+                            .error_msg
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "Incorrect password".to_string());
+                        let _ = tx.send(AuthMsg::PamResult {
+                            ok: false,
+                            msg,
+                            fail_delay_usec: outcome.fail_delay_usec,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AuthMsg::PamResult {
+                            ok: false,
+                            msg: e,
+                            fail_delay_usec: 0,
+                        });
+                    }
                 }
             });
     }
@@ -2014,9 +2072,6 @@ impl Dispatch<WlKeyboard, ()> for LockApp {
                 if !matches!(state, WEnum::Value(wl_keyboard::KeyState::Pressed)) {
                     return;
                 }
-                if app.state.checking {
-                    return;
-                }
                 let Some(ref xs) = app.state.xkb_state else {
                     return;
                 };
@@ -2029,12 +2084,14 @@ impl Dispatch<WlKeyboard, ()> for LockApp {
                     xkb::Keysym::BackSpace => {
                         app.state.password.pop();
                         app.state.dots.pop();
+                        app.state.pending_submit = false;
                         app.state.is_error = false;
                         app.state.dirty = true;
                     }
                     xkb::Keysym::Escape => {
                         app.state.password.clear();
                         app.state.dots.clear();
+                        app.state.pending_submit = false;
                         app.state.error_text.clear();
                         app.state.is_error = false;
                         app.state.pending_power = None;
@@ -2286,6 +2343,11 @@ pub fn run_ext_session_lock() -> bool {
             dots: Vec::new(),
             shape_counter: 0,
             checking: false,
+            checking_since: None,
+            waiting_cooldown: false,
+            pending_submit: false,
+            failed_attempts: 0,
+            cooldown_until: None,
             error_text: String::new(),
             is_error: false,
             fp_active: true,
@@ -2360,18 +2422,35 @@ pub fn run_ext_session_lock() -> bool {
     while !app.state.unlocked && !app.state.failed {
         while let Ok(msg) = app.state.auth_rx.try_recv() {
             match msg {
-                AuthMsg::PamResult { ok, msg } => {
+                AuthMsg::PamResult {
+                    ok,
+                    msg,
+                    fail_delay_usec,
+                } => {
                     app.state.checking = false;
+                    app.state.checking_since = None;
+                    app.state.waiting_cooldown = false;
                     if ok {
+                        app.state.failed_attempts = 0;
+                        app.state.cooldown_until = None;
+                        app.state.pending_submit = false;
                         if app.state.unlocking_at.is_none() {
                             app.state.unlocking_at = Some(Instant::now());
                         }
                         app.state.pending_power = None;
                         app.state.dirty = true;
                     } else {
-                        app.state.error_text = msg;
-                        app.state.is_error = true;
+                        app.state.failed_attempts = app.state.failed_attempts.saturating_add(1);
+                        let cd = compute_fail_cooldown(app.state.failed_attempts, fail_delay_usec);
+                        app.state.cooldown_until = Some(Instant::now() + cd);
                         app.state.shake_start = Some(Instant::now());
+                        if app.state.password.is_empty() {
+                            app.state.error_text = msg;
+                            app.state.is_error = true;
+                        } else if app.state.pending_submit {
+                            app.state.pending_submit = false;
+                            app.state.submit_password();
+                        }
                         app.state.dirty = true;
                     }
                 }

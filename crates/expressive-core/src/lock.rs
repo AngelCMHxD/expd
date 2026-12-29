@@ -13,6 +13,8 @@ use tracing::{info, warn};
 const PAM_SUCCESS: c_int = 0;
 const PAM_PROMPT_ECHO_OFF: c_int = 1;
 const PAM_PROMPT_ECHO_ON: c_int = 2;
+const PAM_ERROR_MSG: c_int = 3;
+const PAM_FAIL_DELAY: c_int = 10;
 
 #[repr(C)]
 struct PamMessage {
@@ -49,8 +51,66 @@ unsafe extern "C" {
         pam_conversation: *const PamConv,
         pamh: *mut *mut c_void,
     ) -> c_int;
+    fn pam_set_item(pamh: *mut c_void, item_type: c_int, item: *const c_void) -> c_int;
     fn pam_authenticate(pamh: *mut c_void, flags: c_int) -> c_int;
     fn pam_end(pamh: *mut c_void, pam_status: c_int) -> c_int;
+}
+
+struct PamAppData {
+    password: *const c_char,
+    fail_delay_usec: u32,
+    error_msg: Option<String>,
+}
+
+pub(crate) struct PamVerifyOutcome {
+    pub authenticated: bool,
+    pub fail_delay_usec: u32,
+    pub error_msg: Option<String>,
+}
+
+/// Progressive non-blocking cooldown applied between consecutive failed attempts.
+/// Keeps the first accidental typo instant to retry while still honoring PAM's
+/// requested rate-limiting delay on repeated failures (and leaving pam_faillock intact).
+pub(crate) fn compute_fail_cooldown(failed_attempts: u32, pam_delay_usec: u32) -> Duration {
+    let pam_delay = Duration::from_micros(pam_delay_usec as u64);
+    match failed_attempts {
+        0 | 1 => Duration::from_millis(250),
+        2 => {
+            let target = Duration::from_millis(900);
+            if pam_delay.is_zero() {
+                target
+            } else {
+                target.min(pam_delay)
+            }
+        }
+        3 => {
+            if pam_delay.is_zero() {
+                Duration::from_millis(2000)
+            } else {
+                pam_delay.clamp(Duration::from_millis(1500), Duration::from_millis(3000))
+            }
+        }
+        _ => {
+            let base = if pam_delay.is_zero() {
+                Duration::from_millis(2000)
+            } else {
+                pam_delay
+            };
+            let mult = (failed_attempts - 2).min(3);
+            (base * mult).clamp(Duration::from_millis(2000), Duration::from_millis(5000))
+        }
+    }
+}
+
+unsafe extern "C" fn pam_fail_delay_cb(
+    retval: c_int,
+    usec_delay: libc::c_uint,
+    appdata_ptr: *mut c_void,
+) {
+    if retval != PAM_SUCCESS && !appdata_ptr.is_null() {
+        let app = unsafe { &mut *(appdata_ptr as *mut PamAppData) };
+        app.fail_delay_usec = app.fail_delay_usec.max(usec_delay);
+    }
 }
 
 unsafe extern "C" fn pam_conv_cb(
@@ -68,17 +128,33 @@ unsafe extern "C" fn pam_conv_cb(
     if replies.is_null() {
         return 5; // PAM_BUF_ERR
     }
-    let pw_ptr = appdata_ptr as *const c_char;
+    let app = unsafe { &mut *(appdata_ptr as *mut PamAppData) };
     for i in 0..count {
         let m = unsafe { *msg.add(i) };
-        if !m.is_null()
-            && matches!(unsafe { (*m).msg_style }, PAM_PROMPT_ECHO_OFF | PAM_PROMPT_ECHO_ON)
-        {
-            let dup = unsafe { libc::strdup(pw_ptr) };
-            unsafe {
-                (*replies.add(i)).resp = dup;
-                (*replies.add(i)).resp_retcode = 0;
+        if m.is_null() {
+            continue;
+        }
+        match unsafe { (*m).msg_style } {
+            PAM_PROMPT_ECHO_OFF | PAM_PROMPT_ECHO_ON => {
+                let dup = unsafe { libc::strdup(app.password) };
+                unsafe {
+                    (*replies.add(i)).resp = dup;
+                    (*replies.add(i)).resp_retcode = 0;
+                }
             }
+            PAM_ERROR_MSG => {
+                let msg_ptr = unsafe { (*m).msg };
+                if !msg_ptr.is_null() {
+                    let s = unsafe { std::ffi::CStr::from_ptr(msg_ptr) }
+                        .to_string_lossy()
+                        .trim()
+                        .to_string();
+                    if !s.is_empty() {
+                        app.error_msg = Some(s);
+                    }
+                }
+            }
+            _ => {}
         }
     }
     unsafe {
@@ -87,31 +163,49 @@ unsafe extern "C" fn pam_conv_cb(
     PAM_SUCCESS
 }
 
-pub(crate) fn verify_pam_password(username: &str, password: &str) -> Result<bool, String> {
+pub(crate) fn verify_pam_password(username: &str, password: &str) -> Result<PamVerifyOutcome, String> {
     let service = CString::new("system-auth").map_err(|e| e.to_string())?;
     let user = CString::new(username).map_err(|e| e.to_string())?;
     let pw = CString::new(password).map_err(|e| e.to_string())?;
     let mut pw_bytes = pw.into_bytes_with_nul();
 
+    let mut app_data = PamAppData {
+        password: pw_bytes.as_ptr() as *const c_char,
+        fail_delay_usec: 0,
+        error_msg: None,
+    };
+
     let conv = PamConv {
         conv: Some(pam_conv_cb),
-        appdata_ptr: pw_bytes.as_mut_ptr() as *mut c_void,
+        appdata_ptr: (&mut app_data as *mut PamAppData).cast::<c_void>(),
     };
     let mut pamh: *mut c_void = ptr::null_mut();
 
     let start_rc = unsafe { pam_start(service.as_ptr(), user.as_ptr(), &conv, &mut pamh) };
     if start_rc != PAM_SUCCESS || pamh.is_null() {
         pw_bytes.fill(0);
+        std::sync::atomic::compiler_fence(Ordering::SeqCst);
         return Err(format!("pam_start failed ({start_rc})"));
     }
+
+    // Override PAM's synchronous sleep-on-failure via the official PAM_FAIL_DELAY
+    // callback so the UI can give immediate feedback and handle rate-limiting
+    // asynchronously without freezing the password input.
+    let delay_fn: unsafe extern "C" fn(c_int, libc::c_uint, *mut c_void) = pam_fail_delay_cb;
+    let _ = unsafe { pam_set_item(pamh, PAM_FAIL_DELAY, delay_fn as *const c_void) };
 
     let auth_rc = unsafe { pam_authenticate(pamh, 0) };
     unsafe {
         pam_end(pamh, auth_rc);
     }
     pw_bytes.fill(0);
+    std::sync::atomic::compiler_fence(Ordering::SeqCst);
 
-    Ok(auth_rc == PAM_SUCCESS)
+    Ok(PamVerifyOutcome {
+        authenticated: auth_rc == PAM_SUCCESS,
+        fail_delay_usec: app_data.fail_delay_usec,
+        error_msg: app_data.error_msg,
+    })
 }
 
 pub(crate) fn current_username() -> String {
@@ -152,6 +246,7 @@ pub struct LockState {
     pub restored: bool,
     pub in_grace: bool,
     pub authenticating: bool,
+    pub waiting_cooldown: bool,
     pub fprint_active: bool,
     pub hint: String,
     pub error: String,
@@ -160,8 +255,15 @@ pub struct LockState {
     pub user: String,
 }
 
+#[derive(Default)]
+struct AuthThrottle {
+    failed_attempts: u32,
+    cooldown_until: Option<Instant>,
+}
+
 struct LockInner {
     state: Mutex<LockState>,
+    throttle: Mutex<AuthThrottle>,
     grace_until: Mutex<Option<Instant>>,
     grace_gen: AtomicU64,
     fprint_child: Mutex<Option<Child>>,
@@ -195,6 +297,10 @@ impl LockInner {
         if let Ok(mut g) = self.grace_until.lock() {
             *g = None;
         }
+        if let Ok(mut t) = self.throttle.lock() {
+            t.failed_attempts = 0;
+            t.cooldown_until = None;
+        }
         self.stop_fprint();
         if let Ok(mut st) = self.state.lock() {
             if !st.locked {
@@ -204,6 +310,7 @@ impl LockInner {
             st.restored = false;
             st.in_grace = false;
             st.authenticating = false;
+            st.waiting_cooldown = false;
             st.hint.clear();
             st.error.clear();
             st.is_error = false;
@@ -308,6 +415,7 @@ impl LockHandle {
                 user: current_username(),
                 ..Default::default()
             }),
+            throttle: Mutex::new(AuthThrottle::default()),
             grace_until: Mutex::new(None),
             grace_gen: AtomicU64::new(0),
             fprint_child: Mutex::new(None),
@@ -361,10 +469,15 @@ impl LockHandle {
             st.restored = false;
             st.in_grace = in_grace;
             st.authenticating = false;
+            st.waiting_cooldown = false;
             st.hint.clear();
             st.error.clear();
             st.is_error = false;
             st.user = current_username();
+        }
+        if let Ok(mut t) = self.inner.throttle.lock() {
+            t.failed_attempts = 0;
+            t.cooldown_until = None;
         }
         let grace_generation = self.inner.grace_gen.fetch_add(1, Ordering::SeqCst) + 1;
         if let Ok(mut g) = self.inner.grace_until.lock() {
@@ -449,6 +562,14 @@ impl LockHandle {
     }
 
     pub fn submit_password(&self, password: String) {
+        let wait_dur = self
+            .inner
+            .throttle
+            .lock()
+            .ok()
+            .and_then(|t| t.cooldown_until)
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+            .unwrap_or(Duration::ZERO);
         let username = {
             let Ok(mut st) = self.inner.state.lock() else {
                 return;
@@ -457,6 +578,7 @@ impl LockHandle {
                 return;
             }
             st.authenticating = true;
+            st.waiting_cooldown = !wait_dur.is_zero();
             st.error.clear();
             st.is_error = false;
             st.user.clone()
@@ -464,39 +586,130 @@ impl LockHandle {
         self.inner.emit();
 
         let inner = Arc::clone(&self.inner);
-        self.inner.runtime.spawn_blocking(move || {
+        self.inner.runtime.spawn(async move {
             let mut pw = password;
-            let res = verify_pam_password(&username, &pw);
-            // Best-effort zeroing of password bytes
-            unsafe {
-                pw.as_bytes_mut().fill(0);
+            if !wait_dur.is_zero() {
+                tokio::time::sleep(wait_dur).await;
+                let still_locked = inner.state.lock().map(|s| s.locked).unwrap_or(false);
+                if !still_locked {
+                    unsafe {
+                        pw.as_bytes_mut().fill(0);
+                    }
+                    std::sync::atomic::compiler_fence(Ordering::SeqCst);
+                    return;
+                }
+                if let Ok(mut st) = inner.state.lock() {
+                    st.waiting_cooldown = false;
+                }
+                inner.emit();
             }
-            drop(pw);
+
+            let inner_pam = Arc::clone(&inner);
+            let res = tokio::task::spawn_blocking(move || {
+                let outcome = verify_pam_password(&username, &pw);
+                // Best-effort zeroing of password bytes
+                unsafe {
+                    pw.as_bytes_mut().fill(0);
+                }
+                std::sync::atomic::compiler_fence(Ordering::SeqCst);
+                drop(pw);
+                outcome
+            })
+            .await;
 
             match res {
-                Ok(true) => {
-                    inner.unlock();
+                Ok(Ok(outcome)) if outcome.authenticated => {
+                    inner_pam.unlock();
                 }
-                Ok(false) => {
-                    if let Ok(mut st) = inner.state.lock() {
+                Ok(Ok(outcome)) => {
+                    let cd = if let Ok(mut t) = inner_pam.throttle.lock() {
+                        t.failed_attempts = t.failed_attempts.saturating_add(1);
+                        let d = compute_fail_cooldown(t.failed_attempts, outcome.fail_delay_usec);
+                        t.cooldown_until = Some(Instant::now() + d);
+                        d
+                    } else {
+                        Duration::from_millis(250)
+                    };
+                    let _ = cd;
+                    let msg = outcome
+                        .error_msg
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "Wrong password".to_string());
+                    if let Ok(mut st) = inner_pam.state.lock()
+                        && st.locked
+                    {
                         st.authenticating = false;
-                        st.error = "Wrong password".to_string();
+                        st.waiting_cooldown = false;
+                        st.error = msg;
                         st.is_error = true;
                         st.shake_tick = st.shake_tick.wrapping_add(1);
                     }
-                    inner.emit();
+                    inner_pam.emit();
                 }
-                Err(err) => {
+                Ok(Err(err)) => {
                     warn!("lock: PAM error: {err}");
-                    if let Ok(mut st) = inner.state.lock() {
+                    if let Ok(mut st) = inner_pam.state.lock()
+                        && st.locked
+                    {
                         st.authenticating = false;
+                        st.waiting_cooldown = false;
                         st.error = "Authentication error".to_string();
                         st.is_error = true;
                         st.shake_tick = st.shake_tick.wrapping_add(1);
                     }
-                    inner.emit();
+                    inner_pam.emit();
+                }
+                Err(err) => {
+                    warn!("lock: PAM task join error: {err}");
+                    if let Ok(mut st) = inner_pam.state.lock()
+                        && st.locked
+                    {
+                        st.authenticating = false;
+                        st.waiting_cooldown = false;
+                        st.error = "Authentication error".to_string();
+                        st.is_error = true;
+                        st.shake_tick = st.shake_tick.wrapping_add(1);
+                    }
+                    inner_pam.emit();
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fail_cooldown_is_instant_for_first_typo_and_escalates_on_repeats() {
+        assert_eq!(
+            compute_fail_cooldown(1, 2_000_000),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            compute_fail_cooldown(2, 2_000_000),
+            Duration::from_millis(900)
+        );
+        assert_eq!(
+            compute_fail_cooldown(2, 500_000),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            compute_fail_cooldown(3, 2_000_000),
+            Duration::from_millis(2000)
+        );
+        assert_eq!(
+            compute_fail_cooldown(3, 0),
+            Duration::from_millis(2000)
+        );
+        assert_eq!(
+            compute_fail_cooldown(4, 2_000_000),
+            Duration::from_millis(4000)
+        );
+        assert_eq!(
+            compute_fail_cooldown(6, 2_000_000),
+            Duration::from_millis(5000)
+        );
     }
 }
