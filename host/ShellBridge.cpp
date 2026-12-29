@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QPointer>
 #include <QThread>
 
 #ifdef __linux__
@@ -60,9 +61,14 @@ void ShellBridge::rustCallback(
     if (QThread::currentThread() == self->thread()) {
         self->handleEventOnMain(topic, payload);
     } else {
+        QPointer<ShellBridge> guard(self);
         QMetaObject::invokeMethod(
             self,
-            [self, topic, payload]() { self->handleEventOnMain(topic, payload); },
+            [guard, topic, payload]() {
+                if (guard) {
+                    guard->handleEventOnMain(topic, payload);
+                }
+            },
             Qt::QueuedConnection
         );
     }

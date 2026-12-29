@@ -719,10 +719,22 @@ impl ShellConfig {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
         let dir = Self::config_dir();
         std::fs::create_dir_all(&dir)?;
         let content = toml::to_string_pretty(self)?;
-        std::fs::write(Self::config_path(), content)?;
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!("config.toml.{}.{}.tmp", std::process::id(), seq));
+        if let Err(err) = std::fs::write(&tmp, content) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        if let Err(err) = std::fs::rename(&tmp, Self::config_path()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         Ok(())
     }
 }

@@ -45,21 +45,36 @@ pub struct EsImageOut {
     pub height: i32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct CallbackSink {
-    cb: EsEventCallback,
-    user_data: usize,
+    inner: Arc<RwLock<Option<(EsEventCallback, usize)>>>,
 }
 
-// Safety: C++ host guarantees `EsEventCallback` is thread-safe (uses QMetaObject::invokeMethod).
+// Safety: C++ host guarantees `EsEventCallback` is thread-safe (uses QMetaObject::invokeMethod),
+// and `disarm()` clears the callback + user_data under write lock before `EsCore` is dropped.
 unsafe impl Send for CallbackSink {}
 unsafe impl Sync for CallbackSink {}
 
 impl CallbackSink {
+    fn new(cb: EsEventCallback, user_data: *mut c_void) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(Some((cb, user_data as usize)))),
+        }
+    }
+
+    fn disarm(&self) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+
     fn emit(&self, topic: &str, value: &Value) {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let Some((cb, user_data)) = *guard else {
+            return;
+        };
         let json = value.to_string();
-        (self.cb)(
-            self.user_data as *mut c_void,
+        (cb)(
+            user_data as *mut c_void,
             topic.as_ptr() as *const c_char,
             topic.len(),
             json.as_ptr() as *const c_char,
@@ -494,42 +509,50 @@ pub extern "C" fn es_send_cli_ipc(
     out_buf: *mut c_char,
     out_len: usize,
 ) -> c_int {
-    let cmd_str = parse_cstr(cmd);
-    let path = ipc_socket_path();
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return 1;
-    };
-    let res: anyhow::Result<String> = rt.block_on(async move {
-        let mut stream = UnixStream::connect(&path).await?;
-        stream.write_all(format!("{cmd_str}\n").as_bytes()).await?;
-        let mut buf = Vec::new();
-        let mut reader = BufReader::new(stream);
-        reader.read_to_end(&mut buf).await?;
-        Ok(String::from_utf8_lossy(&buf).trim_end().to_string())
-    });
-    match res {
-        Ok(reply) => {
-            if !out_buf.is_null() && out_len > 0 {
-                let mut end = reply.len().min(out_len - 1);
-                while end > 0 && !reply.is_char_boundary(end) {
-                    end -= 1;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cmd_str = parse_cstr(cmd);
+        let path = ipc_socket_path();
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return 1;
+        };
+        let res: anyhow::Result<String> = rt.block_on(async move {
+            let mut stream = UnixStream::connect(&path).await?;
+            stream.write_all(format!("{cmd_str}\n").as_bytes()).await?;
+            let mut buf = Vec::new();
+            let mut reader = BufReader::new(stream);
+            reader.read_to_end(&mut buf).await?;
+            Ok(String::from_utf8_lossy(&buf).trim_end().to_string())
+        });
+        match res {
+            Ok(reply) => {
+                if !out_buf.is_null() && out_len > 0 {
+                    let mut end = reply.len().min(out_len - 1);
+                    while end > 0 && !reply.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf as *mut u8, end);
+                        *out_buf.add(end) = 0;
+                    }
                 }
-                unsafe {
-                    std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf as *mut u8, end);
-                    *out_buf.add(end) = 0;
-                }
+                0
             }
-            0
+            Err(_) => 1,
         }
-        Err(_) => 1,
-    }
+    }))
+    .unwrap_or(1)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCore {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| es_core_start_inner(cb, user_data)))
+        .unwrap_or(std::ptr::null_mut())
+}
+
+fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCore {
     // Never panic on EPIPE/EIO when stderr's pipe or terminal is closed (e.g. shell restarted from a terminal).
     struct SafeStderr;
     impl std::io::Write for SafeStderr {
@@ -560,10 +583,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         .expect("tokio runtime");
     let h = rt.handle().clone();
 
-    let sink = CallbackSink {
-        cb,
-        user_data: user_data as usize,
-    };
+    let sink = CallbackSink::new(cb, user_data);
 
     let cfg = ShellConfig::load_or_default();
     let dark_mode = Arc::new(AtomicBool::new(cfg.appearance.dark_mode));
@@ -587,16 +607,16 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     let initial_catalog = apps_rx.borrow().clone();
     let catalog = Arc::new(RwLock::new(Arc::clone(&initial_catalog)));
     let plugins_mgr = {
-        let s = sink;
+        let s = sink.clone();
         PluginManager::spawn(&h, &cfg, move |v| s.emit("plugins", v))
     };
     let side_by_side = std::env::args().any(|a| a == "--side-by-side");
     let sysmon_handle = {
-        let s = sink;
+        let s = sink.clone();
         expressive_core::sysmon::spawn_sysmon(&h, move |v| s.emit("sysmon", &v))
     };
     let polkit_handle = {
-        let s = sink;
+        let s = sink.clone();
         expressive_core::polkit::PolkitHandle::spawn(&h, side_by_side, move |st| {
             if let Ok(v) = serde_json::to_value(st) {
                 s.emit("polkit", &v);
@@ -631,7 +651,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         cfg.sounds.clone()
     });
     let lock_handle = {
-        let s = sink;
+        let s = sink.clone();
         expressive_core::lock::LockHandle::spawn(&h, !side_by_side, move |st| {
             if let Ok(v) = serde_json::to_value(st) {
                 s.emit("lock", &v);
@@ -639,7 +659,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         })
     };
     let clipboard_handle = {
-        let s = sink;
+        let s = sink.clone();
         expressive_core::clipboard::ClipboardHandle::spawn(&h, move |list| {
             if let Ok(v) = serde_json::to_value(list) {
                 s.emit("clipboard", &v);
@@ -671,7 +691,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
 
     let cfg_arc = Arc::new(Mutex::new(cfg));
     {
-        let s = sink;
+        let s = sink.clone();
         plugins_mgr.start_hot_reload_watcher(Arc::clone(&cfg_arc), move |snap| {
             s.emit("plugins", snap);
             s.emit("clearQmlCache", &json!({}));
@@ -691,7 +711,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     {
         let mut rx = palette_rx;
         let dm = Arc::clone(&dark_mode);
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             while rx.changed().await.is_ok() {
                 let pal = Palette::load(dm.load(Ordering::Relaxed));
@@ -704,7 +724,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     {
         let mut rx = apps_rx;
         let cat = Arc::clone(&catalog);
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             while rx.changed().await.is_ok() {
                 let next = rx.borrow().clone();
@@ -720,7 +740,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     {
         let mut rx = umbriel_rx.clone();
         let sh = Arc::clone(&sounds_handle);
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 let st = rx.borrow().clone();
@@ -740,7 +760,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         let mut rx = mpris_handle.state_rx;
         let vh = Arc::clone(&viz_handle);
         let ve = Arc::clone(&viz_enabled);
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 let st = rx.borrow().clone();
@@ -789,7 +809,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     // 24-band FFT spectrum
     {
         let mut rx = viz_handle.spectrum_rx.clone();
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             while rx.changed().await.is_ok() {
                 let arr = *rx.borrow();
@@ -802,7 +822,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     // Procedural UI Sounds status
     {
         let mut rx = sounds_handle.status_rx();
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             while rx.changed().await.is_ok() {
                 let st = rx.borrow().clone();
@@ -814,7 +834,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     // Audio (PipeWire-Pulse)
     {
         let mut rx = audio_handle.state_rx.clone();
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 let st = rx.borrow().clone();
@@ -858,7 +878,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     // Backlight
     {
         let mut rx = backlight_handle.state_rx.clone();
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 let st = rx.borrow().clone();
@@ -880,7 +900,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     // UPower Battery
     {
         let mut rx = upower_rx;
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 let st = rx.borrow().clone();
@@ -903,7 +923,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     // NetworkManager
     {
         let mut rx = net_handle.state_rx.clone();
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 let st = rx.borrow().clone();
@@ -966,7 +986,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     // BlueZ
     {
         let mut rx = bt_handle.state_rx.clone();
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 let st = rx.borrow().clone();
@@ -1004,7 +1024,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     // Power Profiles
     {
         let mut rx = ppd_handle.state_rx.clone();
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 let st = rx.borrow().clone();
@@ -1028,7 +1048,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         let mut rx = notif_handle.history_rx.clone();
         let nh = Arc::clone(&notif_handle);
         let sh = Arc::clone(&sounds_handle);
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 let list: Vec<Value> = rx.borrow().iter().map(notif_json).collect();
@@ -1050,7 +1070,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     }
     {
         let mut ev_rx = notif_handle.subscribe_events();
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 match ev_rx.recv().await {
@@ -1070,7 +1090,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     // System Tray (SNI)
     {
         let mut rx = tray_handle.items_rx.clone();
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 let items: Vec<Value> = rx
@@ -1101,7 +1121,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     // Calendar
     {
         let mut rx = cal_handle.state_rx.clone();
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 let st = rx.borrow().clone();
@@ -1124,7 +1144,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     // Wallpaper
     {
         let mut rx = wallpaper_handle.state_rx.clone();
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             loop {
                 let st = rx.borrow().clone();
@@ -1148,7 +1168,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
 
     // 1 Hz live PSS / RSS stats
     {
-        let s = sink;
+        let s = sink.clone();
         h.spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
             loop {
@@ -1161,7 +1181,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
 
     // Unix IPC server
     {
-        let s = sink;
+        let s = sink.clone();
         let nh = Arc::clone(&notif_handle);
         let pm = Arc::clone(&plugins_mgr);
         let cfg_ipc = Arc::clone(&cfg_arc);
@@ -1187,6 +1207,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                 let nh_c = Arc::clone(&nh);
                 let pm_c = Arc::clone(&pm);
                 let cfg_c = Arc::clone(&cfg_ipc);
+                let s = s.clone();
                 tokio::spawn(async move {
                     let (r, mut w) = stream.into_split();
                     let mut reader = BufReader::new(r);
@@ -1250,15 +1271,20 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                                 }
                                 ["plugin", "enable", id] => {
                                     let id_s = (*id).to_string();
-                                    let snap_cfg = cfg_c.lock().ok().map(|mut c| {
-                                        if !c.plugins.enabled.contains(&id_s) {
+                                    let res = cfg_c.lock().ok().map(|mut c| {
+                                        let cfg_ev = if !c.plugins.enabled.contains(&id_s) {
                                             c.plugins.enabled.push(id_s.clone());
                                             let _ = c.save();
-                                            s.emit("config", &config_json(&c));
-                                        }
-                                        c.clone()
+                                            Some(config_json(&c))
+                                        } else {
+                                            None
+                                        };
+                                        (c.clone(), cfg_ev)
                                     });
-                                    if let Some(c) = snap_cfg {
+                                    if let Some((c, cfg_ev)) = res {
+                                        if let Some(ev) = cfg_ev {
+                                            s.emit("config", &ev);
+                                        }
                                         let snap = pm_c.reload(&c);
                                         s.emit("plugins", &snap);
                                         format!("ok:enabled:{id_s}\n")
@@ -1268,13 +1294,14 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                                 }
                                 ["plugin", "disable", id] => {
                                     let id_s = (*id).to_string();
-                                    let snap_cfg = cfg_c.lock().ok().map(|mut c| {
+                                    let res = cfg_c.lock().ok().map(|mut c| {
                                         c.plugins.enabled.retain(|x| x != &id_s);
                                         let _ = c.save();
-                                        s.emit("config", &config_json(&c));
-                                        c.clone()
+                                        let ev = config_json(&c);
+                                        (c.clone(), ev)
                                     });
-                                    if let Some(c) = snap_cfg {
+                                    if let Some((c, ev)) = res {
+                                        s.emit("config", &ev);
                                         let snap = pm_c.reload(&c);
                                         s.emit("plugins", &snap);
                                         format!("ok:disabled:{id_s}\n")
@@ -1317,12 +1344,17 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                                 ["plugin", "catalog", "add", url] => {
                                     match expressive_core::plugins_registry::fetch_catalog(url, true).await {
                                         Ok(_) => {
-                                            if let Ok(mut c) = cfg_c.lock() {
+                                            let cfg_ev = cfg_c.lock().ok().and_then(|mut c| {
                                                 if !c.plugins.registries.iter().any(|x| x == url) {
                                                     c.plugins.registries.push((*url).to_string());
                                                     let _ = c.save();
-                                                    s.emit("config", &config_json(&c));
+                                                    Some(config_json(&c))
+                                                } else {
+                                                    None
                                                 }
+                                            });
+                                            if let Some(ev) = cfg_ev {
+                                                s.emit("config", &ev);
                                             }
                                             format!("ok:added:{url}\n")
                                         }
@@ -1332,13 +1364,18 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                                 ["plugin", "catalog", "remove", url] => {
                                     if *url == expressive_core::plugins_registry::OFFICIAL_CATALOG_URL {
                                         "err:cannot remove pinned official catalog\n".to_string()
-                                    } else if let Ok(mut c) = cfg_c.lock() {
-                                        c.plugins.registries.retain(|x| x != url);
-                                        let _ = c.save();
-                                        s.emit("config", &config_json(&c));
-                                        format!("ok:removed:{url}\n")
                                     } else {
-                                        "err:config lock failed\n".to_string()
+                                        let cfg_ev = cfg_c.lock().ok().map(|mut c| {
+                                            c.plugins.registries.retain(|x| x != url);
+                                            let _ = c.save();
+                                            config_json(&c)
+                                        });
+                                        if let Some(ev) = cfg_ev {
+                                            s.emit("config", &ev);
+                                            format!("ok:removed:{url}\n")
+                                        } else {
+                                            "err:config lock failed\n".to_string()
+                                        }
                                     }
                                 }
                                 ["plugin", "search", rest @ ..] => {
@@ -1389,7 +1426,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                                     if let Some(entry) = views.iter().find(|v| v.id == *id) {
                                         match expressive_core::plugins_registry::install_from_catalog(entry).await {
                                             Ok(dir) => {
-                                                let snap_cfg = cfg_c.lock().ok().map(|mut c| {
+                                                let res = cfg_c.lock().ok().map(|mut c| {
                                                     if !c.plugins.installed.iter().any(|x| x == id) {
                                                         c.plugins.installed.push((*id).to_string());
                                                     }
@@ -1397,10 +1434,11 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                                                         c.plugins.enabled.push((*id).to_string());
                                                     }
                                                     let _ = c.save();
-                                                    s.emit("config", &config_json(&c));
-                                                    c.clone()
+                                                    let ev = config_json(&c);
+                                                    (c.clone(), ev)
                                                 });
-                                                if let Some(c) = snap_cfg {
+                                                if let Some((c, ev)) = res {
+                                                    s.emit("config", &ev);
                                                     let snap = pm_c.reload(&c);
                                                     s.emit("plugins", &snap);
                                                     s.emit("clearQmlCache", &json!({}));
@@ -1424,14 +1462,15 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                                     };
                                     if let Some(dir) = dir_to_remove {
                                         let _ = std::fs::remove_dir_all(&dir);
-                                        let snap_cfg = cfg_c.lock().ok().map(|mut c| {
+                                        let res = cfg_c.lock().ok().map(|mut c| {
                                             c.plugins.enabled.retain(|x| x != id);
                                             c.plugins.installed.retain(|x| x != id);
                                             let _ = c.save();
-                                            s.emit("config", &config_json(&c));
-                                            c.clone()
+                                            let ev = config_json(&c);
+                                            (c.clone(), ev)
                                         });
-                                        if let Some(c) = snap_cfg {
+                                        if let Some((c, ev)) = res {
+                                            s.emit("config", &ev);
                                             let snap = pm_c.reload(&c);
                                             s.emit("plugins", &snap);
                                             s.emit("clearQmlCache", &json!({}));
@@ -1540,6 +1579,16 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn es_core_dispatch(
+    core: *mut EsCore,
+    action: *const c_char,
+    payload_json: *const c_char,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        es_core_dispatch_inner(core, action, payload_json);
+    }));
+}
+
+fn es_core_dispatch_inner(
     core: *mut EsCore,
     action: *const c_char,
     payload_json: *const c_char,
@@ -1834,10 +1883,14 @@ pub extern "C" fn es_core_dispatch(
             if !en {
                 core.viz.set_active(false);
             }
-            if let Ok(mut c) = core.cfg.lock() {
+            let res = core.cfg.lock().ok().map(|mut c| {
                 c.media.visualizer_enabled = en;
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
+                let ev = config_json(&c);
+                (c.clone(), ev)
+            });
+            if let Some((c, ev)) = res {
+                core.sink.emit("config", &ev);
                 core.plugins.sync_runners(&c);
             }
         }
@@ -1988,7 +2041,7 @@ pub extern "C" fn es_core_dispatch(
                 let svc_s = svc.to_string();
                 let mp_s = menu_path.to_string();
                 let x = payload.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-                let s = core.sink;
+                let s = core.sink.clone();
                 h.spawn(async move {
                     let entries = TrayHandle::fetch_menu(&svc_s, &mp_s).await;
                     let items: Vec<Value> = entries.iter().map(tray_menu_json).collect();
@@ -2120,14 +2173,16 @@ pub extern "C" fn es_core_dispatch(
             core.dark_mode.store(next, Ordering::Relaxed);
             let pal = Palette::load(next);
             core.sink.emit("palette", &palette_json(&pal));
-            let enabled_tpls = if let Ok(mut c) = core.cfg.lock() {
+            let (enabled_tpls, cfg_ev) = if let Ok(mut c) = core.cfg.lock() {
                 c.appearance.dark_mode = next;
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                c.appearance.enabled_templates.clone()
+                (c.appearance.enabled_templates.clone(), Some(config_json(&c)))
             } else {
-                Vec::new()
+                (Vec::new(), None)
             };
+            if let Some(ev) = cfg_ev {
+                core.sink.emit("config", &ev);
+            }
             h.spawn(async move {
                 let _ = tokio::task::spawn_blocking(move || {
                     expressive_core::system_theme::sync_system_color_scheme(next);
@@ -2145,13 +2200,17 @@ pub extern "C" fn es_core_dispatch(
 
         // Dock & Apps
         "dock.setMode" => {
-            if let Some(m) = payload.get("mode").and_then(Value::as_str)
-                && let Ok(mut c) = core.cfg.lock()
-            {
-                c.dock.mode = m.to_string();
-                let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                core.plugins.sync_runners(&c);
+            if let Some(m) = payload.get("mode").and_then(Value::as_str) {
+                let res = core.cfg.lock().ok().map(|mut c| {
+                    c.dock.mode = m.to_string();
+                    let _ = c.save();
+                    let ev = config_json(&c);
+                    (c.clone(), ev)
+                });
+                if let Some((c, ev)) = res {
+                    core.sink.emit("config", &ev);
+                    core.plugins.sync_runners(&c);
+                }
             }
         }
         "dock.pinAppAt" => {
@@ -2177,8 +2236,11 @@ pub extern "C" fn es_core_dispatch(
                 let target = idx.min(c.dock.pinned_apps.len());
                 c.dock.pinned_apps.insert(target, app_id.to_string());
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                core.plugins.sync_runners(&c);
+                let ev = config_json(&c);
+                let snap = c.clone();
+                drop(c);
+                core.sink.emit("config", &ev);
+                core.plugins.sync_runners(&snap);
             }
         }
         "dock.unpinApp" => {
@@ -2189,8 +2251,11 @@ pub extern "C" fn es_core_dispatch(
                     .pinned_apps
                     .retain(|p| !p.eq_ignore_ascii_case(app_id));
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                core.plugins.sync_runners(&c);
+                let ev = config_json(&c);
+                let snap = c.clone();
+                drop(c);
+                core.sink.emit("config", &ev);
+                core.plugins.sync_runners(&snap);
             }
         }
         "dock.activateApp" => {
@@ -2234,13 +2299,16 @@ pub extern "C" fn es_core_dispatch(
         }
         "launcher.launch" => {
             if let Some(app_id) = payload.get("appId").and_then(Value::as_str) {
-                if let Ok(mut c) = core.cfg.lock() {
+                let cfg_ev = core.cfg.lock().ok().map(|mut c| {
                     *c.launcher
                         .launch_counts
                         .entry(app_id.to_string())
                         .or_insert(0) += 1;
                     let _ = c.save();
-                    core.sink.emit("config", &config_json(&c));
+                    config_json(&c)
+                });
+                if let Some(ev) = cfg_ev {
+                    core.sink.emit("config", &ev);
                 }
                 if let Some(app) = core
                     .catalog
@@ -2715,8 +2783,11 @@ pub extern "C" fn es_core_dispatch(
                     core.idle.apply(c.power.idle_lock_sec, c.power.idle_suspend_sec);
                 }
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                core.plugins.sync_runners(&c);
+                let ev = config_json(&c);
+                let snap = c.clone();
+                drop(c);
+                core.sink.emit("config", &ev);
+                core.plugins.sync_runners(&snap);
             }
         }
         "plugin.setConfig" => {
@@ -2738,8 +2809,11 @@ pub extern "C" fn es_core_dispatch(
                         target.remove(key);
                     }
                     let _ = c.save();
-                    core.sink.emit("config", &config_json(&c));
-                    core.plugins.on_config_changed(plugin_id, &c);
+                    let ev = config_json(&c);
+                    let snap = c.clone();
+                    drop(c);
+                    core.sink.emit("config", &ev);
+                    core.plugins.on_config_changed(plugin_id, &snap);
                 }
             }
         }
@@ -2766,15 +2840,20 @@ pub extern "C" fn es_core_dispatch(
         }
         "plugin.enable" => {
             if let Some(pid) = payload.get("pluginId").and_then(Value::as_str) {
-                let snap_cfg = core.cfg.lock().ok().map(|mut c| {
-                    if !c.plugins.enabled.iter().any(|x| x == pid) {
+                let res = core.cfg.lock().ok().map(|mut c| {
+                    let ev = if !c.plugins.enabled.iter().any(|x| x == pid) {
                         c.plugins.enabled.push(pid.to_string());
                         let _ = c.save();
-                        core.sink.emit("config", &config_json(&c));
-                    }
-                    c.clone()
+                        Some(config_json(&c))
+                    } else {
+                        None
+                    };
+                    (c.clone(), ev)
                 });
-                if let Some(c) = snap_cfg {
+                if let Some((c, ev)) = res {
+                    if let Some(ev) = ev {
+                        core.sink.emit("config", &ev);
+                    }
                     let snap = core.plugins.reload(&c);
                     core.sink.emit("plugins", &snap);
                 }
@@ -2782,13 +2861,14 @@ pub extern "C" fn es_core_dispatch(
         }
         "plugin.disable" => {
             if let Some(pid) = payload.get("pluginId").and_then(Value::as_str) {
-                let snap_cfg = core.cfg.lock().ok().map(|mut c| {
+                let res = core.cfg.lock().ok().map(|mut c| {
                     c.plugins.enabled.retain(|x| x != pid);
                     let _ = c.save();
-                    core.sink.emit("config", &config_json(&c));
-                    c.clone()
+                    let ev = config_json(&c);
+                    (c.clone(), ev)
                 });
-                if let Some(c) = snap_cfg {
+                if let Some((c, ev)) = res {
+                    core.sink.emit("config", &ev);
                     let snap = core.plugins.reload(&c);
                     core.sink.emit("plugins", &snap);
                 }
@@ -2975,7 +3055,7 @@ pub extern "C" fn es_core_dispatch(
                             .await
                             .is_ok()
                         {
-                            let snap_cfg = cfg_c.lock().ok().map(|mut c| {
+                            let res = cfg_c.lock().ok().map(|mut c| {
                                 if !c.plugins.installed.iter().any(|x| x == &pid) {
                                     c.plugins.installed.push(pid.clone());
                                 }
@@ -2983,10 +3063,11 @@ pub extern "C" fn es_core_dispatch(
                                     c.plugins.enabled.push(pid.clone());
                                 }
                                 let _ = c.save();
-                                sink.emit("config", &config_json(&c));
-                                c.clone()
+                                let ev = config_json(&c);
+                                (c.clone(), ev)
                             });
-                            if let Some(c) = snap_cfg {
+                            if let Some((c, ev)) = res {
+                                sink.emit("config", &ev);
                                 let snap = pm_c.reload(&c);
                                 sink.emit("plugins", &snap);
                                 sink.emit("clearQmlCache", &json!({}));
@@ -3008,14 +3089,15 @@ pub extern "C" fn es_core_dispatch(
                 };
                 if let Some(dir) = dir_to_remove {
                     let _ = std::fs::remove_dir_all(&dir);
-                    let snap_cfg = core.cfg.lock().ok().map(|mut c| {
+                    let res = core.cfg.lock().ok().map(|mut c| {
                         c.plugins.enabled.retain(|x| x != pid);
                         c.plugins.installed.retain(|x| x != pid);
                         let _ = c.save();
-                        core.sink.emit("config", &config_json(&c));
-                        c.clone()
+                        let ev = config_json(&c);
+                        (c.clone(), ev)
                     });
-                    if let Some(c) = snap_cfg {
+                    if let Some((c, ev)) = res {
+                        core.sink.emit("config", &ev);
                         let snap = core.plugins.reload(&c);
                         core.sink.emit("plugins", &snap);
                         core.sink.emit("clearQmlCache", &json!({}));
@@ -3031,20 +3113,22 @@ pub extern "C" fn es_core_dispatch(
                     let pm_c = Arc::clone(&core.plugins);
                     let sink = core.sink.clone();
                     h.spawn(async move {
-                        let extra = match expressive_core::plugins_registry::fetch_catalog(&url, true).await {
+                        let (extra, cfg_ev) = match expressive_core::plugins_registry::fetch_catalog(&url, true).await {
                             Ok(_) => {
                                 cfg_c
                                     .lock()
                                     .ok()
                                     .map(|mut c| {
-                                        if !c.plugins.registries.iter().any(|x| x == &url)
+                                        let ev = if !c.plugins.registries.iter().any(|x| x == &url)
                                             && url != expressive_core::plugins_registry::OFFICIAL_CATALOG_URL
                                         {
                                             c.plugins.registries.push(url.clone());
                                             let _ = c.save();
-                                            sink.emit("config", &config_json(&c));
-                                        }
-                                        c.plugins.registries.clone()
+                                            Some(config_json(&c))
+                                        } else {
+                                            None
+                                        };
+                                        (c.plugins.registries.clone(), ev)
                                     })
                                     .unwrap_or_default()
                             }
@@ -3065,6 +3149,9 @@ pub extern "C" fn es_core_dispatch(
                                 return;
                             }
                         };
+                        if let Some(ev) = cfg_ev {
+                            sink.emit("config", &ev);
+                        }
                         let installed_versions: std::collections::HashMap<String, String> = {
                             let snap = pm_c.snapshot();
                             let mut map = std::collections::HashMap::new();
@@ -3098,17 +3185,20 @@ pub extern "C" fn es_core_dispatch(
             if let Some(url) = payload.get("url").and_then(Value::as_str)
                 && url != expressive_core::plugins_registry::OFFICIAL_CATALOG_URL
             {
-                let extra = core
+                let (extra, cfg_ev) = core
                     .cfg
                     .lock()
                     .ok()
                     .map(|mut c| {
                         c.plugins.registries.retain(|x| x != url);
                         let _ = c.save();
-                        core.sink.emit("config", &config_json(&c));
-                        c.plugins.registries.clone()
+                        let ev = config_json(&c);
+                        (c.plugins.registries.clone(), Some(ev))
                     })
                     .unwrap_or_default();
+                if let Some(ev) = cfg_ev {
+                    core.sink.emit("config", &ev);
+                }
                 let pm_c = Arc::clone(&core.plugins);
                 let sink = core.sink.clone();
                 h.spawn(async move {
@@ -3185,7 +3275,7 @@ pub extern "C" fn es_core_dispatch(
                 }
             };
             let argv = pm.install_argv(&pkgs);
-            let sink = core.sink;
+            let sink = core.sink.clone();
             let wallpaper = Arc::clone(&core.wallpaper);
             sink.emit("deps", &expressive_core::deps::deps_json(&primary, "", ""));
             h.spawn(async move {
@@ -3222,7 +3312,7 @@ pub extern "C" fn es_core_dispatch(
             });
         }
         "nightlight.apply" => {
-            let (enabled, temp) = if let Ok(mut c) = core.cfg.lock() {
+            let (enabled, temp, cfg_ev) = if let Ok(mut c) = core.cfg.lock() {
                 if let Some(v) = payload.get("enabled").and_then(Value::as_bool) {
                     c.night_light.enabled = v;
                 }
@@ -3230,11 +3320,14 @@ pub extern "C" fn es_core_dispatch(
                     c.night_light.temperature_k = (v as u32).clamp(2000, 6500);
                 }
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                (c.night_light.enabled, c.night_light.temperature_k)
+                let ev = config_json(&c);
+                (c.night_light.enabled, c.night_light.temperature_k, Some(ev))
             } else {
-                (false, 4000)
+                (false, 4000, None)
             };
+            if let Some(ev) = cfg_ev {
+                core.sink.emit("config", &ev);
+            }
             core.nightlight.apply(enabled, temp);
         }
 
@@ -3247,10 +3340,10 @@ pub extern "C" fn es_core_dispatch(
             let next_cfg = core.cfg.lock().ok().map(|mut c| {
                 c.sounds.enabled = enabled;
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                c.sounds.clone()
+                (c.sounds.clone(), config_json(&c))
             });
-            if let Some(sc) = next_cfg {
+            if let Some((sc, ev)) = next_cfg {
+                core.sink.emit("config", &ev);
                 core.sounds.apply_config(sc);
             }
         }
@@ -3263,10 +3356,10 @@ pub extern "C" fn es_core_dispatch(
                 let next_cfg = core.cfg.lock().ok().map(|mut c| {
                     c.sounds.volume = v.clamp(0.0, 1.0);
                     let _ = c.save();
-                    core.sink.emit("config", &config_json(&c));
-                    c.sounds.clone()
+                    (c.sounds.clone(), config_json(&c))
                 });
-                if let Some(sc) = next_cfg {
+                if let Some((sc, ev)) = next_cfg {
+                    core.sink.emit("config", &ev);
                     core.sounds.apply_config(sc);
                 }
             }
@@ -3282,10 +3375,10 @@ pub extern "C" fn es_core_dispatch(
                     let next_cfg = core.cfg.lock().ok().map(|mut c| {
                         c.sounds.profile = clean.to_string();
                         let _ = c.save();
-                        core.sink.emit("config", &config_json(&c));
-                        c.sounds.clone()
+                        (c.sounds.clone(), config_json(&c))
                     });
-                    if let Some(sc) = next_cfg {
+                    if let Some((sc, ev)) = next_cfg {
+                        core.sink.emit("config", &ev);
                         core.sounds.apply_config(sc);
                     }
                 }
@@ -3315,10 +3408,10 @@ pub extern "C" fn es_core_dispatch(
                         _ => return None,
                     }
                     let _ = c.save();
-                    core.sink.emit("config", &config_json(&c));
-                    Some(c.sounds.clone())
+                    Some((c.sounds.clone(), config_json(&c)))
                 });
-                if let Some(sc) = next_cfg {
+                if let Some((sc, ev)) = next_cfg {
+                    core.sink.emit("config", &ev);
                     core.sounds.apply_config(sc);
                 }
             }
@@ -3337,10 +3430,10 @@ pub extern "C" fn es_core_dispatch(
                             slot.pitch = (p.clamp(0.5, 2.0) * 1000.0).round() / 1000.0;
                         }
                         let _ = c.save();
-                        core.sink.emit("config", &config_json(&c));
-                        Some(c.sounds.clone())
+                        Some((c.sounds.clone(), config_json(&c)))
                     });
-                    if let Some(sc) = next_cfg {
+                    if let Some((sc, ev)) = next_cfg {
+                        core.sink.emit("config", &ev);
                         core.sounds.apply_config(sc);
                     }
                 }
@@ -3367,10 +3460,10 @@ pub extern "C" fn es_core_dispatch(
                     c.sounds.glide_roughness = 1.0;
                 }
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                Some(c.sounds.clone())
+                Some((c.sounds.clone(), config_json(&c)))
             });
-            if let Some(sc) = next_cfg {
+            if let Some((sc, ev)) = next_cfg {
+                core.sink.emit("config", &ev);
                 core.sounds.apply_config(sc);
             }
         }
@@ -3383,10 +3476,10 @@ pub extern "C" fn es_core_dispatch(
                 let next_cfg = core.cfg.lock().ok().map(|mut c| {
                     c.sounds.glide_roughness = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
                     let _ = c.save();
-                    core.sink.emit("config", &config_json(&c));
-                    c.sounds.clone()
+                    (c.sounds.clone(), config_json(&c))
                 });
-                if let Some(sc) = next_cfg {
+                if let Some((sc, ev)) = next_cfg {
+                    core.sink.emit("config", &ev);
                     core.sounds.apply_config(sc);
                 }
             }
@@ -3423,10 +3516,10 @@ pub extern "C" fn es_core_dispatch(
                     c.sounds.scroll.horizontal = v;
                 }
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                c.sounds.clone()
+                (c.sounds.clone(), config_json(&c))
             });
-            if let Some(sc) = next_cfg {
+            if let Some((sc, ev)) = next_cfg {
+                core.sink.emit("config", &ev);
                 core.sounds.apply_config(sc);
             }
         }
@@ -3434,10 +3527,10 @@ pub extern "C" fn es_core_dispatch(
             let next_cfg = core.cfg.lock().ok().map(|mut c| {
                 c.sounds.scroll = expressive_core::config::ScrollSoundConfig::default();
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                c.sounds.clone()
+                (c.sounds.clone(), config_json(&c))
             });
-            if let Some(sc) = next_cfg {
+            if let Some((sc, ev)) = next_cfg {
+                core.sink.emit("config", &ev);
                 core.sounds.apply_config(sc);
             }
         }
@@ -3458,10 +3551,10 @@ pub extern "C" fn es_core_dispatch(
                     c.sounds.mute_in_dnd = v;
                 }
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                c.sounds.clone()
+                (c.sounds.clone(), config_json(&c))
             });
-            if let Some(sc) = next_cfg {
+            if let Some((sc, ev)) = next_cfg {
+                core.sink.emit("config", &ev);
                 core.sounds.apply_config(sc);
             }
         }
@@ -3515,7 +3608,7 @@ pub extern "C" fn es_core_dispatch(
             if id.is_empty() {
                 return;
             }
-            let (enabled_list, turned_on) = if let Ok(mut c) = core.cfg.lock() {
+            let (enabled_list, turned_on, cfg_ev) = if let Ok(mut c) = core.cfg.lock() {
                 let turned_on = if let Some(pos) =
                     c.appearance.enabled_templates.iter().position(|x| x == &id)
                 {
@@ -3526,11 +3619,14 @@ pub extern "C" fn es_core_dispatch(
                     true
                 };
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                (c.appearance.enabled_templates.clone(), turned_on)
+                let ev = config_json(&c);
+                (c.appearance.enabled_templates.clone(), turned_on, Some(ev))
             } else {
-                (Vec::new(), false)
+                (Vec::new(), false, None)
             };
+            if let Some(ev) = cfg_ev {
+                core.sink.emit("config", &ev);
+            }
             let dark = core.dark_mode.load(Ordering::Relaxed);
             let mode = if dark { "dark" } else { "light" };
             if turned_on {
@@ -3636,7 +3732,7 @@ pub extern "C" fn es_core_dispatch(
             let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
             let out_file = dir_path.join(format!("recording-{stamp}.mp4"));
             let out_str = out_file.to_string_lossy().to_string();
-            let sink = core.sink;
+            let sink = core.sink.clone();
             let nh = Arc::clone(&core.notifications);
             h.spawn(async move {
                 // Settle long enough for CaptureOverlay surfaces to fully unmap before frame 1.
@@ -3804,8 +3900,11 @@ pub extern "C" fn es_core_dispatch(
             {
                 c.screenshots.color_picker_format = fmt.to_string();
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                core.plugins.sync_runners(&c);
+                let ev = config_json(&c);
+                let snap = c.clone();
+                drop(c);
+                core.sink.emit("config", &ev);
+                core.plugins.sync_runners(&snap);
             }
         }
         "qs.saveLayout" => {
@@ -3848,8 +3947,11 @@ pub extern "C" fn es_core_dispatch(
                     }
                 }
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
-                core.plugins.sync_runners(&c);
+                let ev = config_json(&c);
+                let snap = c.clone();
+                drop(c);
+                core.sink.emit("config", &ev);
+                core.plugins.sync_runners(&snap);
             }
         }
         "capture.addRecentColor" => {
@@ -3867,7 +3969,9 @@ pub extern "C" fn es_core_dispatch(
                     }
                     c.screenshots.recent_colors = next;
                     let _ = c.save();
-                    core.sink.emit("config", &config_json(&c));
+                    let ev = config_json(&c);
+                    drop(c);
+                    core.sink.emit("config", &ev);
                 }
             }
         }
@@ -3964,7 +4068,7 @@ pub extern "C" fn es_core_dispatch(
                 );
                 return;
             };
-            let sink = core.sink;
+            let sink = core.sink.clone();
             let sounds = Arc::clone(&core.sounds);
             sink.emit(
                 "sounds",
@@ -4056,49 +4160,51 @@ pub extern "C" fn es_core_get_image(
     key: *const c_char,
     out: *mut EsImageOut,
 ) -> c_int {
-    if core.is_null() || key.is_null() || out.is_null() {
-        return 1;
-    }
-    let core = unsafe { &*core };
-    let key_str = parse_cstr(key);
-
-    let found: Option<(i32, i32, Vec<u8>)> = if let Some(tray_key) = key_str.strip_prefix("tray/") {
-        core.tray
-            .items_rx
-            .borrow()
-            .iter()
-            .find(|it| it.key == tray_key)
-            .and_then(|it| it.pixmap.as_ref())
-            .map(|p| (p.width, p.height, p.rgba.clone()))
-    } else if let Some(id_s) = key_str.strip_prefix("notif/")
-        && let Ok(id) = id_s.parse::<u32>()
-    {
-        core.notifications
-            .history_rx
-            .borrow()
-            .iter()
-            .find(|n| n.id == id)
-            .and_then(|n| n.image_data.as_ref())
-            .map(|img| (img.width, img.height, img.rgba.clone()))
-    } else {
-        None
-    };
-
-    if let Some((w, h, mut rgba)) = found {
-        let len = rgba.len();
-        rgba.shrink_to_fit();
-        let ptr = rgba.as_mut_ptr();
-        std::mem::forget(rgba);
-        unsafe {
-            (*out).rgba_ptr = ptr;
-            (*out).rgba_len = len;
-            (*out).width = w;
-            (*out).height = h;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if core.is_null() || key.is_null() || out.is_null() {
+            return 1;
         }
-        0
-    } else {
-        1
-    }
+        let core = unsafe { &*core };
+        let key_str = parse_cstr(key);
+
+        let found: Option<(i32, i32, Vec<u8>)> = if let Some(tray_key) = key_str.strip_prefix("tray/") {
+            core.tray
+                .items_rx
+                .borrow()
+                .iter()
+                .find(|it| it.key == tray_key)
+                .and_then(|it| it.pixmap.as_ref())
+                .map(|p| (p.width, p.height, p.rgba.clone()))
+        } else if let Some(id_s) = key_str.strip_prefix("notif/")
+            && let Ok(id) = id_s.parse::<u32>()
+        {
+            core.notifications
+                .history_rx
+                .borrow()
+                .iter()
+                .find(|n| n.id == id)
+                .and_then(|n| n.image_data.as_ref())
+                .map(|img| (img.width, img.height, img.rgba.clone()))
+        } else {
+            None
+        };
+
+        if let Some((w, h, rgba)) = found {
+            let boxed = rgba.into_boxed_slice();
+            let len = boxed.len();
+            let ptr = Box::into_raw(boxed) as *mut u8;
+            unsafe {
+                (*out).rgba_ptr = ptr;
+                (*out).rgba_len = len;
+                (*out).width = w;
+                (*out).height = h;
+            }
+            0
+        } else {
+            1
+        }
+    }))
+    .unwrap_or(1)
 }
 
 #[unsafe(no_mangle)]
@@ -4108,36 +4214,43 @@ pub extern "C" fn es_core_resolve_icon(
     out_buf: *mut c_char,
     out_len: usize,
 ) -> c_int {
-    if core.is_null() || app_id.is_null() || out_buf.is_null() || out_len == 0 {
-        return 1;
-    }
-    let core = unsafe { &*core };
-    let id = parse_cstr(app_id);
-    let icon = core
-        .catalog
-        .read()
-        .ok()
-        .and_then(|c| c.icon_for_app_id(&id));
-    if let Some(icon) = icon {
-        let bytes = icon.as_bytes();
-        let n = bytes.len().min(out_len - 1);
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf as *mut u8, n);
-            *out_buf.add(n) = 0;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if core.is_null() || app_id.is_null() || out_buf.is_null() || out_len == 0 {
+            return 1;
         }
-        0
-    } else {
-        1
-    }
+        let core = unsafe { &*core };
+        let id = parse_cstr(app_id);
+        let icon = core
+            .catalog
+            .read()
+            .ok()
+            .and_then(|c| c.icon_for_app_id(&id));
+        if let Some(icon) = icon {
+            let mut end = icon.len().min(out_len - 1);
+            while end > 0 && !icon.is_char_boundary(end) {
+                end -= 1;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(icon.as_ptr(), out_buf as *mut u8, end);
+                *out_buf.add(end) = 0;
+            }
+            0
+        } else {
+            1
+        }
+    }))
+    .unwrap_or(1)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn es_free_bytes(ptr: *mut u8, len: usize) {
-    if !ptr.is_null() && len > 0 {
-        unsafe {
-            let _ = Vec::from_raw_parts(ptr, len, len);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !ptr.is_null() && len > 0 {
+            unsafe {
+                drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
+            }
         }
-    }
+    }));
 }
 
 #[unsafe(no_mangle)]
@@ -4147,24 +4260,27 @@ pub extern "C" fn es_capture_screen_png(path: *const c_char) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn es_capture_output_png(path: *const c_char, output_name: *const c_char) -> i32 {
-    if path.is_null() {
-        return -1;
-    }
-    let Ok(p) = unsafe { CStr::from_ptr(path) }.to_str() else {
-        return -1;
-    };
-    let out_name = if output_name.is_null() {
-        None
-    } else {
-        unsafe { CStr::from_ptr(output_name) }.to_str().ok().filter(|s| !s.is_empty())
-    };
-    match expressive_core::screencopy::capture_output_to_png(out_name, std::path::Path::new(p)) {
-        Ok(()) => 0,
-        Err(err) => {
-            tracing::warn!("screencopy failed: {err:#}");
-            -1
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if path.is_null() {
+            return -1;
         }
-    }
+        let Ok(p) = unsafe { CStr::from_ptr(path) }.to_str() else {
+            return -1;
+        };
+        let out_name = if output_name.is_null() {
+            None
+        } else {
+            unsafe { CStr::from_ptr(output_name) }.to_str().ok().filter(|s| !s.is_empty())
+        };
+        match expressive_core::screencopy::capture_output_to_png(out_name, std::path::Path::new(p)) {
+            Ok(()) => 0,
+            Err(err) => {
+                tracing::warn!("screencopy failed: {err:#}");
+                -1
+            }
+        }
+    }))
+    .unwrap_or(-1)
 }
 
 #[unsafe(no_mangle)]
@@ -4173,39 +4289,47 @@ pub extern "C" fn es_plugin_validate(
     out_buf: *mut c_char,
     out_len: usize,
 ) -> c_int {
-    let p_str = parse_cstr(path);
-    let (code, msg) = match plugins::validate_plugin_dir(std::path::Path::new(&p_str)) {
-        Ok(m) => (0, m),
-        Err(e) => (1, format!("err:{e}")),
-    };
-    if !out_buf.is_null() && out_len > 0 {
-        let mut end = msg.len().min(out_len - 1);
-        while end > 0 && !msg.is_char_boundary(end) {
-            end -= 1;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let p_str = parse_cstr(path);
+        let (code, msg) = match plugins::validate_plugin_dir(std::path::Path::new(&p_str)) {
+            Ok(m) => (0, m),
+            Err(e) => (1, format!("err:{e}")),
+        };
+        if !out_buf.is_null() && out_len > 0 {
+            let mut end = msg.len().min(out_len - 1);
+            while end > 0 && !msg.is_char_boundary(end) {
+                end -= 1;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(msg.as_ptr(), out_buf as *mut u8, end);
+                *out_buf.add(end) = 0;
+            }
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(msg.as_ptr(), out_buf as *mut u8, end);
-            *out_buf.add(end) = 0;
-        }
-    }
-    code
+        code
+    }))
+    .unwrap_or(1)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn es_core_play_sound(core: *mut EsCore, event: *const c_char, value: f64) {
-    if core.is_null() || event.is_null() {
-        return;
-    }
-    let core = unsafe { &*core };
-    if let Ok(ev) = unsafe { CStr::from_ptr(event) }.to_str() {
-        core.sounds.play_event(ev, value);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if core.is_null() || event.is_null() {
+            return;
+        }
+        let core = unsafe { &*core };
+        if let Ok(ev) = unsafe { CStr::from_ptr(event) }.to_str() {
+            core.sounds.play_event(ev, value);
+        }
+    }));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn es_core_stop(core: *mut EsCore) {
-    if !core.is_null() {
-        let boxed = unsafe { Box::from_raw(core) };
-        drop(boxed);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !core.is_null() {
+            let boxed = unsafe { Box::from_raw(core) };
+            boxed.sink.disarm();
+            drop(boxed);
+        }
+    }));
 }
