@@ -25,6 +25,24 @@ pub struct AppAudioStream {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct AudioCardProfile {
+    pub name: String,
+    pub description: String,
+    pub available: bool,
+    pub sinks: u32,
+    pub sources: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioCard {
+    pub index: u32,
+    pub name: String,
+    pub description: String,
+    pub active_profile: String,
+    pub profiles: Vec<AudioCardProfile>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct AudioState {
     pub connected: bool,
     pub volume: f64,
@@ -36,6 +54,7 @@ pub struct AudioState {
     pub sinks: Vec<AudioDevice>,
     pub sources: Vec<AudioDevice>,
     pub app_streams: Vec<AppAudioStream>,
+    pub cards: Vec<AudioCard>,
 }
 
 impl Default for AudioState {
@@ -51,6 +70,7 @@ impl Default for AudioState {
             sinks: Vec::new(),
             sources: Vec::new(),
             app_streams: Vec::new(),
+            cards: Vec::new(),
         }
     }
 }
@@ -65,6 +85,7 @@ pub enum AudioCommand {
     SetDefaultSource(String),
     SetAppVolume(u32, f64),
     ToggleAppMute(u32),
+    SetCardProfile(String, String),
 }
 
 pub struct AudioHandle {
@@ -96,6 +117,11 @@ impl AudioHandle {
     }
     pub fn toggle_app_mute(&self, idx: u32) {
         let _ = self.cmd_tx.send(AudioCommand::ToggleAppMute(idx));
+    }
+    pub fn set_card_profile(&self, card_name: String, profile_name: String) {
+        let _ = self
+            .cmd_tx
+            .send(AudioCommand::SetCardProfile(card_name, profile_name));
     }
 }
 
@@ -191,13 +217,19 @@ fn run_pulse_session(
         tx: tx.clone(),
     }));
 
-    // Subscribe to real-time PipeWire-Pulse server/sink/source/sink-input events
+    // Subscribe to real-time PipeWire-Pulse server/sink/source/sink-input/card events
     {
         let sh = Rc::clone(&shared);
         context.set_subscribe_callback(Some(Box::new(move |fac, _op, _idx| {
             if matches!(
                 fac,
-                Some(Facility::Sink | Facility::Source | Facility::SinkInput | Facility::Server)
+                Some(
+                    Facility::Sink
+                        | Facility::Source
+                        | Facility::SinkInput
+                        | Facility::Card
+                        | Facility::Server
+                )
             ) {
                 sh.borrow_mut().needs_refresh = true;
             }
@@ -207,6 +239,7 @@ fn run_pulse_session(
         InterestMaskSet::SINK
             | InterestMaskSet::SOURCE
             | InterestMaskSet::SINK_INPUT
+            | InterestMaskSet::CARD
             | InterestMaskSet::SERVER,
         |_| {},
     );
@@ -360,6 +393,86 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
         }
         ListResult::Error => {}
     });
+
+    let cards_buf = Rc::new(RefCell::new(Vec::<AudioCard>::new()));
+    let sh_cards = Rc::clone(shared);
+    let cb = Rc::clone(&cards_buf);
+    introspect.get_card_info_list(move |res| match res {
+        ListResult::Item(info) => {
+            let name = info.name.as_ref().map(|c| c.to_string()).unwrap_or_default();
+            if name.is_empty() {
+                return;
+            }
+            let desc = info
+                .proplist
+                .get_str(pulse::proplist::properties::DEVICE_DESCRIPTION)
+                .or_else(|| info.proplist.get_str("device.nick"))
+                .or_else(|| info.proplist.get_str("alsa.card_name"))
+                .unwrap_or_else(|| name.clone());
+            let active_profile = info
+                .active_profile
+                .as_ref()
+                .and_then(|p| p.name.as_ref())
+                .map(|c| c.to_string())
+                .unwrap_or_default();
+            let mut profiles: Vec<(u32, AudioCardProfile)> = info
+                .profiles
+                .iter()
+                .filter_map(|p| {
+                    let pname = p.name.as_ref()?.to_string();
+                    if pname.is_empty() {
+                        return None;
+                    }
+                    let pdesc = p
+                        .description
+                        .as_ref()
+                        .map(|c| c.to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| pname.clone());
+                    Some((
+                        p.priority,
+                        AudioCardProfile {
+                            name: pname,
+                            description: pdesc,
+                            available: p.available,
+                            sinks: p.n_sinks,
+                            sources: p.n_sources,
+                        },
+                    ))
+                })
+                .collect();
+            // Available profiles first (highest priority first), keeping "off" after active choices,
+            // and unavailable profiles grouped cleanly at the bottom.
+            profiles.sort_by(|(pa, a), (pb, b)| {
+                let rank = |p: &AudioCardProfile| -> u8 {
+                    if !p.available {
+                        2
+                    } else if p.name == "off" {
+                        1
+                    } else {
+                        0
+                    }
+                };
+                rank(a)
+                    .cmp(&rank(b))
+                    .then_with(|| pb.cmp(pa))
+                    .then_with(|| a.description.cmp(&b.description))
+            });
+            cb.borrow_mut().push(AudioCard {
+                index: info.index,
+                name,
+                description: desc,
+                active_profile,
+                profiles: profiles.into_iter().map(|(_, p)| p).collect(),
+            });
+        }
+        ListResult::End => {
+            let mut s = sh_cards.borrow_mut();
+            s.state.cards = cb.borrow().clone();
+            s.publish();
+        }
+        ListResult::Error => {}
+    });
 }
 
 fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: AudioCommand) {
@@ -432,6 +545,18 @@ fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: 
                 .map(|a| !a.muted)
                 .unwrap_or(true);
             introspect.set_sink_input_mute(idx, next_mute, None);
+        }
+        AudioCommand::SetCardProfile(card_name, profile_name) => {
+            if !card_name.is_empty() && !profile_name.is_empty() {
+                let sh = Rc::clone(shared);
+                introspect.set_card_profile_by_name(
+                    &card_name,
+                    &profile_name,
+                    Some(Box::new(move |_| {
+                        sh.borrow_mut().needs_refresh = true;
+                    })),
+                );
+            }
         }
     }
 }

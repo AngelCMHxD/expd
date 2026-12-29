@@ -891,6 +891,32 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                     .iter()
                     .map(|a| json!({ "index": a.index, "name": a.name, "volume": a.volume, "muted": a.muted }))
                     .collect();
+                let cards: Vec<Value> = st
+                    .cards
+                    .iter()
+                    .map(|c| {
+                        let profiles: Vec<Value> = c
+                            .profiles
+                            .iter()
+                            .map(|p| {
+                                json!({
+                                    "name": p.name,
+                                    "description": p.description,
+                                    "available": p.available,
+                                    "sinks": p.sinks,
+                                    "sources": p.sources,
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "index": c.index,
+                            "name": c.name,
+                            "description": c.description,
+                            "activeProfile": c.active_profile,
+                            "profiles": profiles,
+                        })
+                    })
+                    .collect();
                 s.emit(
                     "audio",
                     &json!({
@@ -904,6 +930,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                         "sinks": sinks,
                         "sources": sources,
                         "appStreams": streams,
+                        "cards": cards,
                     }),
                 );
                 if rx.changed().await.is_err() {
@@ -1733,6 +1760,15 @@ pub extern "C" fn es_core_dispatch(
         "audio.toggleAppMute" => {
             if let Some(idx) = payload.get("index").and_then(Value::as_u64) {
                 core.audio.toggle_app_mute(idx as u32);
+            }
+        }
+        "audio.setCardProfile" => {
+            if let (Some(card), Some(profile)) = (
+                payload.get("card").and_then(Value::as_str),
+                payload.get("profile").and_then(Value::as_str),
+            ) {
+                core.audio
+                    .set_card_profile(card.to_string(), profile.to_string());
             }
         }
 
