@@ -497,7 +497,23 @@ Window {
         else if (low === "umbriel" || low === "compositor") id = hasCompositor ? "compositor" : "general";
         if (id === activeTab) return;
         activeTab = id;
+        if (pageScroll && pageScroll.contentItem) {
+            pageScroll.contentItem.contentY = 0;
+        }
+        Qt.callLater(win.ensureActiveTabVisible);
         pageFade.restart();
+    }
+
+    function ensureActiveTabVisible() {
+        if (!navFlick || navFlick.height <= 0) return;
+        const itemY = activeTabIndex * 44;
+        const itemBottom = itemY + 38;
+        const maxY = Math.max(0, navFlick.contentHeight - navFlick.height);
+        if (itemY < navFlick.contentY) {
+            navFlick.contentY = Math.max(0, itemY);
+        } else if (itemBottom > navFlick.contentY + navFlick.height) {
+            navFlick.contentY = Math.min(maxY, itemBottom - navFlick.height);
+        }
     }
 
     Item {
@@ -655,105 +671,149 @@ Window {
                         }
                     }
 
-                    // Sidebar nav items with spring-gliding active pill
-                    Item {
+                    // Scrollable sidebar nav items with spring-gliding active pill & M3 scrollbar
+                    Flickable {
+                        id: navFlick
                         Layout.fillWidth: true
-                        implicitHeight: win.tabs.length * 44 - 6
+                        Layout.fillHeight: true
+                        clip: true
+                        contentWidth: width
+                        contentHeight: navListItem.implicitHeight
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickableDirection: Flickable.VerticalFlick
+                        readonly property bool needsScroll: contentHeight > height + 1
 
-                        Rectangle {
-                            id: activeNavPill
-                            z: 0
-                            visible: opacity > 0.01
-                            opacity: win.searching ? 0.0 : 1.0
-                            scale: win.searching ? 0.94 : 1.0
-                            width: parent.width
-                            height: 38
-                            radius: 19
-                            color: Theme.primaryContainer
-                            y: win.activeTabIndex * 44
-                            Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-                            Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.002 } }
+                        ScrollBar.vertical: ScrollBar {
+                            id: navScrollBar
+                            policy: navFlick.needsScroll ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                            interactive: true
+                            hoverEnabled: true
+                            minimumSize: 0.14
+                            implicitWidth: 8
+                            topPadding: 2
+                            bottomPadding: 2
+                            leftPadding: 1
+                            rightPadding: 1
 
-                            Behavior on y {
-                                SpringAnimation {
-                                    spring: Motion.popSpring
-                                    damping: Motion.popDamping
-                                    epsilon: 0.4
-                                }
+                            background: Rectangle {
+                                radius: 4
+                                color: (navScrollBar.hovered || navScrollBar.pressed)
+                                    ? Theme.alpha(Theme.fgSurfaceVariant, 0.10)
+                                    : "transparent"
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            }
+
+                            contentItem: Rectangle {
+                                implicitWidth: 5
+                                radius: 3
+                                color: navScrollBar.pressed
+                                    ? Theme.primary
+                                    : (navScrollBar.hovered
+                                        ? Theme.alpha(Theme.fgSurfaceVariant, 0.72)
+                                        : Theme.alpha(Theme.fgSurfaceVariant, 0.38))
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
                             }
                         }
 
-                        Column {
-                            z: 1
-                            anchors.fill: parent
-                            spacing: 6
+                        Item {
+                            id: navListItem
+                            width: navFlick.width - (navFlick.needsScroll ? 12 : 0)
+                            implicitHeight: win.tabs.length * 44 - 6
 
-                            Repeater {
-                                model: win.tabs
+                            Rectangle {
+                                id: activeNavPill
+                                z: 0
+                                visible: opacity > 0.01
+                                opacity: win.searching ? 0.0 : 1.0
+                                scale: win.searching ? 0.94 : 1.0
+                                width: parent.width
+                                height: 38
+                                radius: 19
+                                color: Theme.primaryContainer
+                                y: win.activeTabIndex * 44
+                                Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                                Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.002 } }
 
-                                delegate: Rectangle {
-                                    id: navBtn
-                                    required property var modelData
-                                    readonly property bool selected: !win.searching && win.activeTab === modelData.id
-
-                                    width: parent.width
-                                    height: 38
-                                    radius: 19
-                                    color: "transparent"
-                                    scale: navM.pressed ? 0.96 : 1.0
-
-                                    Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
-
-                                    // Subtle hover tint (only when unselected; fades via opacity so it never flashes black)
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        radius: parent.radius
-                                        visible: !navBtn.selected
-                                        color: Theme.alpha(Theme.fgSurface, 0.08)
-                                        opacity: navM.containsMouse ? 1.0 : 0.0
-                                        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutQuad } }
+                                Behavior on y {
+                                    SpringAnimation {
+                                        spring: Motion.popSpring
+                                        damping: Motion.popDamping
+                                        epsilon: 0.4
                                     }
+                                }
+                            }
 
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 12
-                                        anchors.rightMargin: 12
-                                        spacing: 10
+                            Column {
+                                z: 1
+                                anchors.fill: parent
+                                spacing: 6
 
-                                        VectorIcon {
-                                            name: navBtn.modelData.icon
-                                            iconSize: 16
-                                            color: navBtn.selected ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                Repeater {
+                                    model: win.tabs
+
+                                    delegate: Rectangle {
+                                        id: navBtn
+                                        required property var modelData
+                                        readonly property bool selected: !win.searching && win.activeTab === modelData.id
+
+                                        width: parent.width
+                                        height: 38
+                                        radius: 19
+                                        color: "transparent"
+                                        scale: navM.pressed ? 0.96 : 1.0
+
+                                        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                                        // Subtle hover tint (only when unselected; fades via opacity so it never flashes black)
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: parent.radius
+                                            visible: !navBtn.selected
+                                            color: Theme.alpha(Theme.fgSurface, 0.08)
+                                            opacity: navM.containsMouse ? 1.0 : 0.0
+                                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutQuad } }
                                         }
 
-                                        Text {
-                                            Layout.fillWidth: true
-                                            text: navBtn.modelData.label
-                                            color: navBtn.selected ? Theme.fgPrimaryContainer : Theme.fgSurface
-                                            font.family: Theme.fontSans
-                                            font.pixelSize: 12
-                                            font.weight: navBtn.selected ? Font.DemiBold : Font.Medium
-                                            Behavior on color { ColorAnimation { duration: Motion.fast } }
-                                        }
-                                    }
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 12
+                                            anchors.rightMargin: 12
+                                            spacing: 10
 
-                                    MouseArea {
-                                        id: navM
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onEntered: Core.playSound("hover", 0)
-                                        onClicked: {
-                                            Core.playSound("settingsButton", 0);
-                                            win.selectTab(navBtn.modelData.id);
+                                            VectorIcon {
+                                                name: navBtn.modelData.icon
+                                                iconSize: 16
+                                                color: navBtn.selected ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                            }
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: navBtn.modelData.label
+                                                elide: Text.ElideRight
+                                                color: navBtn.selected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 12
+                                                font.weight: navBtn.selected ? Font.DemiBold : Font.Medium
+                                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            id: navM
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onEntered: Core.playSound("hover", 0)
+                                            onClicked: {
+                                                Core.playSound("settingsButton", 0);
+                                                win.selectTab(navBtn.modelData.id);
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-
-                    Item { Layout.fillHeight: true }
 
                     // Restart shell pill at bottom of sidebar (ported from v1)
                     Rectangle {
@@ -857,6 +917,39 @@ Window {
                     contentWidth: availableWidth
                     clip: true
                     transform: Translate { id: pageSlide; y: 0 }
+
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ScrollBar.vertical: ScrollBar {
+                        id: pageScrollBar
+                        policy: (size > 0 && size < 0.999) ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                        interactive: true
+                        hoverEnabled: true
+                        minimumSize: 0.12
+                        implicitWidth: 12
+                        topPadding: 8
+                        bottomPadding: 8
+                        leftPadding: 3
+                        rightPadding: 3
+
+                        background: Rectangle {
+                            radius: 6
+                            color: (pageScrollBar.hovered || pageScrollBar.pressed)
+                                ? Theme.alpha(Theme.fgSurfaceVariant, 0.10)
+                                : "transparent"
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        }
+
+                        contentItem: Rectangle {
+                            implicitWidth: 6
+                            radius: 3
+                            color: pageScrollBar.pressed
+                                ? Theme.primary
+                                : (pageScrollBar.hovered
+                                    ? Theme.alpha(Theme.fgSurfaceVariant, 0.78)
+                                    : Theme.alpha(Theme.fgSurfaceVariant, 0.44))
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        }
+                    }
 
                     Binding {
                         target: pageScroll.contentItem
