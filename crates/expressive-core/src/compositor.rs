@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -32,6 +32,7 @@ pub struct CompositorHandle {
     pub capabilities: CompositorCapabilities,
     backend: CompositorBackend,
     auto_new_workspace: Arc<AtomicBool>,
+    force_terminate_on_close: Arc<Mutex<Vec<String>>>,
 }
 
 pub fn is_umbriel_active() -> bool {
@@ -94,14 +95,16 @@ fn detect_wlroots_identity() -> (String, String) {
 
 impl CompositorHandle {
     pub fn spawn(rt: &tokio::runtime::Handle) -> Self {
-        Self::spawn_with_options(rt, false)
+        Self::spawn_with_options(rt, false, Vec::new())
     }
 
     pub fn spawn_with_options(
         rt: &tokio::runtime::Handle,
         open_windows_in_new_workspace: bool,
+        force_terminate_on_close: Vec<String>,
     ) -> Self {
         let auto_new_workspace = Arc::new(AtomicBool::new(open_windows_in_new_workspace));
+        let force_terminate = Arc::new(Mutex::new(force_terminate_on_close));
         if is_umbriel_active() {
             info!("compositor: detected Umbriel session; using native Umbriel IPC backend");
             let state_rx = umbriel::spawn_umbriel_watcher(rt);
@@ -122,6 +125,7 @@ impl CompositorHandle {
                 },
                 backend: CompositorBackend::Umbriel,
                 auto_new_workspace,
+                force_terminate_on_close: force_terminate,
             }
         } else {
             let (id, name) = detect_wlroots_identity();
@@ -142,12 +146,19 @@ impl CompositorHandle {
                 },
                 backend: CompositorBackend::Wlroots(wl.cmd_tx),
                 auto_new_workspace,
+                force_terminate_on_close: force_terminate,
             }
         }
     }
 
     pub fn set_open_windows_in_new_workspace(&self, enabled: bool) {
         self.auto_new_workspace.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_force_terminate_on_close(&self, apps: Vec<String>) {
+        if let Ok(mut guard) = self.force_terminate_on_close.lock() {
+            *guard = apps;
+        }
     }
 
     pub fn focus_window(&self, rt: &tokio::runtime::Handle, window_id: String) {
@@ -177,17 +188,42 @@ impl CompositorHandle {
     }
 
     pub fn close_or_hide_focused(&self, rt: &tokio::runtime::Handle) {
-        let action = {
+        let (action, cleanup_app_id) = {
             let st = self.state_rx.borrow();
-            decide_close_or_hide(
+            let act = decide_close_or_hide(
                 &st,
                 self.capabilities.supports_scratchpads,
                 matches!(self.backend, CompositorBackend::Umbriel),
-            )
+            );
+            let cleanup = if let CloseOrHideAction::CloseWindow(ref id) = act {
+                let apps = self
+                    .force_terminate_on_close
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                st.windows
+                    .iter()
+                    .find(|w| &w.id == id && matches_force_terminate_list(&w.app_id, &apps))
+                    .map(|w| w.app_id.clone())
+            } else {
+                None
+            };
+            (act, cleanup)
         };
         match action {
             CloseOrHideAction::ToggleScratchpad(name) => self.toggle_scratchpad(rt, name),
-            CloseOrHideAction::CloseWindow(id) => self.close_window(rt, id),
+            CloseOrHideAction::CloseWindow(id) => {
+                self.close_window(rt, id);
+                if let Some(app_id) = cleanup_app_id {
+                    // For configured apps that close their window on WM_DELETE_WINDOW without
+                    // exiting, wait briefly and then terminate any lingering process matching the
+                    // app_id executable basename (ignoring guest PIDs that might collide on host).
+                    rt.spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        let _ = terminate_app_processes(app_id, Vec::new()).await;
+                    });
+                }
+            }
             CloseOrHideAction::CloseFocusedFallback => {
                 rt.spawn(async {
                     let _ = umbriel::send_action("window-close").await;
@@ -298,6 +334,18 @@ pub enum CloseOrHideAction {
     CloseWindow(String),
     CloseFocusedFallback,
     Noop,
+}
+
+/// Returns true if `app_id` matches any configured entry in `compositor.force_terminate_on_close`
+/// (case-insensitive exact match).
+pub fn matches_force_terminate_list(app_id: &str, configured: &[String]) -> bool {
+    let id = app_id.trim();
+    if id.is_empty() {
+        return false;
+    }
+    configured
+        .iter()
+        .any(|entry| !entry.trim().is_empty() && entry.trim().eq_ignore_ascii_case(id))
 }
 
 pub fn decide_close_or_hide(
@@ -662,5 +710,16 @@ mod tests {
             decide_close_or_hide(&st, false, false),
             CloseOrHideAction::Noop
         );
+    }
+
+    #[test]
+    fn force_terminate_on_close_matches_configured_entries_only() {
+        let configured = vec!["ExampleGame".to_string(), "  StubbornApp ".to_string()];
+        assert!(matches_force_terminate_list("ExampleGame", &configured));
+        assert!(matches_force_terminate_list("examplegame", &configured));
+        assert!(matches_force_terminate_list("stubbornapp", &configured));
+        assert!(!matches_force_terminate_list("OtherApp", &configured));
+        assert!(!matches_force_terminate_list("ExampleGame", &[]));
+        assert!(!matches_force_terminate_list("", &configured));
     }
 }

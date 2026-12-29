@@ -195,6 +195,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "dockGameMode": c.dock.game_mode,
         "dockSuppressApps": c.dock.suppress_apps,
         "openWindowsInNewWorkspace": c.compositor.open_windows_in_new_workspace,
+        "forceTerminateOnClose": c.compositor.force_terminate_on_close,
         "launchCounts": c.launcher.launch_counts,
         "fileSearchRoots": c.launcher.file_search_roots,
         "fileSearchIgnores": c.launcher.file_search_ignores,
@@ -655,6 +656,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     let compositor_handle = Arc::new(CompositorHandle::spawn_with_options(
         &h,
         cfg.compositor.open_windows_in_new_workspace,
+        cfg.compositor.force_terminate_on_close.clone(),
     ));
     let is_umbriel = compositor_handle.capabilities.id == "umbriel";
     let mpris_handle = mpris::spawn_mpris(&h);
@@ -2689,6 +2691,24 @@ pub extern "C" fn es_core_dispatch(
                 {
                     c.compositor.open_windows_in_new_workspace = v;
                     core.compositor.set_open_windows_in_new_workspace(v);
+                }
+                if let Some(arr) = payload
+                    .get("forceTerminateOnClose")
+                    .and_then(Value::as_array)
+                {
+                    let mut list = Vec::new();
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            let t = s.trim();
+                            if !t.is_empty()
+                                && !list.iter().any(|x: &String| x.eq_ignore_ascii_case(t))
+                            {
+                                list.push(t.to_string());
+                            }
+                        }
+                    }
+                    c.compositor.force_terminate_on_close = list.clone();
+                    core.compositor.set_force_terminate_on_close(list);
                 }
                 if let Some(arr) = payload.get("dockSuppressApps").and_then(Value::as_array) {
                     let mut list = Vec::new();

@@ -28,6 +28,9 @@ pub struct ShellConfig {
 pub struct CompositorShellConfig {
     /// Automatically move newly opened tiled windows to a fresh empty workspace on the same output (Umbriel).
     pub open_windows_in_new_workspace: bool,
+    /// Optional app_ids whose backing process should be terminated if it lingers after `close-or-hide`
+    /// closes the window (useful for apps that destroy their X11 window without exiting).
+    pub force_terminate_on_close: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
