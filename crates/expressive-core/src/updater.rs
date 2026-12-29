@@ -551,34 +551,43 @@ impl UpdatesHandle {
             )
         };
 
-        // Decide whether to download a prebuilt binary or build from the local repo
-        let prefer_prebuilt = !snap.updates.dev_mode && !self.state_lock.lock().unwrap().running_from_local_repo;
-        if prefer_prebuilt {
-            if let Some((tag, asset_url, asset_name)) = find_prebuilt_release_asset(&selected) {
-                if self.apply_prebuilt_release(&selected, &tag, &asset_url, &asset_name) {
-                    return;
-                }
-                if repo_opt.is_none() {
-                    return;
-                }
-            } else if repo_opt.is_none() {
-                self.fail_update(
-                    &format!(
-                        "No prebuilt release binary found on {selected} and no local git repo detected."
-                    ),
-                    manual,
-                );
+        // Decide whether to download a prebuilt binary or build from source.
+        // If no local git repo exists and no prebuilt release binary is available on the selected fork,
+        // automatically clone into the managed source directory (~/.local/share/expd/src) so switching
+        // forks and updating is completely plug-and-play.
+        let running_from_local = self
+            .state_lock
+            .lock()
+            .map(|s| s.running_from_local_repo)
+            .unwrap_or(false);
+        let prefer_prebuilt = !snap.updates.dev_mode && !running_from_local;
+        if prefer_prebuilt
+            && let Some((tag, asset_url, asset_name)) = find_prebuilt_release_asset(&selected)
+        {
+            if self.apply_prebuilt_release(&selected, &tag, &asset_url, &asset_name) {
+                return;
+            }
+            if repo_opt.is_none() {
                 return;
             }
         }
 
-        let Some(repo) = repo_opt else {
-            self.fail_update("Local expd git repository not found.", manual);
-            return;
+        let (repo, freshly_cloned) = match repo_opt {
+            Some(r) => (r, false),
+            None => {
+                (self.toast)(
+                    "Updating expd",
+                    &format!("Cloning {selected} to build update in background…"),
+                );
+                let Some(cloned) = self.clone_managed_repo(&selected, &default_branch, manual) else {
+                    return;
+                };
+                (cloned, true)
+            }
         };
 
         // Never overwrite uncommitted changes!
-        if is_repo_dirty(&repo) {
+        if !freshly_cloned && is_repo_dirty(&repo) {
             self.fail_update(
                 "Local repo has uncommitted changes. Commit or stash them before updating.",
                 manual,
@@ -586,119 +595,133 @@ impl UpdatesHandle {
             return;
         }
 
-        // Fetch selected fork
-        self.update_state(|st| {
-            st.stage = "fetching".into();
-            st.progress = 0.12;
-            st.status_text = format!("Fetching {selected} ({default_branch})…");
-            st.detail_text = format!("https://github.com/{selected}.git");
-        });
+        let mut behind = 0usize;
+        let mut needs_compile = freshly_cloned
+            || fork_switch
+            || !repo.join("build").join("expd").exists();
 
-        let fetch_url = format!("https://github.com/{selected}.git");
-        let fetch_out = Command::new("git")
-            .args(["fetch", &fetch_url, &default_branch])
-            .current_dir(&repo)
-            .output();
-        match fetch_out {
-            Ok(out) if out.status.success() => {}
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if !freshly_cloned {
+            // Fetch selected fork
+            self.update_state(|st| {
+                st.stage = "fetching".into();
+                st.progress = 0.12;
+                st.status_text = format!("Fetching {selected} ({default_branch})…");
+                st.detail_text = format!("https://github.com/{selected}.git");
+            });
+
+            let fetch_url = format!("https://github.com/{selected}.git");
+            let fetch_out = Command::new("git")
+                .args(["fetch", &fetch_url, &default_branch])
+                .current_dir(&repo)
+                .output();
+            match fetch_out {
+                Ok(out) if out.status.success() => {}
+                Ok(out) => {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    self.fail_update(
+                        if err.is_empty() {
+                            "git fetch failed."
+                        } else {
+                            &err
+                        },
+                        manual,
+                    );
+                    return;
+                }
+                Err(err) => {
+                    self.fail_update(&format!("git fetch failed: {err}"), manual);
+                    return;
+                }
+            }
+
+            let counts = git_output(
+                &repo,
+                &["rev-list", "--left-right", "--count", "HEAD...FETCH_HEAD"],
+            )
+            .map(|s| {
+                let mut it = s.split_whitespace();
+                let a = it.next().and_then(|x| x.parse::<usize>().ok()).unwrap_or(0);
+                let b = it.next().and_then(|x| x.parse::<usize>().ok()).unwrap_or(0);
+                (a, b)
+            })
+            .unwrap_or((0, 0));
+            let ahead = counts.0;
+            behind = counts.1;
+
+            if !fork_switch && behind == 0 && running_from_local {
+                self.update_state(|st| {
+                    st.busy = false;
+                    st.stage = "done".into();
+                    st.progress = 1.0;
+                    st.update_available = false;
+                    st.commits_behind = 0;
+                    st.commits_ahead = ahead;
+                    st.status_text = format!("Already up to date with {selected}");
+                    st.detail_text.clear();
+                });
+                if manual {
+                    (self.toast)(
+                        "Updater",
+                        &format!("expd is already up to date with {selected}."),
+                    );
+                }
+                return;
+            }
+
+            if ahead > 0 && !force_switch {
                 self.fail_update(
-                    if err.is_empty() {
-                        "git fetch failed."
-                    } else {
-                        &err
-                    },
+                    &format!(
+                        "Local branch has {ahead} unpushed commit(s). Push or confirm force switch before changing source."
+                    ),
                     manual,
                 );
                 return;
             }
-            Err(err) => {
-                self.fail_update(&format!("git fetch failed: {err}"), manual);
-                return;
-            }
-        }
 
-        let (ahead, behind) = git_output(
-            &repo,
-            &["rev-list", "--left-right", "--count", "HEAD...FETCH_HEAD"],
-        )
-        .map(|s| {
-            let mut it = s.split_whitespace();
-            let a = it.next().and_then(|x| x.parse::<usize>().ok()).unwrap_or(0);
-            let b = it.next().and_then(|x| x.parse::<usize>().ok()).unwrap_or(0);
-            (a, b)
-        })
-        .unwrap_or((0, 0));
-
-        if !fork_switch && behind == 0 {
-            self.update_state(|st| {
-                st.busy = false;
-                st.stage = "done".into();
-                st.progress = 1.0;
-                st.update_available = false;
-                st.commits_behind = 0;
-                st.commits_ahead = ahead;
-                st.status_text = format!("Already up to date with {selected}");
-                st.detail_text.clear();
-            });
-            if manual {
-                (self.toast)("Updater", &format!("expd is already up to date with {selected}."));
-            }
-            return;
-        }
-
-        if ahead > 0 && !force_switch {
-            self.fail_update(
-                &format!(
-                    "Local branch has {ahead} unpushed commit(s). Push or confirm force switch before changing source."
-                ),
-                manual,
-            );
-            return;
-        }
-
-        let changed_files =
-            git_output(&repo, &["diff", "--name-only", "HEAD..FETCH_HEAD"]).unwrap_or_default();
-        let needs_compile = fork_switch
-            || !repo.join("build").join("expd").exists()
-            || changed_files.lines().any(|f| {
+            let changed_files =
+                git_output(&repo, &["diff", "--name-only", "HEAD..FETCH_HEAD"]).unwrap_or_default();
+            if changed_files.lines().any(|f| {
                 f.starts_with("crates/")
                     || f.starts_with("host/")
                     || f == "CMakeLists.txt"
                     || f.starts_with("Cargo.")
-            });
+            }) {
+                needs_compile = true;
+            }
 
-        // Apply git update cleanly (ff-only when same fork; reset --hard FETCH_HEAD when explicitly switching forks)
-        let git_ok = if !fork_switch && ahead == 0 {
-            Command::new("git")
-                .args(["merge", "--ff-only", "FETCH_HEAD"])
-                .current_dir(&repo)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        } else {
-            Command::new("git")
-                .args(["reset", "--hard", "FETCH_HEAD"])
-                .current_dir(&repo)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        };
-        if !git_ok {
-            self.fail_update("Failed to apply git update (branch diverged).", manual);
-            return;
+            // Apply git update cleanly (ff-only when same fork; reset --hard FETCH_HEAD when explicitly switching forks)
+            let git_ok = if !fork_switch && ahead == 0 {
+                Command::new("git")
+                    .args(["merge", "--ff-only", "FETCH_HEAD"])
+                    .current_dir(&repo)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            } else {
+                Command::new("git")
+                    .args(["reset", "--hard", "FETCH_HEAD"])
+                    .current_dir(&repo)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            };
+            if !git_ok {
+                self.fail_update("Failed to apply git update (branch diverged).", manual);
+                return;
+            }
         }
 
         // Keep a dedicated `expd-source` remote pointing to the active fork so active_source tracks cleanly
         let _ = update_tracking_source_remote(&repo, &selected, &default_branch);
 
+        let build_dir = repo.join("build");
         if needs_compile {
-            (self.toast)(
-                "Updating expd",
-                &format!("Building update from {selected} in background…"),
-            );
-            let build_dir = repo.join("build");
+            if !freshly_cloned {
+                (self.toast)(
+                    "Updating expd",
+                    &format!("Building update from {selected} in background…"),
+                );
+            }
             if !self.run_progress_build(&repo, &build_dir) {
                 self.fail_update("Build failed. Check compiler logs.", manual);
                 return;
@@ -709,6 +732,10 @@ impl UpdatesHandle {
                 &format!("Pulled {behind} QML commit(s) from {selected} — reloading…"),
             );
         }
+
+        // Install/sync the updated binary back into the active installation path when not running
+        // directly from `<repo>/build/expd` (e.g. ~/.local/bin/expd symlink or system /usr/bin/expd).
+        let restart_exe = self.sync_installed_binary(&repo, &build_dir);
 
         self.update_state(|st| {
             let refreshed = inspect_local_state(&snap, st.clone());
@@ -724,8 +751,155 @@ impl UpdatesHandle {
             st.detail_text.clear();
         });
 
-        info!("updater: update from {selected} complete; restarting expd");
-        restart_self(&repo);
+        info!(
+            "updater: update from {selected} complete; restarting via {}",
+            restart_exe.display()
+        );
+        restart_self(&restart_exe);
+    }
+
+    fn clone_managed_repo(&self, selected: &str, branch: &str, manual: bool) -> Option<PathBuf> {
+        let Some(target_dir) = managed_repo_dir() else {
+            self.fail_update("Could not determine home directory for managed checkout.", manual);
+            return None;
+        };
+
+        if target_dir.exists() && !target_dir.join(".git").exists() {
+            let _ = std::fs::remove_dir_all(&target_dir);
+        }
+        if let Some(parent) = target_dir.parent()
+            && let Err(err) = std::fs::create_dir_all(parent)
+        {
+            self.fail_update(
+                &format!("Failed to create {}: {err}", parent.display()),
+                manual,
+            );
+            return None;
+        }
+
+        let clone_url = format!("https://github.com/{selected}.git");
+        self.update_state(|st| {
+            st.stage = "downloading".into();
+            st.progress = 0.08;
+            st.status_text = format!("Cloning {selected} ({branch})…");
+            st.detail_text = target_dir.to_string_lossy().to_string();
+        });
+
+        let target_str = target_dir.to_string_lossy().to_string();
+        let run_clone = |with_branch: bool| -> Result<std::process::Output, std::io::Error> {
+            let mut cmd = Command::new("git");
+            cmd.arg("clone");
+            if with_branch && !branch.is_empty() {
+                cmd.args(["--branch", branch]);
+            }
+            cmd.args([&clone_url, &target_str]);
+            cmd.output()
+        };
+
+        let out = match run_clone(true) {
+            Ok(o) if o.status.success() => o,
+            _ => {
+                let _ = std::fs::remove_dir_all(&target_dir);
+                match run_clone(false) {
+                    Ok(o) => o,
+                    Err(err) => {
+                        self.fail_update(&format!("git clone failed: {err}"), manual);
+                        return None;
+                    }
+                }
+            }
+        };
+
+        if !out.status.success() || !target_dir.join(".git").exists() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let _ = std::fs::remove_dir_all(&target_dir);
+            self.fail_update(
+                if err.is_empty() {
+                    "git clone failed."
+                } else {
+                    &err
+                },
+                manual,
+            );
+            return None;
+        }
+
+        self.update_state(|st| {
+            st.repo_detected = true;
+            st.repo_path = target_str;
+            st.progress = 0.18;
+        });
+
+        Some(target_dir)
+    }
+
+    fn sync_installed_binary(&self, repo: &Path, build_dir: &Path) -> PathBuf {
+        let built_bin = build_dir.join("expd");
+        let Ok(cur_exe) = std::env::current_exe() else {
+            return built_bin;
+        };
+        let canon_exe = std::fs::canonicalize(&cur_exe).unwrap_or_else(|_| cur_exe.clone());
+        let canon_repo = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+
+        // Case 1: Already running from `<repo>/build/expd` (directly or via symlink).
+        if canon_exe.starts_with(&canon_repo) {
+            return built_bin;
+        }
+
+        // Case 2: Running from a user-writable path (e.g. ~/.local/bin/expd) -> atomically replace
+        // with a symlink to `<repo>/build/expd` so `/proc/self/exe` resolves `<repo>/qml` directly.
+        if is_parent_writable(&cur_exe) && replace_with_symlink(&built_bin, &cur_exe) {
+            info!(
+                "updater: linked {} -> {}",
+                cur_exe.display(),
+                built_bin.display()
+            );
+            return cur_exe;
+        }
+
+        // Case 3: Running from a system prefix (e.g. /usr/bin/expd or /usr/local/bin/expd) ->
+        // try `pkexec cmake --install <build_dir> --prefix <prefix>` to update both binary and QML
+        // in place; fall back to linking ~/.local/bin/expd and running `<repo>/build/expd`.
+        if let Some(prefix) = install_prefix_for_exe(&cur_exe) {
+            self.update_state(|st| {
+                st.stage = "installing".into();
+                st.progress = 0.96;
+                st.status_text = format!("Installing update to {}…", prefix.display());
+                st.detail_text = cur_exe.to_string_lossy().to_string();
+            });
+            let installed = Command::new("pkexec")
+                .args([
+                    "cmake",
+                    "--install",
+                    &build_dir.to_string_lossy(),
+                    "--prefix",
+                    &prefix.to_string_lossy(),
+                ])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if installed {
+                info!(
+                    "updater: installed updated build into {}",
+                    prefix.display()
+                );
+                return cur_exe;
+            }
+            warn!(
+                "updater: system install to {} was skipped or cancelled; using local build",
+                prefix.display()
+            );
+        }
+
+        // Fallback: keep ~/.local/bin/expd linked to the newly built binary.
+        if let Some(home) = dirs::home_dir() {
+            let local_bin = home.join(".local/bin/expd");
+            if let Some(parent) = local_bin.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = replace_with_symlink(&built_bin, &local_bin);
+        }
+        built_bin
     }
 
     fn apply_prebuilt_release(
@@ -1034,6 +1208,10 @@ pub fn normalize_github_repo(raw: &str) -> Option<String> {
     None
 }
 
+pub fn managed_repo_dir() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".local/share/expd/src"))
+}
+
 pub fn resolve_repo_dir(cfg: &ShellConfig) -> Option<PathBuf> {
     let custom = cfg.updates.repo_path.trim();
     if !custom.is_empty() {
@@ -1048,7 +1226,7 @@ pub fn resolve_repo_dir(cfg: &ShellConfig) -> Option<PathBuf> {
             return Some(expanded);
         }
     }
-    // Check if the running binary itself lives inside `<repo>/build/expd`
+    // 1. Check if the running binary itself lives inside `<repo>/build/expd` (follows symlinks).
     if let Ok(exe) = std::env::current_exe()
         && let Ok(canon) = std::fs::canonicalize(&exe)
         && let Some(parent) = canon.parent().and_then(|p| p.parent())
@@ -1056,17 +1234,88 @@ pub fn resolve_repo_dir(cfg: &ShellConfig) -> Option<PathBuf> {
     {
         return Some(parent.to_path_buf());
     }
+    // 2. Check the compile-time source checkout (helps when installed via `cmake --install` to /usr/bin).
+    if let Some(compile_repo) = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        && compile_repo.join(".git").exists()
+    {
+        return Some(compile_repo.to_path_buf());
+    }
+    // 3. Check common checkout directories and the updater's managed checkout.
     if let Some(home) = dirs::home_dir() {
-        let projects = home.join("Projects").join("expd");
-        if projects.join(".git").exists() {
-            return Some(projects);
-        }
-        let local_src = home.join(".local/share/expd/src");
-        if local_src.join(".git").exists() {
-            return Some(local_src);
+        for rel in [
+            "Projects/expd",
+            "projects/expd",
+            "expd",
+            "src/expd",
+            "dev/expd",
+            "Dev/expd",
+            "repos/expd",
+            "code/expd",
+            "Code/expd",
+            "git/expd",
+            ".local/share/expd/src",
+        ] {
+            let candidate = home.join(rel);
+            if candidate.join(".git").exists() {
+                return Some(candidate);
+            }
         }
     }
     None
+}
+
+fn is_parent_writable(path: &Path) -> bool {
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    let probe = dir.join(format!(".expd-write-test-{}", std::process::id()));
+    match std::fs::File::create(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn replace_with_symlink(target: &Path, link_path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let Some(parent) = link_path.parent() else {
+            return false;
+        };
+        let tmp = parent.join(format!(".expd-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        if std::os::unix::fs::symlink(target, &tmp).is_err() {
+            return false;
+        }
+        if std::fs::rename(&tmp, link_path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        true
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (target, link_path);
+        false
+    }
+}
+
+fn install_prefix_for_exe(exe: &Path) -> Option<PathBuf> {
+    let bin_dir = exe.parent()?;
+    if bin_dir.file_name().and_then(|n| n.to_str()) != Some("bin") {
+        return None;
+    }
+    let prefix = bin_dir.parent()?;
+    let p_str = prefix.to_string_lossy();
+    if p_str == "/usr" || p_str == "/usr/local" {
+        Some(prefix.to_path_buf())
+    } else {
+        None
+    }
 }
 
 fn inspect_local_state(cfg: &ShellConfig, mut prev: UpdatesState) -> UpdatesState {
@@ -1275,19 +1524,28 @@ fn find_file_named(dir: &Path, target: &str) -> Option<PathBuf> {
     None
 }
 
-fn restart_self(repo: &Path) {
-    let candidate = repo.join("build").join("expd");
-    let exe = if candidate.exists() {
-        candidate
+fn restart_self(exe: &Path) {
+    let bin = if exe.exists() {
+        exe.to_path_buf()
     } else {
         std::env::current_exe().unwrap_or_else(|_| PathBuf::from("expd"))
     };
-    let _ = Command::new(exe)
-        .arg("--replace")
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--replace")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    let _ = cmd.spawn();
 }
 
 #[cfg(test)]
@@ -1315,5 +1573,21 @@ mod tests {
     fn parses_ninja_progress_steps() {
         assert_eq!(parse_ninja_step("[12/34] Building CXX object foo.o"), Some((12, 34)));
         assert_eq!(parse_ninja_step("Compiling expressive-core"), None);
+    }
+
+    #[test]
+    fn detects_system_install_prefix_from_exe_path() {
+        assert_eq!(
+            install_prefix_for_exe(Path::new("/usr/bin/expd")),
+            Some(PathBuf::from("/usr"))
+        );
+        assert_eq!(
+            install_prefix_for_exe(Path::new("/usr/local/bin/expd")),
+            Some(PathBuf::from("/usr/local"))
+        );
+        assert_eq!(
+            install_prefix_for_exe(Path::new("/home/user/.local/bin/expd")),
+            None
+        );
     }
 }

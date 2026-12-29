@@ -345,7 +345,9 @@ ColumnLayout {
                         color: root.repoDetected ? "#52D874" : Theme.outlineVariant
                     }
                     Text {
-                        text: root.repoDetected ? "Local repository detected" : "No local git repository detected"
+                        text: root.repoDetected
+                            ? "Local repository detected"
+                            : "Auto-managed source (plug & play)"
                         color: Theme.fgSurface
                         font.family: Theme.fontSans
                         font.pixelSize: 11
@@ -402,6 +404,16 @@ ColumnLayout {
                         + (root.commitsAhead > 0 ? (" · " + root.commitsAhead + " local unpushed commit(s)") : "")
                     color: Theme.fgSurfaceVariant
                     font.family: Theme.fontMono
+                    font.pixelSize: 10
+                }
+
+                Text {
+                    visible: !root.repoDetected
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "No local git checkout yet. Switching forks or updating will automatically clone into ~/.local/share/expd/src, compile in background, and update your installation."
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
                     font.pixelSize: 10
                 }
             }
