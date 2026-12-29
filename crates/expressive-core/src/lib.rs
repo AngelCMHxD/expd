@@ -19,6 +19,7 @@ pub mod mpris;
 pub mod network;
 pub mod nightlight;
 pub mod notifications;
+pub mod outputs;
 pub mod palette_gen;
 pub mod plugins;
 pub mod plugins_registry;

@@ -15,6 +15,7 @@ use expressive_core::plugins::{self, PluginManager};
 use expressive_core::mpris::{self, MediaCommand};
 use expressive_core::network::{self, NetworkHandle};
 use expressive_core::notifications::{self, NotificationEntry, NotificationEvent, NotificationHandle};
+use expressive_core::outputs::{self, DisplaysHandle, OutputPatch};
 use expressive_core::power_profiles::{self, PowerProfileHandle};
 use expressive_core::theme::{self, Palette};
 use expressive_core::tray::{self, TrayHandle, TrayMenuEntry};
@@ -102,6 +103,7 @@ pub struct EsCore {
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     mpris_state_rx: tokio::sync::watch::Receiver<mpris::MediaState>,
     compositor: Arc<CompositorHandle>,
+    displays: Arc<DisplaysHandle>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
 }
 
@@ -637,6 +639,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     let viz_enabled = Arc::new(AtomicBool::new(cfg.media.visualizer_enabled));
     let palette_rx = theme::spawn_palette_watcher(cfg.appearance.dark_mode);
     let compositor_handle = Arc::new(CompositorHandle::spawn(&h));
+    let is_umbriel = compositor_handle.capabilities.id == "umbriel";
     let mpris_handle = mpris::spawn_mpris(&h);
     let viz_handle = Arc::new(audio_viz::spawn_audio_visualizer());
     let audio_handle = Arc::new(audio::spawn_audio());
@@ -658,6 +661,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         PluginManager::spawn(&h, &cfg, move |v| s.emit("plugins", v))
     };
     let side_by_side = std::env::args().any(|a| a == "--side-by-side");
+    let displays_handle = Arc::new(outputs::spawn_outputs(is_umbriel, side_by_side));
     let sysmon_handle = {
         let s = sink;
         expressive_core::sysmon::spawn_sysmon(&h, move |v| s.emit("sysmon", &v))
@@ -779,6 +783,23 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                     *g = Arc::clone(&next);
                 }
                 s.emit("apps", &apps_json(&next));
+            }
+        });
+    }
+
+    // wlr-output-management display configuration watcher
+    {
+        let mut rx = displays_handle.state_rx.clone();
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let st = rx.borrow().clone();
+                if let Ok(v) = serde_json::to_value(&st) {
+                    s.emit("displays", &v);
+                }
+                if rx.changed().await.is_err() {
+                    break;
+                }
             }
         });
     }
@@ -1658,6 +1679,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         mpris_cmd_tx: mpris_handle.cmd_tx,
         mpris_state_rx,
         compositor: compositor_handle,
+        displays: displays_handle,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
     });
 
@@ -3849,6 +3871,52 @@ pub extern "C" fn es_core_dispatch(
                 let _ = std::process::Command::new("xdg-open").arg(path).spawn();
             }
         }
+
+        // Agnostic wlr-output-management display configuration
+        "displays.applyPositions" => {
+            if let Some(arr) = payload.get("positions").and_then(Value::as_array) {
+                let list: Vec<(String, i32, i32)> = arr
+                    .iter()
+                    .filter_map(|p| {
+                        let name = p.get("config_name").and_then(Value::as_str)?.to_string();
+                        let x = p.get("x").and_then(Value::as_i64)? as i32;
+                        let y = p.get("y").and_then(Value::as_i64)? as i32;
+                        Some((name, x, y))
+                    })
+                    .collect();
+                if !list.is_empty() {
+                    core.displays.apply_positions(list);
+                }
+            }
+        }
+        "displays.applyOutput" => {
+            if let Some(cname) = payload.get("config_name").and_then(Value::as_str) {
+                core.displays.apply_output(OutputPatch {
+                    config_name: cname.to_string(),
+                    enabled: payload.get("enabled").and_then(Value::as_bool),
+                    width: payload.get("width").and_then(Value::as_i64).map(|v| v as i32),
+                    height: payload.get("height").and_then(Value::as_i64).map(|v| v as i32),
+                    refresh_mhz: payload
+                        .get("refresh_mhz")
+                        .and_then(Value::as_i64)
+                        .map(|v| v as i32),
+                    scale: payload.get("scale").and_then(Value::as_f64),
+                    transform: payload
+                        .get("transform")
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                    adaptive_sync: payload.get("adaptive_sync").and_then(Value::as_bool),
+                });
+            }
+        }
+        "displays.confirm" => core.displays.confirm(),
+        "displays.revert" => core.displays.revert(),
+        "displays.setPersist" => {
+            if let Some(en) = payload.get("enabled").and_then(Value::as_bool) {
+                core.displays.set_persist(en);
+            }
+        }
+        "displays.refresh" => core.displays.refresh(),
 
         // Screen recording (wf-recorder)
         "capture.startRecord" => {

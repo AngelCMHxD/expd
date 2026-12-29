@@ -179,6 +179,9 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
             m_compositor = next;
         }
         emit compositorChanged();
+    } else if (topic == "displays") {
+        m_displays = doc.object().toVariantMap();
+        emit displaysChanged();
     } else if (topic == "umbriel") {
         m_umbriel = doc.object().toVariantMap();
         emit umbrielChanged();

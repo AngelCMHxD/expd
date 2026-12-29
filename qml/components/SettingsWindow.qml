@@ -31,6 +31,7 @@ Window {
     }
 
     readonly property bool hasCompositor: Boolean(Core.compositor && Core.compositor.available)
+    readonly property bool hasDisplays: Boolean(Core.displays && Core.displays.available) || hasCompositor
     readonly property string compositorLabel: (Core.compositor && Core.compositor.compositorName) ? String(Core.compositor.compositorName) : "Compositor"
 
     readonly property var tabs: {
@@ -46,6 +47,9 @@ Window {
             { id: "screenshots", label: "Screenshots", icon: "screenshot" },
             { id: "power", label: "Power", icon: "bolt" }
         ];
+        if (hasDisplays) {
+            list.push({ id: "displays", label: "Displays", icon: "sysmon" });
+        }
         if (hasCompositor) {
             list.push({
                 id: "compositor",
@@ -69,6 +73,7 @@ Window {
         sounds:      "sounds shell audio dsp procedural tactile expressive minimal mechanical click keyboard mouse glide wood roughness texture scroll wheel ratchet crown detent clicky evdev fullscreen dnd mute custom packs hover pitch volume",
         screenshots: "screenshots screenshot screen capture record video region format directory copy instant release window snap hover",
         power:       "power profile battery threshold idle timeout dim lock suspend sleep experimental session",
+        displays:    "displays monitors screens resolution refresh rate hz scale transform rotation vrr adaptive sync arrangement layout outputs",
         system:      "system dependencies install optional awww wf-recorder goa gnome online accounts memory pss rss ram sysmon monitor diagnostics restart reload shell"
     })
 
@@ -109,6 +114,7 @@ Window {
             case "sounds": return tabSounds;
             case "screenshots": return tabScreenshots;
             case "power": return tabPower;
+            case "displays": return tabDisplays;
             case "plugins": return tabPlugins;
             case "system": return tabSystem;
             default: return null;
@@ -307,6 +313,7 @@ Window {
             { id: "sounds",      item: tabSounds },
             { id: "screenshots", item: tabScreenshots },
             { id: "power",       item: tabPower },
+            { id: "displays",    item: tabDisplays },
             { id: "plugins",     item: tabPlugins },
             { id: "system",      item: tabSystem }
         ];
@@ -486,6 +493,7 @@ Window {
         else if (low === "sound" || low === "sounds" || low === "audio") id = "sounds";
         else if (low === "screenshot" || low === "screenshots") id = "screenshots";
         else if (low === "template" || low === "templates") id = "templates";
+        else if (low === "display" || low === "displays" || low === "monitor" || low === "monitors" || low === "outputs") id = hasDisplays ? "displays" : "general";
         else if (low === "umbriel" || low === "compositor") id = hasCompositor ? "compositor" : "general";
         if (id === activeTab) return;
         activeTab = id;
@@ -854,6 +862,7 @@ Window {
                         target: pageScroll.contentItem
                         property: "interactive"
                         value: !(win.activeTab === "compositor" && compositorTab.draggingMonitor)
+                            && !(win.activeTab === "displays" && tabDisplays.draggingMonitor)
                     }
 
                     Item {
@@ -990,6 +999,12 @@ Window {
                             PowerTab {
                                 id: tabPower
                                 visible: win.searching ? (win._matchedTabIds.indexOf("power") !== -1) : (win.activeTab === "power")
+                                Layout.fillWidth: true
+                            }
+
+                            DisplaysTab {
+                                id: tabDisplays
+                                visible: win.searching ? (win._matchedTabIds.indexOf("displays") !== -1) : (win.activeTab === "displays")
                                 Layout.fillWidth: true
                             }
 

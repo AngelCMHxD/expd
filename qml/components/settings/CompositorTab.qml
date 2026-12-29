@@ -18,6 +18,7 @@ ColumnLayout {
     property int _searchRev: 0
     property bool recordingKeys: false
     property bool draggingMonitor: false
+    property string expandedModeOut: ""
     property string statusMsg: ""
     property bool statusIsError: false
 
@@ -2175,6 +2176,7 @@ ColumnLayout {
         Repeater {
             model: root.outputsList
             delegate: SettingCard {
+                id: outCard
                 required property var modelData
                 title: String(modelData.name || "") + " · " + String(modelData.config_name || "")
 
@@ -2186,13 +2188,116 @@ ColumnLayout {
                         action: "set_output", config_name: modelData.config_name, scale: v
                     })
                 }
-                SegRow {
-                    label: "Mode"
-                    options: ((modelData.modes && modelData.modes.length !== undefined) ? modelData.modes : []).slice(0, 6)
-                    currentValue: String(modelData.mode || "")
-                    onSelected: v => root.sendPatch({
-                        action: "set_output", config_name: modelData.config_name, mode: v
-                    })
+                ColumnLayout {
+                    id: modeDropCol
+                    readonly property var allModes: (outCard.modelData.modes && outCard.modelData.modes.length !== undefined) ? outCard.modelData.modes : []
+                    readonly property bool modeOpen: root.expandedModeOut === String(outCard.modelData.config_name || "")
+                    visible: allModes.length > 0
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Mode"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                        }
+                        Rectangle {
+                            Layout.preferredHeight: 28
+                            Layout.preferredWidth: Math.min(220, compModeBtnRow.implicitWidth + 20)
+                            radius: 14
+                            color: modeDropCol.modeOpen ? Theme.primaryContainer : (compModeM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                            border.width: modeDropCol.modeOpen ? 1 : 0
+                            border.color: Theme.alpha(Theme.primary, 0.5)
+                            RowLayout {
+                                id: compModeBtnRow
+                                anchors.centerIn: parent
+                                spacing: 6
+                                Text {
+                                    text: String(outCard.modelData.mode || "Select mode")
+                                    color: modeDropCol.modeOpen ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    text: modeDropCol.modeOpen ? "▴" : "▾"
+                                    color: modeDropCol.modeOpen ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                    font.pixelSize: 10
+                                }
+                            }
+                            MouseArea {
+                                id: compModeM
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    const cn = String(outCard.modelData.config_name || "");
+                                    root.expandedModeOut = root.expandedModeOut === cn ? "" : cn;
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: modeDropCol.modeOpen
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(180, compModeList.contentHeight + 10)
+                        radius: 12
+                        color: Theme.surfaceContainer
+                        border.width: 1
+                        border.color: Theme.alpha(Theme.outlineVariant, 0.45)
+                        clip: true
+
+                        ListView {
+                            id: compModeList
+                            anchors.fill: parent
+                            anchors.margins: 5
+                            spacing: 3
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: modeDropCol.allModes
+
+                            delegate: Rectangle {
+                                id: cmItem
+                                required property string modelData
+                                readonly property bool isCurrent: modelData === String(outCard.modelData.mode || "")
+                                width: compModeList.width
+                                height: 30
+                                radius: 9
+                                color: isCurrent ? Theme.primaryContainer : (cmM.containsMouse ? Theme.surfaceContainerHighest : "transparent")
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 10
+                                    text: cmItem.modelData
+                                    color: cmItem.isCurrent ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    font.weight: cmItem.isCurrent ? Font.DemiBold : Font.Normal
+                                }
+                                MouseArea {
+                                    id: cmM
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        root.expandedModeOut = "";
+                                        root.sendPatch({
+                                            action: "set_output",
+                                            config_name: outCard.modelData.config_name,
+                                            mode: cmItem.modelData
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 SegRow {
                     label: "Transform"
