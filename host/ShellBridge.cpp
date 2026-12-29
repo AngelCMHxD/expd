@@ -227,6 +227,9 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "stats") {
         m_stats = doc.object().toVariantMap();
         emit statsChanged();
+    } else if (topic == "updates") {
+        m_updates = doc.object().toVariantMap();
+        emit updatesChanged();
     } else if (topic == "sysmon") {
         m_sysmon = doc.object().toVariantMap();
         emit sysmonChanged();

@@ -104,6 +104,7 @@ pub struct EsCore {
     mpris_state_rx: tokio::sync::watch::Receiver<mpris::MediaState>,
     compositor: Arc<CompositorHandle>,
     displays: Arc<DisplaysHandle>,
+    updates: Arc<expressive_core::updater::UpdatesHandle>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
 }
 
@@ -225,6 +226,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "updatesDevMode": c.updates.dev_mode,
         "updatesAutoCompile": c.updates.auto_compile,
         "updatesRepoPath": c.updates.repo_path,
+        "updatesSourceRepo": c.updates.source_repo,
         "soundsEnabled": c.sounds.enabled,
         "soundsVolume": c.sounds.volume,
         "soundsProfile": c.sounds.profile,
@@ -1629,12 +1631,27 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         });
     }
 
-    {
+    let updates_handle = {
         let toast_sink = sink.clone();
         let toast_fn: expressive_core::updater::ToastFn = Arc::new(move |title, body| {
             emit_local_toast(toast_sink, "expd", title, body, "system-software-update");
         });
-        expressive_core::updater::spawn_updater(cfg_arc.clone(), toast_fn);
+        expressive_core::updater::UpdatesHandle::spawn(cfg_arc.clone(), toast_fn)
+    };
+    {
+        let mut rx = updates_handle.state_rx.clone();
+        let s = sink;
+        h.spawn(async move {
+            loop {
+                let st = rx.borrow().clone();
+                if let Ok(v) = serde_json::to_value(&st) {
+                    s.emit("updates", &v);
+                }
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
     }
 
     let (initial_fs_roots, initial_fs_ignores) = cfg_arc
@@ -1680,6 +1697,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         mpris_state_rx,
         compositor: compositor_handle,
         displays: displays_handle,
+        updates: updates_handle,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
     });
 
@@ -2532,11 +2550,30 @@ pub extern "C" fn es_core_dispatch(
             );
         }
         "updates.apply" => {
-            let toast_sink = core.sink.clone();
-            let toast_fn: expressive_core::updater::ToastFn = Arc::new(move |title, body| {
-                emit_local_toast(toast_sink, "expd", title, body, "system-software-update");
-            });
-            expressive_core::updater::trigger_manual_update(core.cfg.clone(), toast_fn);
+            let force = payload
+                .get("forceSwitch")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            core.updates.apply_update_async(force);
+        }
+        "updates.check" => {
+            core.updates.check_updates_async(true);
+        }
+        "updates.fetchForks" => {
+            core.updates.fetch_forks_async();
+        }
+        "updates.selectSource" => {
+            if let Some(raw) = payload.get("source").and_then(Value::as_str)
+                && let Some(norm) = expressive_core::updater::normalize_github_repo(raw)
+            {
+                if let Ok(mut c) = core.cfg.lock() {
+                    c.updates.source_repo = norm;
+                    let _ = c.save();
+                    core.sink.emit("config", &config_json(&c));
+                }
+                core.updates.refresh_local();
+                core.updates.check_updates_async(false);
+            }
         }
 
         // System monitor (always sampled; shipped to the UI only while viewing)
@@ -2603,14 +2640,23 @@ pub extern "C" fn es_core_dispatch(
                         c.launcher.file_search_ignores.clone(),
                     );
                 }
+                let mut updates_cfg_changed = false;
                 if let Some(v) = payload.get("updatesDevMode").and_then(Value::as_bool) {
                     c.updates.dev_mode = v;
+                    updates_cfg_changed = true;
                 }
                 if let Some(v) = payload.get("updatesAutoCompile").and_then(Value::as_bool) {
                     c.updates.auto_compile = v;
+                    updates_cfg_changed = true;
                 }
                 if let Some(v) = payload.get("updatesRepoPath").and_then(Value::as_str) {
                     c.updates.repo_path = v.trim().to_string();
+                    updates_cfg_changed = true;
+                }
+                if let Some(v) = payload.get("updatesSourceRepo").and_then(Value::as_str) {
+                    c.updates.source_repo = expressive_core::updater::normalize_github_repo(v)
+                        .unwrap_or_default();
+                    updates_cfg_changed = true;
                 }
                 if let Some(v) = payload.get("wallpaperDir").and_then(Value::as_str)
                     && !v.trim().is_empty()
@@ -2990,6 +3036,10 @@ pub extern "C" fn es_core_dispatch(
                 let _ = c.save();
                 core.sink.emit("config", &config_json(&c));
                 core.plugins.sync_runners(&c);
+                drop(c);
+                if updates_cfg_changed {
+                    core.updates.refresh_local();
+                }
             }
         }
         "plugin.setConfig" => {

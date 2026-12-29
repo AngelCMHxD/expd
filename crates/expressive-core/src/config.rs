@@ -28,6 +28,8 @@ pub struct UpdatesConfig {
     pub dev_mode: bool,
     pub auto_compile: bool,
     pub repo_path: String,
+    /// Selected GitHub source repo (`owner/repo`, e.g. `"AngelCMHxD/expd"` or `"TheBrunoRM/expd"`).
+    pub source_repo: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

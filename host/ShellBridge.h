@@ -34,6 +34,7 @@ class ShellBridge : public QObject
     Q_PROPERTY(QVariantMap wallpaper READ wallpaper NOTIFY wallpaperChanged)
     Q_PROPERTY(QVariantList apps READ apps NOTIFY appsChanged)
     Q_PROPERTY(QVariantMap stats READ stats NOTIFY statsChanged)
+    Q_PROPERTY(QVariantMap updates READ updates NOTIFY updatesChanged)
     Q_PROPERTY(QVariantMap sysmon READ sysmon NOTIFY sysmonChanged)
     Q_PROPERTY(QVariantMap recording READ recording NOTIFY recordingChanged)
     Q_PROPERTY(QVariantMap polkit READ polkit NOTIFY polkitChanged)
@@ -81,6 +82,7 @@ public:
     QVariantMap wallpaper() const { return m_wallpaper; }
     QVariantList apps() const { return m_apps; }
     QVariantMap stats() const { return m_stats; }
+    QVariantMap updates() const { return m_updates; }
     QVariantMap sysmon() const { return m_sysmon; }
     QVariantMap recording() const { return m_recording; }
     QVariantMap polkit() const { return m_polkit; }
@@ -134,6 +136,7 @@ signals:
     void wallpaperChanged();
     void appsChanged();
     void statsChanged();
+    void updatesChanged();
     void sysmonChanged();
     void recordingChanged();
     void polkitChanged();
@@ -197,6 +200,7 @@ private:
     QVariantMap m_wallpaper;
     QVariantList m_apps;
     QVariantMap m_stats;
+    QVariantMap m_updates;
     QVariantMap m_sysmon;
     QVariantMap m_recording;
     QVariantMap m_polkit;
