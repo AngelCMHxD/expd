@@ -21,9 +21,13 @@ pub struct WallpaperState {
 }
 
 impl WallpaperState {
+    pub fn is_video_file(path: &str) -> bool {
+        is_video_path(Path::new(path))
+    }
+
     pub fn is_animated_file(path: &str) -> bool {
         let low = path.to_lowercase();
-        low.ends_with(".gif") || low.ends_with(".webp")
+        low.ends_with(".gif") || low.ends_with(".webp") || is_video_path(Path::new(path))
     }
 
     pub fn display_name(path: &str) -> String {
@@ -90,7 +94,10 @@ impl WallpaperHandle {
             },
         };
 
-        let boot_awww = if initial.use_awww && !initial.current.is_empty() {
+        let boot_awww = if initial.use_awww
+            && !initial.current.is_empty()
+            && !WallpaperState::is_video_file(&initial.current)
+        {
             Some((initial.current.clone(), initial.animate))
         } else {
             None
@@ -183,7 +190,7 @@ impl WallpaperHandle {
             let _ = self.tx.send(s.clone());
             (s.use_awww, s.current.clone(), s.animate)
         };
-        if use_awww && !current.is_empty() {
+        if use_awww && !current.is_empty() && !WallpaperState::is_video_file(&current) {
             self.rt.spawn(async move {
                 run_awww(&current, "none", animate).await;
             });
@@ -281,7 +288,7 @@ impl WallpaperHandle {
             )
         };
 
-        if use_awww {
+        if use_awww && !WallpaperState::is_video_file(&path_owned) {
             let p = path_owned.clone();
             self.rt.spawn(async move {
                 run_awww(&p, &transition, animate).await;
@@ -373,13 +380,90 @@ fn find_in_path(bin: &str) -> bool {
     std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
 }
 
+pub fn is_video_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp4" | "m4v" | "webm" | "mov" | "mkv"
+    )
+}
+
+/// Extract and cache a representative JPEG poster frame for a video wallpaper under
+/// `~/.cache/expd/video-thumbs/` so Material 3 palette extraction and lock-screen backgrounds
+/// work seamlessly for MP4/WebM/MOV/MKV wallpapers.
+pub fn ensure_video_poster(path: &Path) -> Option<PathBuf> {
+    if !is_video_path(path) || !path.is_file() {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+
+    // Deterministic FNV-1a 64-bit hash for cache filename (no extra crate needed).
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in format!("poster|{}|{}|{}", canonical.to_string_lossy(), meta.len(), mtime_ms).as_bytes()
+    {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+
+    let cache_dir = dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("expd")
+        .join("video-thumbs");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let out_path = cache_dir.join(format!("poster-{h:016x}.jpg"));
+    if std::fs::metadata(&out_path).is_ok_and(|m| m.len() > 0) {
+        return Some(out_path);
+    }
+
+    if !find_in_path("ffmpeg") {
+        return None;
+    }
+
+    let tmp_path = cache_dir.join(format!("poster-{h:016x}.tmp.jpg"));
+    let run_extract = |seek: Option<&str>| -> bool {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
+        if let Some(ss) = seek {
+            cmd.args(["-ss", ss]);
+        }
+        cmd.arg("-i")
+            .arg(path)
+            .args(["-frames:v", "1", "-vf", "scale=1280:-2", "-q:v", "3"])
+            .arg(&tmp_path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd.status().is_ok_and(|s| s.success())
+            && std::fs::metadata(&tmp_path).is_ok_and(|m| m.len() > 0)
+    };
+
+    let ok = run_extract(Some("0.25")) || run_extract(None);
+    if ok {
+        if std::fs::rename(&tmp_path, &out_path).is_ok() {
+            return Some(out_path);
+        }
+        let _ = std::fs::remove_file(&tmp_path);
+    } else {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    None
+}
+
 fn is_supported_ext(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "jxl"
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "jxl" | "mp4" | "m4v" | "webm" | "mov" | "mkv"
     )
 }
 
@@ -499,5 +583,29 @@ async fn apply_native_colors(wallpaper_path: &str, dark_mode: bool, scheme: &str
         Ok(Ok(())) => {}
         Ok(Err(err)) => tracing::warn!("palette_gen failed: {err:#}"),
         Err(err) => tracing::warn!("palette_gen task panicked: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_video_and_image_wallpaper_extensions() {
+        assert!(is_supported_ext(Path::new("/walls/loop.mp4")));
+        assert!(is_supported_ext(Path::new("/walls/LOOP.MP4")));
+        assert!(is_supported_ext(Path::new("/walls/clip.webm")));
+        assert!(is_supported_ext(Path::new("/walls/scene.mov")));
+        assert!(is_supported_ext(Path::new("/walls/art.png")));
+        assert!(!is_supported_ext(Path::new("/walls/readme.txt")));
+
+        assert!(is_video_path(Path::new("/walls/loop.mp4")));
+        assert!(is_video_path(Path::new("/walls/clip.WEBM")));
+        assert!(!is_video_path(Path::new("/walls/anim.gif")));
+        assert!(!is_video_path(Path::new("/walls/still.jpg")));
+
+        assert!(WallpaperState::is_animated_file("/walls/loop.mp4"));
+        assert!(WallpaperState::is_animated_file("/walls/anim.gif"));
+        assert!(!WallpaperState::is_animated_file("/walls/still.png"));
     }
 }

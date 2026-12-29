@@ -241,7 +241,9 @@ LayerWindow {
             anchors.fill: parent
             visible: lockWin.showWallpaper && lockWin.wallPath.length > 0
             source: (lockWin.showWallpaper && lockWin.wallPath.length > 0 && lockWin.width > 0 && lockWin.height > 0)
-                ? ("file://" + lockWin.wallPath)
+                ? (/\.(mp4|m4v|webm|mov|mkv)$/i.test(lockWin.wallPath)
+                    ? ("image://expressive/file/" + encodeURIComponent(lockWin.wallPath))
+                    : ("file://" + lockWin.wallPath))
                 : ""
             sourceSize: Qt.size(Math.max(1, lockWin.width), Math.max(1, lockWin.height))
             fillMode: Image.PreserveAspectCrop

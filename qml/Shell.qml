@@ -1007,7 +1007,9 @@ QtObject {
         cache: true
         fillMode: Image.PreserveAspectCrop
         source: (shellRoot._lockWarmed && shellRoot._warmWallPath.length > 0)
-            ? ("file://" + shellRoot._warmWallPath)
+            ? (/\.(mp4|m4v|webm|mov|mkv)$/i.test(shellRoot._warmWallPath)
+                ? ("image://expressive/file/" + encodeURIComponent(shellRoot._warmWallPath))
+                : ("file://" + shellRoot._warmWallPath))
             : ""
         sourceSize: Qt.size(Math.max(1, Screen.width), Math.max(1, Screen.height))
     }

@@ -51,10 +51,20 @@ fn harmonize_ansi(base_hex: &str, primary: Rgb, tone_delta: f64) -> String {
     to_hex(shift_tone(h, tone_delta))
 }
 
-/// Extract the dominant Material 3 seed color from an image (PNG/JPEG/WebP/GIF first frame).
+/// Extract the dominant Material 3 seed color from an image or video wallpaper.
 pub fn extract_source_color(path: &Path) -> Result<Rgb> {
-    let img = image::open(path)
-        .with_context(|| format!("Failed to decode wallpaper {}", path.display()))?;
+    let decode_path = if crate::wallpaper::is_video_path(path) {
+        crate::wallpaper::ensure_video_poster(path).with_context(|| {
+            format!(
+                "Failed to extract video poster frame from {}",
+                path.display()
+            )
+        })?
+    } else {
+        path.to_path_buf()
+    };
+    let img = image::open(&decode_path)
+        .with_context(|| format!("Failed to decode wallpaper {}", decode_path.display()))?;
     let thumb = img.thumbnail(128, 128).to_rgba8();
     let mut pixels = Vec::with_capacity((thumb.width() * thumb.height()) as usize);
     for px in thumb.pixels() {

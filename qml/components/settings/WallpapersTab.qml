@@ -109,7 +109,11 @@ ColumnLayout {
                 Image {
                     anchors.fill: parent
                     visible: root.currentPath.length > 0
-                    source: root.currentPath.length > 0 ? ("file://" + root.currentPath) : ""
+                    source: root.currentPath.length > 0
+                        ? (/\.(mp4|m4v|webm|mov|mkv)$/i.test(root.currentPath)
+                            ? ("image://expressive/file/" + encodeURIComponent(root.currentPath))
+                            : ("file://" + root.currentPath))
+                        : ""
                     sourceSize: Qt.size(320, 184)
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true

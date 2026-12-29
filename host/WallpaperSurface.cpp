@@ -1,4 +1,5 @@
 #include "WallpaperSurface.h"
+#include "VideoDecode.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -317,10 +318,74 @@ private:
         }
     }
 
+    void runVideoLoop()
+    {
+        VideoDecoder decoder;
+        if (!decoder.open(m_path, m_targetSize)) {
+            return;
+        }
+
+        QImage first;
+        int delayMs = 33;
+        if (!decoder.readNextFrame(first, delayMs) || first.isNull()) {
+            return;
+        }
+        publishFrame(std::move(first), true, true);
+
+        QElapsedTimer frameTimer;
+        frameTimer.start();
+
+        while (true) {
+            {
+                std::unique_lock<std::mutex> lock(m_mu);
+                if (m_stop || g_shuttingDown.load(std::memory_order_acquire)) {
+                    return;
+                }
+                while (!m_stop && !g_shuttingDown.load(std::memory_order_acquire) && m_playingConsumers.empty()) {
+                    m_cv.wait(lock);
+                    frameTimer.restart();
+                }
+                if (m_stop || g_shuttingDown.load(std::memory_order_acquire)) {
+                    return;
+                }
+            }
+
+            const qint64 elapsed = frameTimer.elapsed();
+            const qint64 remaining = delayMs - elapsed;
+            if (remaining > 1) {
+                std::unique_lock<std::mutex> lock(m_mu);
+                m_cv.wait_for(
+                    lock,
+                    std::chrono::milliseconds(remaining),
+                    [this]() { return m_stop || g_shuttingDown.load(std::memory_order_acquire) || m_playingConsumers.empty(); }
+                );
+                if (m_stop || g_shuttingDown.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (m_playingConsumers.empty()) {
+                    continue;
+                }
+            }
+
+            frameTimer.restart();
+
+            QImage next;
+            if (!decoder.readNextFrame(next, delayMs) || next.isNull()) {
+                return;
+            }
+            publishFrame(std::move(next), true, false);
+        }
+    }
+
     void runLoop()
     {
         WorkerGuard workerGuard;
         if (g_shuttingDown.load(std::memory_order_acquire) || m_path.isEmpty() || !QFileInfo::exists(m_path)) {
+            return;
+        }
+
+        if (isVideoWallpaperPath(m_path)) {
+            runVideoLoop();
             return;
         }
 

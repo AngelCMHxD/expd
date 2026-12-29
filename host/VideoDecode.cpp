@@ -1,0 +1,425 @@
+#include "VideoDecode.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFileInfo>
+#include <QImageReader>
+#include <QStandardPaths>
+
+#include <algorithm>
+#include <cmath>
+
+#ifdef EXPD_HAVE_FFMPEG
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/avutil.h>
+#include <libavutil/imgutils.h>
+#include <libavutil/rational.h>
+#include <libswscale/swscale.h>
+}
+#endif
+
+namespace {
+
+QSize videoCoverScaledSize(const QSize &orig, const QSize &maxBox)
+{
+    if (!orig.isValid() || orig.width() <= 0 || orig.height() <= 0) {
+        return {};
+    }
+    if (!maxBox.isValid() || maxBox.width() <= 0 || maxBox.height() <= 0) {
+        return orig;
+    }
+    if (orig.width() <= maxBox.width() && orig.height() <= maxBox.height()) {
+        return orig;
+    }
+    return orig.scaled(maxBox, Qt::KeepAspectRatioByExpanding);
+}
+
+QString videoThumbCachePath(const QString &path, const QSize &requestedSize)
+{
+    const QFileInfo fi(path);
+    const QString cacheRoot = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    const QString dirPath = cacheRoot.isEmpty()
+        ? (QDir::homePath() + QLatin1String("/.cache/expd/video-thumbs"))
+        : (cacheRoot + QLatin1String("/video-thumbs"));
+    QDir().mkpath(dirPath);
+
+    const QSize box = (requestedSize.isValid() && requestedSize.width() > 0 && requestedSize.height() > 0)
+        ? requestedSize
+        : QSize(320, 180);
+    const QString key = QStringLiteral("%1|%2|%3|%4x%5")
+                            .arg(fi.canonicalFilePath().isEmpty() ? path : fi.canonicalFilePath())
+                            .arg(fi.size())
+                            .arg(fi.lastModified().toMSecsSinceEpoch())
+                            .arg(box.width())
+                            .arg(box.height());
+    const QByteArray hash = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex();
+    return dirPath + QLatin1Char('/') + QString::fromLatin1(hash) + QLatin1String(".jpg");
+}
+
+} // namespace
+
+bool isVideoWallpaperPath(const QString &path)
+{
+    const QString low = path.toLower();
+    return low.endsWith(QLatin1String(".mp4"))
+        || low.endsWith(QLatin1String(".m4v"))
+        || low.endsWith(QLatin1String(".webm"))
+        || low.endsWith(QLatin1String(".mov"))
+        || low.endsWith(QLatin1String(".mkv"));
+}
+
+#ifdef EXPD_HAVE_FFMPEG
+
+struct VideoDecoder::Impl {
+    AVFormatContext *fmt = nullptr;
+    AVCodecContext *codec = nullptr;
+    AVPacket *pkt = nullptr;
+    AVFrame *frame = nullptr;
+    SwsContext *sws = nullptr;
+
+    int streamIdx = -1;
+    AVRational timeBase{1, 1000};
+    int fallbackDelayMs = 33;
+    int64_t lastPts = AV_NOPTS_VALUE;
+
+    QString path;
+    QSize maxSize;
+    int swsSrcW = 0;
+    int swsSrcH = 0;
+    AVPixelFormat swsSrcFmt = AV_PIX_FMT_NONE;
+    int outW = 0;
+    int outH = 0;
+    bool eofReached = false;
+
+    ~Impl() { close(); }
+
+    void close()
+    {
+        if (sws) {
+            sws_freeContext(sws);
+            sws = nullptr;
+        }
+        if (frame) {
+            av_frame_free(&frame);
+        }
+        if (pkt) {
+            av_packet_free(&pkt);
+        }
+        if (codec) {
+            avcodec_free_context(&codec);
+        }
+        if (fmt) {
+            avformat_close_input(&fmt);
+        }
+        streamIdx = -1;
+        lastPts = AV_NOPTS_VALUE;
+        swsSrcW = 0;
+        swsSrcH = 0;
+        swsSrcFmt = AV_PIX_FMT_NONE;
+        outW = 0;
+        outH = 0;
+        eofReached = false;
+    }
+
+    bool open(const QString &filePath, const QSize &targetBox)
+    {
+        close();
+        path = filePath;
+        maxSize = targetBox;
+
+        const QByteArray utf8 = filePath.toUtf8();
+        if (avformat_open_input(&fmt, utf8.constData(), nullptr, nullptr) < 0 || !fmt) {
+            close();
+            return false;
+        }
+        if (avformat_find_stream_info(fmt, nullptr) < 0) {
+            close();
+            return false;
+        }
+
+        const AVCodec *dec = nullptr;
+        streamIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, &dec, 0);
+        if (streamIdx < 0 || !dec) {
+            close();
+            return false;
+        }
+
+        AVStream *stream = fmt->streams[streamIdx];
+        timeBase = stream->time_base;
+
+        const AVRational fps = av_guess_frame_rate(fmt, stream, nullptr);
+        if (fps.num > 0 && fps.den > 0) {
+            const double f = av_q2d(fps);
+            if (f > 1.0 && f <= 240.0) {
+                fallbackDelayMs = std::clamp(static_cast<int>(std::lround(1000.0 / f)), 12, 1000);
+            }
+        }
+
+        codec = avcodec_alloc_context3(dec);
+        if (!codec) {
+            close();
+            return false;
+        }
+        if (avcodec_parameters_to_context(codec, stream->codecpar) < 0) {
+            close();
+            return false;
+        }
+        codec->thread_count = 2;
+        codec->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+
+        if (avcodec_open2(codec, dec, nullptr) < 0) {
+            close();
+            return false;
+        }
+
+        pkt = av_packet_alloc();
+        frame = av_frame_alloc();
+        if (!pkt || !frame) {
+            close();
+            return false;
+        }
+
+        return true;
+    }
+
+    bool ensureScaler(int srcW, int srcH, AVPixelFormat srcFmt)
+    {
+        if (srcW <= 0 || srcH <= 0 || srcFmt == AV_PIX_FMT_NONE) {
+            return false;
+        }
+        if (sws && swsSrcW == srcW && swsSrcH == srcH && swsSrcFmt == srcFmt) {
+            return true;
+        }
+        if (sws) {
+            sws_freeContext(sws);
+            sws = nullptr;
+        }
+        const QSize scaled = videoCoverScaledSize(QSize(srcW, srcH), maxSize);
+        outW = std::max(2, scaled.width());
+        outH = std::max(2, scaled.height());
+        sws = sws_getContext(
+            srcW,
+            srcH,
+            srcFmt,
+            outW,
+            outH,
+            AV_PIX_FMT_BGRA,
+            SWS_BILINEAR,
+            nullptr,
+            nullptr,
+            nullptr
+        );
+        if (!sws) {
+            return false;
+        }
+        swsSrcW = srcW;
+        swsSrcH = srcH;
+        swsSrcFmt = srcFmt;
+        return true;
+    }
+
+    int computeDelayMs()
+    {
+        int delay = fallbackDelayMs;
+        if (frame->duration > 0) {
+            const double sec = frame->duration * av_q2d(timeBase);
+            if (sec > 0.004 && sec < 5.0) {
+                delay = std::clamp(static_cast<int>(std::lround(sec * 1000.0)), 12, 1000);
+            }
+        } else {
+            const int64_t pts = (frame->best_effort_timestamp != AV_NOPTS_VALUE)
+                ? frame->best_effort_timestamp
+                : frame->pts;
+            if (pts != AV_NOPTS_VALUE && lastPts != AV_NOPTS_VALUE && pts > lastPts) {
+                const double sec = (pts - lastPts) * av_q2d(timeBase);
+                if (sec > 0.004 && sec < 5.0) {
+                    delay = std::clamp(static_cast<int>(std::lround(sec * 1000.0)), 12, 1000);
+                }
+            }
+            if (pts != AV_NOPTS_VALUE) {
+                lastPts = pts;
+            }
+        }
+        return delay;
+    }
+
+    bool convertCurrentFrame(QImage &outImage, int &outDelayMs)
+    {
+        const auto pixFmt = static_cast<AVPixelFormat>(frame->format);
+        if (!ensureScaler(frame->width, frame->height, pixFmt)) {
+            return false;
+        }
+        QImage img(outW, outH, QImage::Format_RGB32);
+        if (img.isNull()) {
+            return false;
+        }
+        uint8_t *dstData[4] = {img.bits(), nullptr, nullptr, nullptr};
+        int dstLinesize[4] = {static_cast<int>(img.bytesPerLine()), 0, 0, 0};
+        sws_scale(sws, frame->data, frame->linesize, 0, frame->height, dstData, dstLinesize);
+        outDelayMs = computeDelayMs();
+        outImage = std::move(img);
+        return true;
+    }
+
+    bool rewind()
+    {
+        lastPts = AV_NOPTS_VALUE;
+        eofReached = false;
+        if (fmt && streamIdx >= 0 && av_seek_frame(fmt, streamIdx, 0, AVSEEK_FLAG_BACKWARD) >= 0) {
+            avcodec_flush_buffers(codec);
+            return true;
+        }
+        const QString savedPath = path;
+        const QSize savedMax = maxSize;
+        return open(savedPath, savedMax);
+    }
+
+    bool readNextFrame(QImage &outImage, int &outDelayMs, bool allowLoop)
+    {
+        if (!fmt || !codec || !pkt || !frame) {
+            return false;
+        }
+
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            while (true) {
+                int ret = avcodec_receive_frame(codec, frame);
+                if (ret == 0) {
+                    const bool ok = convertCurrentFrame(outImage, outDelayMs);
+                    av_frame_unref(frame);
+                    return ok;
+                }
+                if (ret == AVERROR_EOF) {
+                    if (!allowLoop) {
+                        return false;
+                    }
+                    if (!rewind()) {
+                        return false;
+                    }
+                    break;
+                }
+                if (ret != AVERROR(EAGAIN)) {
+                    return false;
+                }
+
+                if (eofReached) {
+                    if (!allowLoop) {
+                        return false;
+                    }
+                    if (!rewind()) {
+                        return false;
+                    }
+                    break;
+                }
+
+                bool sent = false;
+                while (av_read_frame(fmt, pkt) >= 0) {
+                    if (pkt->stream_index == streamIdx) {
+                        const int sret = avcodec_send_packet(codec, pkt);
+                        av_packet_unref(pkt);
+                        if (sret < 0 && sret != AVERROR(EAGAIN)) {
+                            return false;
+                        }
+                        sent = true;
+                        break;
+                    }
+                    av_packet_unref(pkt);
+                }
+                if (!sent) {
+                    eofReached = true;
+                    avcodec_send_packet(codec, nullptr); // flush decoder
+                }
+            }
+        }
+        return false;
+    }
+};
+
+VideoDecoder::VideoDecoder()
+    : m_impl(std::make_unique<Impl>())
+{
+}
+
+VideoDecoder::~VideoDecoder() = default;
+
+bool VideoDecoder::open(const QString &path, const QSize &maxSize)
+{
+    return m_impl->open(path, maxSize);
+}
+
+void VideoDecoder::close()
+{
+    m_impl->close();
+}
+
+bool VideoDecoder::readNextFrame(QImage &outImage, int &outDelayMs)
+{
+    return m_impl->readNextFrame(outImage, outDelayMs, true);
+}
+
+QImage decodeVideoThumbnail(const QString &path, const QSize &requestedSize)
+{
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        return {};
+    }
+
+    const QString cacheFile = videoThumbCachePath(path, requestedSize);
+    if (QFileInfo::exists(cacheFile)) {
+        QImageReader reader(cacheFile);
+        QImage cached = reader.read();
+        if (!cached.isNull()) {
+            return cached;
+        }
+    }
+
+    const QSize box = (requestedSize.isValid() && requestedSize.width() > 0 && requestedSize.height() > 0)
+        ? requestedSize
+        : QSize(320, 180);
+
+    VideoDecoder::Impl dec;
+    if (!dec.open(path, box)) {
+        return {};
+    }
+
+    // For videos longer than ~1s, seek slightly past 0 to avoid pure-black fade-in frames.
+    if (dec.fmt && dec.fmt->duration > AV_TIME_BASE) {
+        const int64_t seekTs = std::min<int64_t>(dec.fmt->duration / 10, AV_TIME_BASE / 2);
+        if (av_seek_frame(dec.fmt, -1, seekTs, AVSEEK_FLAG_BACKWARD) >= 0) {
+            avcodec_flush_buffers(dec.codec);
+        }
+    }
+
+    QImage img;
+    int delayMs = 0;
+    if (!dec.readNextFrame(img, delayMs, false)) {
+        // Fallback from timestamp 0 if seeking landed past the only keyframe.
+        if (dec.rewind()) {
+            dec.readNextFrame(img, delayMs, false);
+        }
+    }
+
+    if (!img.isNull()) {
+        const QString tmpFile = cacheFile + QLatin1String(".tmp.jpg");
+        if (img.save(tmpFile, "JPEG", 88)) {
+            QFile::remove(cacheFile);
+            QFile::rename(tmpFile, cacheFile);
+        }
+    }
+    return img;
+}
+
+#else
+
+struct VideoDecoder::Impl {};
+
+VideoDecoder::VideoDecoder() = default;
+VideoDecoder::~VideoDecoder() = default;
+
+bool VideoDecoder::open(const QString &, const QSize &) { return false; }
+void VideoDecoder::close() {}
+bool VideoDecoder::readNextFrame(QImage &, int &) { return false; }
+
+QImage decodeVideoThumbnail(const QString &, const QSize &) { return {}; }
+
+#endif

@@ -14,9 +14,10 @@ QtObject {
     readonly property var wp: Core.wallpaper || ({})
     readonly property var cfg: Core.config || ({})
     readonly property string currentPath: String(wp.current || "")
+    readonly property bool isVideoWallpaper: /\.(mp4|m4v|webm|mov|mkv)$/i.test(currentPath)
     readonly property bool animate: wp.animate !== undefined ? Boolean(wp.animate) : true
     readonly property string transitionMode: String(cfg.wallpaperTransition || "grow")
-    readonly property bool shouldShow: !Core.sideBySide && !Boolean(wp.useAwww) && currentPath.length > 0
+    readonly property bool shouldShow: !Core.sideBySide && (!Boolean(wp.useAwww) || isVideoWallpaper) && currentPath.length > 0
     property int activeTransitions: 0
     readonly property bool anyTransitioning: activeTransitions > 0
 
@@ -60,6 +61,17 @@ QtObject {
 
             readonly property bool useCircleMask: wpWin.transitioning && (wpWin.activeTx === "grow" || wpWin.activeTx === "outer")
             readonly property bool maskOutgoing: wpWin.activeTx === "outer"
+            readonly property bool monitorFullscreen: {
+                const wins = (Core.umbriel && Core.umbriel.windows) ? Core.umbriel.windows : [];
+                const mon = wpWin.targetScreenName;
+                for (let i = 0; i < wins.length; i++) {
+                    const w = wins[i];
+                    if (w && w.visible && (w.fullscreen || w.windowedFullscreen)) {
+                        if (!mon || !w.output || String(w.output) === mon) return true;
+                    }
+                }
+                return false;
+            }
 
             function pickTransition() {
                 const mode = wpMgr.transitionMode;
@@ -186,7 +198,7 @@ QtObject {
                     anchors.fill: parent
                     source: mediaItem.sourceUrl
                     smooth: !mediaItem.sourceUrl.toLowerCase().endsWith(".gif")
-                    playing: mediaItem.isSlotActive && wpMgr.animate
+                    playing: mediaItem.isSlotActive && wpMgr.animate && !wpWin.monitorFullscreen
                     onFrameReady: mediaItem.mediaReady()
                 }
             }

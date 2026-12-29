@@ -10,6 +10,7 @@ find_package(LayerShellQt REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PIPEWIRE REQUIRED libpipewire-0.3)
 pkg_check_modules(PULSE REQUIRED libpulse)
+pkg_check_modules(FFMPEG libavformat libavcodec libswscale libavutil)
 
 set(RUST_FFI_LIB "${CMAKE_SOURCE_DIR}/target/release/libexpressive_ffi.a")
 
@@ -30,6 +31,8 @@ add_executable(expd
     host/ShellBridge.cpp
     host/ImageProvider.h
     host/ImageProvider.cpp
+    host/VideoDecode.h
+    host/VideoDecode.cpp
     host/WallpaperSurface.h
     host/WallpaperSurface.cpp
 )
@@ -41,6 +44,11 @@ target_include_directories(expd PRIVATE
     "${CMAKE_SOURCE_DIR}/host"
 )
 
+if(FFMPEG_FOUND)
+    target_compile_definitions(expd PRIVATE EXPD_HAVE_FFMPEG=1)
+    target_include_directories(expd PRIVATE ${FFMPEG_INCLUDE_DIRS})
+endif()
+
 target_link_libraries(expd PRIVATE
     Qt6::Gui
     Qt6::Qml
@@ -51,6 +59,7 @@ target_link_libraries(expd PRIVATE
     "${RUST_FFI_LIB}"
     ${PIPEWIRE_LIBRARIES}
     ${PULSE_LIBRARIES}
+    $<$<BOOL:${FFMPEG_FOUND}>:${FFMPEG_LIBRARIES}>
     pam
     xkbcommon
     bz2
