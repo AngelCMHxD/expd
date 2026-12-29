@@ -13,6 +13,7 @@ pub mod desktop;
 pub mod emoji;
 pub mod file_search;
 pub mod idle;
+pub mod labwc_config;
 pub mod lock;
 pub mod logind;
 pub mod mpris;

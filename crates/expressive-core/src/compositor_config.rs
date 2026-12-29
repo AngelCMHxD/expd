@@ -23,6 +23,10 @@ pub fn active_adapter() -> Option<Box<dyn CompositorConfigAdapter>> {
     if umbriel.is_available() {
         return Some(Box::new(umbriel));
     }
+    let labwc = crate::labwc_config::LabwcConfigAdapter::new();
+    if labwc.is_available() {
+        return Some(Box::new(labwc));
+    }
     None
 }
 
@@ -420,6 +424,16 @@ impl CompositorConfigAdapter for UmbrielConfigAdapter {
 
         json!({
             "ok": true,
+            "capabilities": {
+                "subTabs": ["layout", "looks", "effects", "overview", "input", "binds", "outputs", "system"],
+                "isUmbriel": true,
+                "isLabwc": false,
+                "supportsBindFlags": true,
+                "supportsXkbEnv": false,
+                "supportsDesktopCount": false,
+                "supportsTouchpadMiddleEmulation": false,
+                "supportsTouchpadLeftHanded": false,
+            },
             "general": {
                 "mod_key": get_str(&cfg, "general.mod_key", "Super"),
                 "show_cheatsheet": get_bool(&cfg, "general.show_cheatsheet", true),

@@ -36,12 +36,18 @@ ColumnLayout {
     property int editingAutostartIdx: -1
 
     readonly property var cfg: Core.compositor || ({})
+    readonly property var caps: (cfg && cfg.capabilities) ? cfg.capabilities : ({})
+    readonly property bool isLabwc: Boolean(caps.isLabwc)
+    readonly property bool isUmbriel: caps.isUmbriel !== undefined ? Boolean(caps.isUmbriel) : !isLabwc
+    readonly property bool supportsBindFlags: caps.supportsBindFlags !== undefined ? Boolean(caps.supportsBindFlags) : !isLabwc
+    readonly property bool supportsXkbEnv: Boolean(caps.supportsXkbEnv)
+    readonly property bool supportsDesktopCount: Boolean(caps.supportsDesktopCount)
     readonly property string compName: cfg.compositorName ? String(cfg.compositorName) : "Compositor"
     readonly property string configPath: cfg.configPath ? String(cfg.configPath) : ""
     readonly property var outputsList: (cfg.outputs && cfg.outputs.length !== undefined) ? cfg.outputs : []
     readonly property var keybindsList: (cfg.keybinds && cfg.keybinds.length !== undefined) ? cfg.keybinds : []
 
-    readonly property var subTabs: [
+    readonly property var allSubTabs: [
         { id: "layout",     label: "Layout" },
         { id: "looks",      label: "Appearance" },
         { id: "effects",    label: "Effects" },
@@ -51,6 +57,30 @@ ColumnLayout {
         { id: "outputs",    label: "Displays" },
         { id: "system",     label: "System" }
     ]
+
+    readonly property var subTabs: {
+        const allowed = (caps && caps.subTabs && caps.subTabs.length > 0) ? caps.subTabs : null;
+        if (!allowed) return allSubTabs;
+        const set = {};
+        for (let i = 0; i < allowed.length; i++) set[String(allowed[i])] = true;
+        return allSubTabs.filter(t => Boolean(set[t.id]));
+    }
+
+    function hasSubTab(id) {
+        for (let i = 0; i < subTabs.length; i++) {
+            if (subTabs[i].id === id) return true;
+        }
+        return false;
+    }
+
+    function ensureValidSubTab() {
+        if (subTabs.length > 0 && !hasSubTab(activeSubTab)) {
+            activeSubTab = subTabs[0].id;
+            displayedSubTab = subTabs[0].id;
+        }
+    }
+
+    onSubTabsChanged: ensureValidSubTab()
 
     readonly property var searchSynonyms: ({
         "gap":          ["spacing", "margin", "padding", "gaps"],
@@ -370,6 +400,7 @@ ColumnLayout {
     }
 
     Component.onCompleted: {
+        ensureValidSubTab();
         if (visible) Core.dispatch("compositor.read", {});
     }
 
@@ -1169,7 +1200,7 @@ ColumnLayout {
     // ── LAYOUT ──
     ColumnLayout {
         id: grpLayout
-        visible: root.searching ? root.groupHasMatch(grpLayout) : (root.displayedSubTab === "layout")
+        visible: root.hasSubTab("layout") && (root.searching ? root.groupHasMatch(grpLayout) : (root.displayedSubTab === "layout"))
         Layout.fillWidth: true
         spacing: 12
 
@@ -1312,7 +1343,7 @@ ColumnLayout {
     // ── APPEARANCE ──
     ColumnLayout {
         id: grpLooks
-        visible: root.searching ? root.groupHasMatch(grpLooks) : (root.displayedSubTab === "looks")
+        visible: root.hasSubTab("looks") && (root.searching ? root.groupHasMatch(grpLooks) : (root.displayedSubTab === "looks"))
         Layout.fillWidth: true
         spacing: 12
 
@@ -1471,7 +1502,7 @@ ColumnLayout {
     // ── EFFECTS ──
     ColumnLayout {
         id: grpEffects
-        visible: root.searching ? root.groupHasMatch(grpEffects) : (root.displayedSubTab === "effects")
+        visible: root.hasSubTab("effects") && (root.searching ? root.groupHasMatch(grpEffects) : (root.displayedSubTab === "effects"))
         Layout.fillWidth: true
         spacing: 12
 
@@ -1590,7 +1621,7 @@ ColumnLayout {
     // ── OVERVIEW ──
     ColumnLayout {
         id: grpOverview
-        visible: root.searching ? root.groupHasMatch(grpOverview) : (root.displayedSubTab === "overview")
+        visible: root.hasSubTab("overview") && (root.searching ? root.groupHasMatch(grpOverview) : (root.displayedSubTab === "overview"))
         Layout.fillWidth: true
         spacing: 12
 
@@ -1680,43 +1711,56 @@ ColumnLayout {
         SettingCard {
             title: "Focus & Pointer"
             SegRow {
+                visible: root.isUmbriel
                 label: "Focus follows mouse"
                 options: ["off", "sloppy", "always"]
                 currentValue: root.val("input", "follows_mouse", "off")
                 onSelected: v => root.setKey("input.focus", "follows_mouse", v)
             }
             ToggleRow {
-                label: "Hover raises focused window"
-                checked: root.val("input", "hover_raises", true)
+                visible: root.isLabwc
+                label: "Focus follows mouse"
+                checked: root.val("input", "follows_mouse", "no") === "yes"
+                onToggled: v => root.setKey("input.focus", "follows_mouse", v)
+            }
+            ToggleRow {
+                label: root.isLabwc ? "Raise window on focus" : "Hover raises focused window"
+                checked: root.val("input", "hover_raises", root.isUmbriel)
                 onToggled: v => root.setKey("input.focus", "hover_raises", v)
             }
             ToggleRow {
+                visible: root.isUmbriel
                 label: "Refocus raises window"
                 checked: root.val("input", "refocus_raises", true)
                 onToggled: v => root.setKey("input.focus", "refocus_raises", v)
             }
             ToggleRow {
+                visible: root.isUmbriel
                 label: "Cursor follows focus"
                 checked: root.val("input", "cursor_follows_focus", false)
                 onToggled: v => root.setKey("input.cursor", "follows_focus", v)
             }
             ToggleRow {
+                visible: root.isUmbriel
                 label: "Middle-click paste"
                 checked: root.val("input", "middle_click_paste", true)
                 onToggled: v => root.setKey("input", "middle_click_paste", v)
             }
             ToggleRow {
+                visible: root.isUmbriel
                 label: "Client window drag"
                 checked: root.val("input", "client_window_drag", true)
                 onToggled: v => root.setKey("input", "client_window_drag", v)
             }
             SegRow {
+                visible: root.isUmbriel
                 label: "Window drag toggle"
                 options: ["none", "floating", "pinned"]
                 currentValue: root.val("input", "window_drag_toggle", "none")
                 onSelected: v => root.setKey("input", "window_drag_toggle", v)
             }
             SegRow {
+                visible: root.isUmbriel
                 label: "Mod + Right double-click"
                 options: ["none", "maximize"]
                 currentValue: root.val("input", "mod_right_double_click", "none")
@@ -1727,6 +1771,7 @@ ColumnLayout {
         SettingCard {
             title: "Keyboard"
             ToggleRow {
+                visible: root.isUmbriel
                 label: "Enable NumLock on connect"
                 checked: root.val("input", "numlock_toggle", false)
                 onToggled: v => root.setKey("input.keyboard", "numlock_toggle", v)
@@ -1744,16 +1789,85 @@ ColumnLayout {
                 onValueChangedRequest: v => root.setKey("input.keyboard", "repeat_rate", Math.round(v))
             }
             SegRow {
+                visible: root.isUmbriel
                 label: "Track keyboard layout"
                 options: ["global", "window"]
                 currentValue: root.val("input", "track_layout", "global")
                 onSelected: v => root.setKey("input.keyboard", "track_layout", v)
+            }
+
+            // labwc ~/.config/labwc/environment XKB fields
+            ColumnLayout {
+                visible: root.supportsXkbEnv
+                Layout.fillWidth: true
+                spacing: 8
+
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "Keyboard layout (~/.config/labwc/environment — reloaded via labwc --reconfigure; some apps may require relogin)"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                }
+
+                Repeater {
+                    model: [
+                        { key: "XKB_DEFAULT_LAYOUT",  field: "xkb_layout",  label: "XKB Layout",  ph: "e.g. us,es or latam" },
+                        { key: "XKB_DEFAULT_VARIANT", field: "xkb_variant", label: "XKB Variant", ph: "e.g. intl (optional)" },
+                        { key: "XKB_DEFAULT_OPTIONS", field: "xkb_options", label: "XKB Options", ph: "e.g. grp:alt_shift_toggle" }
+                    ]
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Text {
+                            Layout.preferredWidth: 110
+                            text: modelData.label
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 32
+                            radius: 10
+                            color: Theme.surfaceContainerHigh
+                            border.width: xkbIn.activeFocus ? 1.5 : 1
+                            border.color: xkbIn.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.4)
+                            TextInput {
+                                id: xkbIn
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: Theme.fgSurface
+                                font.family: Theme.fontMono
+                                font.pixelSize: 11
+                                selectByMouse: true
+                                clip: true
+                                text: String(root.val("input", modelData.field, ""))
+                                onEditingFinished: root.setKey("environment", modelData.key, text.trim())
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: xkbIn.text.length === 0
+                                    text: modelData.ph
+                                    color: Theme.alpha(Theme.fgSurfaceVariant, 0.65)
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
         SettingCard {
             title: "Touchpad"
             ToggleRow {
+                visible: root.isUmbriel
                 label: "Touchpad enabled"
                 checked: root.val("input", "tp_enabled", true)
                 onToggled: v => root.setKey("input.touchpad", "enabled", v)
@@ -1774,17 +1888,32 @@ ColumnLayout {
                 onToggled: v => root.setKey("input.touchpad", "disable_while_typing", v)
             }
             ToggleRow {
+                visible: root.isLabwc
+                label: "Middle-click emulation"
+                checked: root.val("input", "tp_middle_emulation", false)
+                onToggled: v => root.setKey("input.touchpad", "middle_emulation", v)
+            }
+            ToggleRow {
+                visible: root.isLabwc
+                label: "Left-handed"
+                checked: root.val("input", "tp_left_handed", false)
+                onToggled: v => root.setKey("input.touchpad", "left_handed", v)
+            }
+            ToggleRow {
+                visible: root.isUmbriel
                 label: "Disable on external mouse"
                 checked: root.val("input", "tp_disable_ext", false)
                 onToggled: v => root.setKey("input.touchpad", "disable_on_external_mouse", v)
             }
             SegRow {
+                visible: root.isUmbriel
                 label: "Click method"
                 options: ["button_areas", "clickfinger"]
                 currentValue: root.val("input", "tp_click_method", "button_areas")
                 onSelected: v => root.setKey("input.touchpad", "click_method", v)
             }
             SegRow {
+                visible: root.isUmbriel
                 label: "Scroll method"
                 options: ["two_finger", "edge", "none"]
                 currentValue: root.val("input", "tp_scroll_method", "two_finger")
@@ -1805,11 +1934,17 @@ ColumnLayout {
         }
 
         SettingCard {
-            title: "Mouse & Cursor"
+            title: root.isLabwc ? "Mouse" : "Mouse & Cursor"
             ToggleRow {
                 label: "Mouse natural scroll"
                 checked: root.val("input", "mouse_natural_scroll", false)
                 onToggled: v => root.setKey("input.mouse", "natural_scroll", v)
+            }
+            ToggleRow {
+                visible: root.isLabwc
+                label: "Left-handed mouse"
+                checked: root.val("input", "mouse_left_handed", false)
+                onToggled: v => root.setKey("input.mouse", "left_handed", v)
             }
             SegRow {
                 label: "Mouse acceleration"
@@ -1824,17 +1959,20 @@ ColumnLayout {
                 onValueChangedRequest: v => root.setKey("input.mouse", "sensitivity", v)
             }
             StepperRow {
+                visible: root.isUmbriel
                 label: "Cursor size"
                 value: root.val("input", "cursor_size", 24)
                 step: 2; minVal: 12; maxVal: 96; suffix: " px"
                 onValueChangedRequest: v => root.setKey("input.cursor", "size", Math.round(v))
             }
             ToggleRow {
+                visible: root.isUmbriel
                 label: "Hardware cursor"
                 checked: root.val("input", "cursor_hardware", true)
                 onToggled: v => root.setKey("input.cursor", "hardware_cursor", v)
             }
             ToggleRow {
+                visible: root.isUmbriel
                 label: "Hide cursor while typing"
                 checked: root.val("input", "cursor_hide_typing", false)
                 onToggled: v => root.setKey("input.cursor", "hide_when_typing", v)
@@ -1957,7 +2095,9 @@ ColumnLayout {
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         visible: bindActionInput.text.length === 0
-                        text: "Action (e.g. spawn foot, window-close, workspace-next)"
+                        text: root.isLabwc
+                            ? "Action (e.g. Execute expd toggle launcher, Close, ToggleMaximize, GoToDesktop right)"
+                            : "Action (e.g. spawn foot, window-close, workspace-next)"
                         color: Theme.alpha(Theme.fgSurfaceVariant, 0.72)
                         font.family: Theme.fontSans
                         font.pixelSize: 11
@@ -1966,16 +2106,19 @@ ColumnLayout {
             }
 
             ToggleRow {
+                visible: root.supportsBindFlags
                 label: "Repeat while held"
                 checked: root.editingRepeat
                 onToggled: v => root.editingRepeat = v
             }
             ToggleRow {
+                visible: root.supportsBindFlags
                 label: "Allow when locked"
                 checked: root.editingLocked
                 onToggled: v => root.editingLocked = v
             }
             ToggleRow {
+                visible: root.supportsBindFlags
                 label: "Allow when shortcuts inhibited"
                 checked: root.editingInhibited
                 onToggled: v => root.editingInhibited = v
@@ -2154,7 +2297,7 @@ ColumnLayout {
     // ── DISPLAYS ──
     ColumnLayout {
         id: grpOutputs
-        visible: root.searching ? root.groupHasMatch(grpOutputs) : (root.displayedSubTab === "outputs")
+        visible: root.hasSubTab("outputs") && (root.searching ? root.groupHasMatch(grpOutputs) : (root.displayedSubTab === "outputs"))
         Layout.fillWidth: true
         spacing: 12
 
@@ -2371,6 +2514,18 @@ ColumnLayout {
         spacing: 12
 
         SettingCard {
+            baseVisible: root.supportsDesktopCount
+            title: "Workspaces"
+            StepperRow {
+                label: "Number of desktops"
+                value: root.val("general", "desktop_number", 4)
+                step: 1; minVal: 1; maxVal: 12
+                onValueChangedRequest: v => root.setKey("desktops", "number", Math.round(v))
+            }
+        }
+
+        SettingCard {
+            baseVisible: root.isUmbriel
             title: "Compositor Behavior"
             SegRow {
                 label: "Mod key"
