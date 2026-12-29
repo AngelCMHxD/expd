@@ -135,6 +135,7 @@ QtObject {
             if (obj) {
                 created.push(obj);
                 obj.unlockedDone.connect(() => {
+                    if (Core.lockState && Core.lockState.locked) return;
                     shellRoot.lockWins = (shellRoot.lockWins || []).filter(w => w !== obj);
                     obj.destroy();
                     if (shellRoot.lockWins.length === 0) {

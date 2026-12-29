@@ -562,7 +562,7 @@ impl Default for PowerConfig {
         Self {
             battery_warn_threshold: 20,
             idle_lock_sec: 300,
-            idle_lock_grace_sec: 3,
+            idle_lock_grace_sec: 0,
             idle_suspend_sec: 900,
             experimental_lock: false,
             secondary_lock_display: "clock".to_string(),
@@ -684,6 +684,7 @@ impl ShellConfig {
         if cfg.wallpaper.current.is_empty() && cfg.launcher.launch_counts.is_empty() {
             cfg.seed_from_legacy_settings();
         }
+        cfg.power.idle_lock_grace_sec = cfg.power.idle_lock_grace_sec.min(60);
         cfg.bar.normalize_top_bar_sections();
         cfg
     }
@@ -767,6 +768,7 @@ mod tests {
 top_bar_items = ["media", "tray", "keyboard", "notifications", "status"]
 "#;
         let mut cfg: ShellConfig = toml::from_str(old).expect("parse old config");
+        cfg.power.idle_lock_grace_sec = cfg.power.idle_lock_grace_sec.min(60);
         cfg.bar.normalize_top_bar_sections();
         assert_eq!(cfg.bar.top_bar_left, vec!["clock"]);
         assert_eq!(cfg.bar.top_bar_center, vec!["workspaces"]);

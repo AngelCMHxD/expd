@@ -113,6 +113,14 @@ LayerWindow {
             lockAnim.stop();
             unlockAnim.from = root.opacity;
             unlockAnim.restart();
+        } else if (isLocked && (unlocking || unlockAnim.running)) {
+            // Re-locked during the 240ms fade-out: abort unlock immediately so the lock screen stays armed.
+            unlockAnim.stop();
+            unlocking = false;
+            revealStarted = true;
+            root.opacity = 1.0;
+            activeView = true;
+            if (!isSecondary) focusTimer.restart();
         }
     }
 
@@ -838,6 +846,38 @@ LayerWindow {
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: lockWin.submitPassword()
                                 }
+                            }
+                        }
+                    }
+
+                    // Subtle indicator when auto-lock is still in the activity-unlock grace window
+                    Rectangle {
+                        visible: lockWin.inGrace && lockWin.isLocked && !lockWin.unlocking
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredHeight: 24
+                        Layout.preferredWidth: graceHintRow.implicitWidth + 18
+                        radius: 12
+                        color: Theme.alpha(Theme.surfaceContainerHigh, 0.72)
+                        border.width: 1
+                        border.color: Theme.glassBorder
+
+                        RowLayout {
+                            id: graceHintRow
+                            anchors.centerIn: parent
+                            spacing: 6
+
+                            Text {
+                                text: "󰌾"
+                                color: Theme.primary
+                                font.family: Theme.fontMono
+                                font.pixelSize: 11
+                            }
+
+                            Text {
+                                text: "Move mouse or press any key to stay unlocked…"
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
                             }
                         }
                     }

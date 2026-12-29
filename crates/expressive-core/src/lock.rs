@@ -2,9 +2,8 @@ use serde::Serialize;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::process::Stdio;
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::runtime::Handle;
@@ -160,10 +159,38 @@ pub struct LockState {
     pub user: String,
 }
 
+/// Monotonic clock that continues advancing while the system is suspended.
+/// Prevents auto-lock grace windows from freezing across suspend/resume.
+#[cfg(target_os = "linux")]
+pub(crate) fn boottime_now() -> Duration {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
+    if rc == 0 && ts.tv_sec >= 0 && ts.tv_nsec >= 0 {
+        Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+    } else {
+        Duration::ZERO
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn boottime_now() -> Duration {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+struct LockData {
+    state: LockState,
+    /// `CLOCK_BOOTTIME` deadline after which activity unlock is denied.
+    grace_until: Option<Duration>,
+    grace_gen: u64,
+}
+
 struct LockInner {
-    state: Mutex<LockState>,
-    grace_until: Mutex<Option<Instant>>,
-    grace_gen: AtomicU64,
+    data: Mutex<LockData>,
     fprint_child: Mutex<Option<Child>>,
     on_change: Arc<dyn Fn(LockState) + Send + Sync>,
     runtime: Handle,
@@ -172,9 +199,9 @@ struct LockInner {
 impl LockInner {
     fn emit(&self) {
         let snap = self
-            .state
+            .data
             .lock()
-            .map(|g| g.clone())
+            .map(|g| g.state.clone())
             .unwrap_or_default();
         (self.on_change)(snap);
     }
@@ -185,28 +212,33 @@ impl LockInner {
         {
             let _ = c.start_kill();
         }
-        if let Ok(mut st) = self.state.lock() {
-            st.fprint_active = false;
+        if let Ok(mut d) = self.data.lock() {
+            d.state.fprint_active = false;
         }
     }
 
     fn unlock(&self) {
-        self.grace_gen.fetch_add(1, Ordering::SeqCst);
-        if let Ok(mut g) = self.grace_until.lock() {
-            *g = None;
-        }
-        self.stop_fprint();
-        if let Ok(mut st) = self.state.lock() {
-            if !st.locked {
-                return;
+        let changed = if let Ok(mut d) = self.data.lock() {
+            d.grace_gen = d.grace_gen.wrapping_add(1);
+            d.grace_until = None;
+            if !d.state.locked {
+                false
+            } else {
+                d.state.locked = false;
+                d.state.restored = false;
+                d.state.in_grace = false;
+                d.state.authenticating = false;
+                d.state.hint.clear();
+                d.state.error.clear();
+                d.state.is_error = false;
+                true
             }
-            st.locked = false;
-            st.restored = false;
-            st.in_grace = false;
-            st.authenticating = false;
-            st.hint.clear();
-            st.error.clear();
-            st.is_error = false;
+        } else {
+            false
+        };
+        self.stop_fprint();
+        if !changed {
+            return;
         }
         write_lock_state_file(false);
         info!("lock: session unlocked");
@@ -234,7 +266,11 @@ fn spawn_fprint(inner: Arc<LockInner>) {
             return;
         };
         {
-            let is_locked = inner_c.state.lock().map(|s| s.locked).unwrap_or(false);
+            let is_locked = inner_c
+                .data
+                .lock()
+                .map(|d| d.state.locked && !d.state.in_grace)
+                .unwrap_or(false);
             if !is_locked {
                 let _ = child.start_kill();
                 return;
@@ -245,8 +281,8 @@ fn spawn_fprint(inner: Arc<LockInner>) {
                 }
                 *g = Some(child);
             }
-            if let Ok(mut s) = inner_c.state.lock() {
-                s.fprint_active = true;
+            if let Ok(mut d) = inner_c.data.lock() {
+                d.state.fprint_active = true;
             }
             inner_c.emit();
         }
@@ -258,25 +294,25 @@ fn spawn_fprint(inner: Arc<LockInner>) {
                 inner_c.unlock();
                 return;
             } else if lower.contains("verify-no-match") {
-                if let Ok(mut s) = inner_c.state.lock()
-                    && s.locked
+                if let Ok(mut d) = inner_c.data.lock()
+                    && d.state.locked
                 {
-                    s.hint = "Fingerprint not recognized".to_string();
+                    d.state.hint = "Fingerprint not recognized".to_string();
                 }
                 inner_c.emit();
             } else if lower.contains("verify-retry-scan") {
-                if let Ok(mut s) = inner_c.state.lock()
-                    && s.locked
+                if let Ok(mut d) = inner_c.data.lock()
+                    && d.state.locked
                 {
-                    s.hint = "Try scanning again".to_string();
+                    d.state.hint = "Try scanning again".to_string();
                 }
                 inner_c.emit();
             }
         }
 
-        let still_locked = inner_c.state.lock().map(|s| s.locked).unwrap_or(false);
-        if let Ok(mut s) = inner_c.state.lock() {
-            s.fprint_active = false;
+        let still_locked = inner_c.data.lock().map(|d| d.state.locked).unwrap_or(false);
+        if let Ok(mut d) = inner_c.data.lock() {
+            d.state.fprint_active = false;
         }
         if still_locked {
             inner_c.emit();
@@ -302,14 +338,16 @@ impl LockHandle {
     ) -> Arc<Self> {
         let restored = restore_on_boot && read_lock_state_file();
         let inner = Arc::new(LockInner {
-            state: Mutex::new(LockState {
-                locked: restored,
-                restored,
-                user: current_username(),
-                ..Default::default()
+            data: Mutex::new(LockData {
+                state: LockState {
+                    locked: restored,
+                    restored,
+                    user: current_username(),
+                    ..Default::default()
+                },
+                grace_until: None,
+                grace_gen: 0,
             }),
-            grace_until: Mutex::new(None),
-            grace_gen: AtomicU64::new(0),
             fprint_child: Mutex::new(None),
             on_change: Arc::new(on_change),
             runtime: runtime.clone(),
@@ -323,14 +361,18 @@ impl LockHandle {
 
     pub fn snapshot(&self) -> LockState {
         self.inner
-            .state
+            .data
             .lock()
-            .map(|g| g.clone())
+            .map(|g| g.state.clone())
             .unwrap_or_default()
     }
 
     pub fn is_locked(&self) -> bool {
-        self.inner.state.lock().map(|s| s.locked).unwrap_or(false)
+        self.inner
+            .data
+            .lock()
+            .map(|d| d.state.locked)
+            .unwrap_or(false)
     }
 
     pub fn lock(&self) {
@@ -339,65 +381,82 @@ impl LockHandle {
 
     pub fn lock_with_grace(&self, grace: Duration) {
         let in_grace = !grace.is_zero();
-        {
-            let Ok(mut st) = self.inner.state.lock() else {
+        let now = boottime_now();
+        let deadline = in_grace.then(|| now.saturating_add(grace));
+        let (grace_generation, transitioned_hard_lock) = {
+            let Ok(mut d) = self.inner.data.lock() else {
                 return;
             };
-            if st.locked {
-                // If already locked in grace and a hard (manual/suspend) lock arrives, end grace immediately.
-                if !in_grace && st.in_grace {
-                    self.inner.grace_gen.fetch_add(1, Ordering::SeqCst);
-                    if let Ok(mut g) = self.inner.grace_until.lock() {
-                        *g = None;
-                    }
-                    st.in_grace = false;
-                    drop(st);
-                    self.inner.emit();
-                    spawn_fprint(Arc::clone(&self.inner));
+            if d.state.locked {
+                // If already locked in grace and a hard (manual/suspend/fallback) lock arrives,
+                // atomically cancel grace and arm the lock immediately.
+                if !in_grace && (d.state.in_grace || d.grace_until.is_some()) {
+                    d.grace_gen = d.grace_gen.wrapping_add(1);
+                    d.grace_until = None;
+                    d.state.in_grace = false;
+                    (d.grace_gen, true)
+                } else {
+                    return;
                 }
-                return;
-            }
-            st.locked = true;
-            st.restored = false;
-            st.in_grace = in_grace;
-            st.authenticating = false;
-            st.hint.clear();
-            st.error.clear();
-            st.is_error = false;
-            st.user = current_username();
-        }
-        let grace_generation = self.inner.grace_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Ok(mut g) = self.inner.grace_until.lock() {
-            *g = if in_grace {
-                Some(Instant::now() + grace)
             } else {
-                None
-            };
+                d.grace_gen = d.grace_gen.wrapping_add(1);
+                d.grace_until = deadline;
+                d.state.locked = true;
+                d.state.restored = false;
+                d.state.in_grace = in_grace;
+                d.state.authenticating = false;
+                d.state.hint.clear();
+                d.state.error.clear();
+                d.state.is_error = false;
+                d.state.user = current_username();
+                (d.grace_gen, false)
+            }
+        };
+
+        if transitioned_hard_lock {
+            info!("lock: hard lock cancelled active grace period");
+            self.inner.emit();
+            spawn_fprint(Arc::clone(&self.inner));
+            return;
         }
+
         write_lock_state_file(true);
-        if in_grace {
-            info!("lock: session auto-locked with {}s grace period", grace.as_secs());
+        if let Some(until) = deadline {
+            info!(
+                "lock: session auto-locked with {}s grace period",
+                grace.as_secs()
+            );
             self.inner.emit();
             let inner = Arc::clone(&self.inner);
             self.inner.runtime.spawn(async move {
-                tokio::time::sleep(grace).await;
-                if inner.grace_gen.load(Ordering::SeqCst) != grace_generation {
-                    return;
+                loop {
+                    let cur = boottime_now();
+                    if cur >= until {
+                        break;
+                    }
+                    let remaining = until.saturating_sub(cur).min(Duration::from_secs(1));
+                    tokio::time::sleep(remaining).await;
+                    let still_valid = inner
+                        .data
+                        .lock()
+                        .map(|d| d.grace_gen == grace_generation && d.state.locked && d.state.in_grace)
+                        .unwrap_or(false);
+                    if !still_valid {
+                        return;
+                    }
                 }
-                if let Ok(mut g) = inner.grace_until.lock() {
-                    *g = None;
-                }
-                let still_locked = if let Ok(mut st) = inner.state.lock() {
-                    if !st.locked || !st.in_grace {
+                let armed = if let Ok(mut d) = inner.data.lock() {
+                    if d.grace_gen != grace_generation || !d.state.locked || !d.state.in_grace {
                         false
                     } else {
-                        st.in_grace = false;
+                        d.grace_until = None;
+                        d.state.in_grace = false;
                         true
                     }
                 } else {
                     false
                 };
-                if still_locked {
+                if armed {
                     info!("lock: grace period expired; lock is now armed");
                     inner.emit();
                     spawn_fprint(inner);
@@ -410,56 +469,81 @@ impl LockHandle {
         }
     }
 
-    /// Unlocks the session if it was auto-locked and is still within the grace window.
-    /// Returns `true` if unlocked.
+    /// Atomically checks the `CLOCK_BOOTTIME` deadline and transitions from locked-in-grace
+    /// to unlocked under the single lock mutex. If the deadline has passed, disarms grace
+    /// immediately and returns `false`.
     pub fn unlock_if_in_grace(&self) -> bool {
-        let valid_window = self
-            .inner
-            .grace_until
-            .lock()
-            .ok()
-            .and_then(|g| *g)
-            .is_some_and(|until| Instant::now() <= until);
-        if !valid_window {
-            return false;
+        let now = boottime_now();
+        let outcome = {
+            let Ok(mut d) = self.inner.data.lock() else {
+                return false;
+            };
+            if !d.state.locked || !d.state.in_grace || d.state.authenticating {
+                return false;
+            }
+            match d.grace_until {
+                Some(until) if now < until => {
+                    d.grace_gen = d.grace_gen.wrapping_add(1);
+                    d.grace_until = None;
+                    d.state.locked = false;
+                    d.state.restored = false;
+                    d.state.in_grace = false;
+                    d.state.authenticating = false;
+                    d.state.hint.clear();
+                    d.state.error.clear();
+                    d.state.is_error = false;
+                    true
+                }
+                _ => {
+                    d.grace_gen = d.grace_gen.wrapping_add(1);
+                    d.grace_until = None;
+                    d.state.in_grace = false;
+                    false
+                }
+            }
+        };
+
+        if outcome {
+            self.inner.stop_fprint();
+            write_lock_state_file(false);
+            info!("lock: activity detected during grace period; unlocking");
+            self.inner.emit();
+            true
+        } else {
+            self.inner.emit();
+            spawn_fprint(Arc::clone(&self.inner));
+            false
         }
-        let can_unlock = self
-            .inner
-            .state
-            .lock()
-            .map(|st| st.locked && st.in_grace && !st.authenticating)
-            .unwrap_or(false);
-        if !can_unlock {
-            return false;
-        }
-        info!("lock: activity detected during grace period; unlocking");
-        self.inner.unlock();
-        true
     }
 
     pub fn retry_fprint(&self) {
-        let locked = self.inner.state.lock().map(|s| s.locked).unwrap_or(false);
-        if !locked {
-            return;
+        let should_spawn = if let Ok(mut d) = self.inner.data.lock() {
+            if !d.state.locked || d.state.in_grace {
+                false
+            } else {
+                d.state.hint.clear();
+                true
+            }
+        } else {
+            false
+        };
+        if should_spawn {
+            spawn_fprint(Arc::clone(&self.inner));
         }
-        if let Ok(mut s) = self.inner.state.lock() {
-            s.hint.clear();
-        }
-        spawn_fprint(Arc::clone(&self.inner));
     }
 
     pub fn submit_password(&self, password: String) {
         let username = {
-            let Ok(mut st) = self.inner.state.lock() else {
+            let Ok(mut d) = self.inner.data.lock() else {
                 return;
             };
-            if !st.locked || st.authenticating {
+            if !d.state.locked || d.state.authenticating {
                 return;
             }
-            st.authenticating = true;
-            st.error.clear();
-            st.is_error = false;
-            st.user.clone()
+            d.state.authenticating = true;
+            d.state.error.clear();
+            d.state.is_error = false;
+            d.state.user.clone()
         };
         self.inner.emit();
 
@@ -478,25 +562,93 @@ impl LockHandle {
                     inner.unlock();
                 }
                 Ok(false) => {
-                    if let Ok(mut st) = inner.state.lock() {
-                        st.authenticating = false;
-                        st.error = "Wrong password".to_string();
-                        st.is_error = true;
-                        st.shake_tick = st.shake_tick.wrapping_add(1);
+                    if let Ok(mut d) = inner.data.lock() {
+                        d.state.authenticating = false;
+                        d.state.error = "Wrong password".to_string();
+                        d.state.is_error = true;
+                        d.state.shake_tick = d.state.shake_tick.wrapping_add(1);
                     }
                     inner.emit();
                 }
                 Err(err) => {
                     warn!("lock: PAM error: {err}");
-                    if let Ok(mut st) = inner.state.lock() {
-                        st.authenticating = false;
-                        st.error = "Authentication error".to_string();
-                        st.is_error = true;
-                        st.shake_tick = st.shake_tick.wrapping_add(1);
+                    if let Ok(mut d) = inner.data.lock() {
+                        d.state.authenticating = false;
+                        d.state.error = "Authentication error".to_string();
+                        d.state.is_error = true;
+                        d.state.shake_tick = d.state.shake_tick.wrapping_add(1);
                     }
                     inner.emit();
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_handle(rt: &Handle) -> Arc<LockHandle> {
+        LockHandle::spawn(rt, false, |_| {})
+    }
+
+    #[test]
+    fn boottime_now_is_monotonic() {
+        let a = boottime_now();
+        std::thread::sleep(Duration::from_millis(5));
+        let b = boottime_now();
+        assert!(b >= a);
+    }
+
+    #[test]
+    fn grace_unlock_succeeds_before_deadline() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let h = test_handle(rt.handle());
+        h.lock_with_grace(Duration::from_secs(5));
+        assert!(h.snapshot().locked);
+        assert!(h.snapshot().in_grace);
+        assert!(h.unlock_if_in_grace());
+        assert!(!h.snapshot().locked);
+        assert!(!h.snapshot().in_grace);
+    }
+
+    #[test]
+    fn grace_unlock_fails_after_expiry() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let h = test_handle(rt.handle());
+        h.lock_with_grace(Duration::from_millis(25));
+        assert!(h.snapshot().in_grace);
+        std::thread::sleep(Duration::from_millis(45));
+        assert!(!h.unlock_if_in_grace());
+        let snap = h.snapshot();
+        assert!(snap.locked);
+        assert!(!snap.in_grace);
+    }
+
+    #[test]
+    fn hard_lock_cancels_active_grace() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let h = test_handle(rt.handle());
+        h.lock_with_grace(Duration::from_secs(10));
+        assert!(h.snapshot().in_grace);
+        h.lock();
+        let snap = h.snapshot();
+        assert!(snap.locked);
+        assert!(!snap.in_grace);
+        assert!(!h.unlock_if_in_grace());
+        assert!(h.snapshot().locked);
     }
 }

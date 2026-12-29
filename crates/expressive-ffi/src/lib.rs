@@ -765,8 +765,8 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
                 on_lock: Arc::new(move || {
                     let grace_sec = cfg_lock
                         .lock()
-                        .map(|c| c.power.idle_lock_grace_sec)
-                        .unwrap_or(3);
+                        .map(|c| c.power.idle_lock_grace_sec.min(60))
+                        .unwrap_or(0);
                     trigger_session_lock_parts_with_grace(
                         &cfg_lock,
                         &locking_lock,
@@ -775,7 +775,8 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
                     );
                 }),
                 on_resume: Arc::new(move || {
-                    lock_resume.unlock_if_in_grace();
+                    // Grace cancellation is driven by LockScreen.qml's jitter-guarded activity path.
+                    let _ = &lock_resume;
                 }),
                 on_suspend: Arc::new(move || {
                     let was_locked =
@@ -4533,7 +4534,8 @@ fn trigger_session_lock_parts_with_grace(
                 let ok = expressive_core::session_lock::run_ext_session_lock();
                 locking_flag.store(false, Ordering::SeqCst);
                 if !ok {
-                    fallback_lock.lock_with_grace(grace);
+                    // Never reopen grace on ext-session-lock-v1 fallback.
+                    fallback_lock.lock_with_grace(std::time::Duration::ZERO);
                 }
             });
         if spawned.is_err() {
