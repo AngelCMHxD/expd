@@ -679,7 +679,7 @@ impl UpdatesHandle {
             st.detail_text.clear();
         });
 
-        let (selected, fork_switch, repo_opt, default_branch) = {
+        let (selected, fork_switch, repo_opt, default_branch, known_behind, has_prebuilt_cached) = {
             let st = self.state_lock.lock().unwrap();
             let br = st
                 .forks
@@ -693,10 +693,13 @@ impl UpdatesHandle {
                 st.fork_switch_required,
                 initial_repo_opt,
                 br,
+                st.commits_behind,
+                st.has_prebuilt_release,
             )
         };
 
-        // Decide whether to download a prebuilt binary or build from source.
+        // Decide whether to download a prebuilt binary, rebuild the local checkout directly,
+        // or pull remote updates and build from source.
         // If no local git repo exists and no prebuilt release binary is available on the selected fork,
         // automatically clone into the managed source directory (~/.local/share/expd/src) so switching
         // forks and updating is completely plug-and-play.
@@ -706,7 +709,16 @@ impl UpdatesHandle {
             .map(|s| s.running_from_local_repo)
             .unwrap_or(false);
         let prefer_prebuilt = !snap.updates.dev_mode && !running_from_local;
-        if prefer_prebuilt
+        let local_rebuild_only = should_run_local_rebuild_only(
+            manual,
+            fork_switch,
+            known_behind,
+            repo_opt.is_some(),
+            prefer_prebuilt && has_prebuilt_cached,
+        );
+
+        if !local_rebuild_only
+            && prefer_prebuilt
             && let Some((tag, asset_url, asset_name)) = find_prebuilt_release_asset(&selected)
         {
             if self.apply_prebuilt_release(&selected, &tag, &asset_url, &asset_name) {
@@ -731,10 +743,41 @@ impl UpdatesHandle {
             }
         };
 
-        // Never overwrite uncommitted changes!
+        // Pure local rebuild (manual click when not switching forks and no remote commits to pull):
+        // never run git fetch/merge/reset and never reject unpushed commits or uncommitted edits.
+        if local_rebuild_only {
+            let build_dir = repo.join("build");
+            (self.toast)(
+                "Rebuilding expd",
+                "Compiling your local checkout (local commits and changes preserved)…",
+            );
+            if !self.run_progress_build(&repo, &build_dir) {
+                self.fail_update("Build failed. Check compiler logs.", true);
+                return;
+            }
+            self.reset_bg_retry();
+            let restart_exe = self.sync_installed_binary(&repo, &build_dir, true);
+            self.update_state(|st| {
+                let refreshed = inspect_local_state(&snap, st.clone());
+                *st = refreshed;
+                st.busy = false;
+                st.stage = "restarting".into();
+                st.progress = 1.0;
+                st.status_text = "Local build complete — restarting shell…".into();
+                st.detail_text.clear();
+            });
+            info!(
+                "updater: local rebuild complete; restarting via {}",
+                restart_exe.display()
+            );
+            restart_self(&restart_exe);
+            return;
+        }
+
+        // Never overwrite uncommitted changes when pulling or switching forks!
         if !freshly_cloned && is_repo_dirty(&repo) {
             self.fail_update(
-                "Local repo has uncommitted changes. Commit or stash them before updating.",
+                "Local repo has uncommitted changes. Commit or stash them before pulling remote updates.",
                 manual,
             );
             return;
@@ -845,12 +888,16 @@ impl UpdatesHandle {
 
             if ahead > 0 && !force_switch {
                 self.record_bg_failure(manual, target_commit.clone());
-                self.fail_update(
-                    &format!(
-                        "Local branch has {ahead} unpushed commit(s). Push or confirm force switch before changing source."
-                    ),
-                    manual,
-                );
+                let msg = if fork_switch {
+                    format!(
+                        "Local branch has {ahead} unpushed commit(s). Push or use Force switch to change source."
+                    )
+                } else {
+                    format!(
+                        "Local branch diverged ({ahead} local, {behind} remote commit(s)). Merge or rebase in git before pulling."
+                    )
+                };
+                self.fail_update(&msg, manual);
                 return;
             }
 
@@ -1621,6 +1668,16 @@ fn should_prompt_system_install(manual: bool) -> bool {
     manual
 }
 
+fn should_run_local_rebuild_only(
+    manual: bool,
+    fork_switch: bool,
+    known_behind: usize,
+    repo_detected: bool,
+    use_prebuilt_release: bool,
+) -> bool {
+    manual && !fork_switch && known_behind == 0 && repo_detected && !use_prebuilt_release
+}
+
 fn should_compile_after_fetch(
     already_needs_compile: bool,
     behind: usize,
@@ -2167,6 +2224,16 @@ mod tests {
     fn prompts_system_install_only_on_manual_update() {
         assert!(!should_prompt_system_install(false));
         assert!(should_prompt_system_install(true));
+    }
+
+    #[test]
+    fn runs_local_rebuild_only_for_manual_non_fork_zero_behind_source_repos() {
+        assert!(should_run_local_rebuild_only(true, false, 0, true, false));
+        assert!(!should_run_local_rebuild_only(false, false, 0, true, false));
+        assert!(!should_run_local_rebuild_only(true, true, 0, true, false));
+        assert!(!should_run_local_rebuild_only(true, false, 2, true, false));
+        assert!(!should_run_local_rebuild_only(true, false, 0, false, false));
+        assert!(!should_run_local_rebuild_only(true, false, 0, true, true));
     }
 
     #[test]

@@ -283,44 +283,37 @@ ColumnLayout {
                 }
             }
 
-            // Primary Update / Switch / Rebuild CTA
+            // Primary Update / Switch / Local Rebuild CTA
             Rectangle {
-                readonly property bool isUpToDateLocal: !root.updBusy
-                    && !root.forkSwitchRequired
-                    && root.commitsBehind === 0
-                    && root.repoDetected
-                    && root.runningFromLocal
-                readonly property bool isActionable: !root.updBusy && !isUpToDateLocal
+                readonly property bool preferSource: root.devMode || root.runningFromLocal || !root.hasPrebuiltRelease
                 readonly property bool isProminent: root.forkSwitchRequired || root.commitsBehind > 0
                 readonly property string ctaLabel: root.updBusy
                     ? "Working…"
                     : (root.forkSwitchRequired
                         ? "Switch & Update"
                         : (root.commitsBehind > 0
-                            ? ((root.devMode || root.runningFromLocal || !root.hasPrebuiltRelease) ? "Update & Build" : "Download Update")
+                            ? (preferSource ? "Update & Build" : "Download Update")
                             : (!root.repoDetected
-                                ? ((root.hasPrebuiltRelease && !root.devMode) ? "Reinstall Release" : "Clone & Build")
-                                : (root.runningFromLocal
-                                    ? "Up to date"
-                                    : (root.installPrefix.length > 0 ? "Rebuild & Install" : "Rebuild & Link")))))
+                                ? (preferSource ? "Clone & Build" : "Reinstall Release")
+                                : (!preferSource
+                                    ? "Reinstall Release"
+                                    : (root.runningFromLocal
+                                        ? "Rebuild local"
+                                        : (root.installPrefix.length > 0 ? "Rebuild & Install" : "Rebuild & Link"))))))
                 Layout.preferredWidth: pullBuildTxt.implicitWidth + 20
                 Layout.preferredHeight: 28
                 radius: 14
-                opacity: isActionable ? 1.0 : 0.55
-                color: !isActionable
-                    ? Theme.surfaceContainerHigh
-                    : (isProminent
-                        ? Theme.primary
-                        : (pullBuildM.containsMouse ? Theme.primary : Theme.primaryContainer))
+                opacity: root.updBusy ? 0.55 : 1.0
+                color: isProminent
+                    ? Theme.primary
+                    : (pullBuildM.containsMouse ? Theme.primary : Theme.primaryContainer)
                 Text {
                     id: pullBuildTxt
                     anchors.centerIn: parent
                     text: parent.ctaLabel
-                    color: !parent.isActionable
-                        ? Theme.fgSurfaceVariant
-                        : ((parent.isProminent || pullBuildM.containsMouse)
-                            ? Theme.fgPrimary
-                            : Theme.fgPrimaryContainer)
+                    color: (parent.isProminent || pullBuildM.containsMouse)
+                        ? Theme.fgPrimary
+                        : Theme.fgPrimaryContainer
                     font.family: Theme.fontSans
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
@@ -328,7 +321,7 @@ ColumnLayout {
                 MouseArea {
                     id: pullBuildM
                     anchors.fill: parent
-                    enabled: parent.isActionable
+                    enabled: !root.updBusy
                     hoverEnabled: true
                     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: {
