@@ -1,5 +1,4 @@
 use std::os::fd::{AsFd, AsRawFd};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tracing::{info, warn};
@@ -22,37 +21,10 @@ enum NotifyKind {
     Suspend,
 }
 
-fn trigger_lock() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = Command::new(exe)
-            .arg("lock")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        return;
-    }
-    let _ = Command::new("loginctl")
-        .arg("lock-session")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-}
-
-fn trigger_suspend() {
-    let _ = std::thread::Builder::new()
-        .name("idle-suspend".into())
-        .spawn(|| {
-            trigger_lock();
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            let _ = Command::new("systemctl")
-                .arg("suspend")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
-        });
+pub struct IdleCallbacks {
+    pub on_lock: Arc<dyn Fn() + Send + Sync>,
+    pub on_resume: Arc<dyn Fn() + Send + Sync>,
+    pub on_suspend: Arc<dyn Fn() + Send + Sync>,
 }
 
 struct IdleWlState {
@@ -61,6 +33,7 @@ struct IdleWlState {
     lock_notif: Option<ExtIdleNotificationV1>,
     suspend_notif: Option<ExtIdleNotificationV1>,
     timeouts: IdleTimeouts,
+    callbacks: IdleCallbacks,
 }
 
 impl IdleWlState {
@@ -137,23 +110,34 @@ impl Dispatch<ExtIdleNotifierV1, ()> for IdleWlState {
 
 impl Dispatch<ExtIdleNotificationV1, NotifyKind> for IdleWlState {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         _: &ExtIdleNotificationV1,
         event: ext_idle_notification_v1::Event,
         kind: &NotifyKind,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if matches!(event, ext_idle_notification_v1::Event::Idled) {
-            match kind {
-                NotifyKind::Lock => trigger_lock(),
-                NotifyKind::Suspend => trigger_suspend(),
+        match event {
+            ext_idle_notification_v1::Event::Idled => match kind {
+                NotifyKind::Lock => (state.callbacks.on_lock)(),
+                NotifyKind::Suspend => (state.callbacks.on_suspend)(),
+            },
+            ext_idle_notification_v1::Event::Resumed => {
+                if matches!(kind, NotifyKind::Lock) {
+                    (state.callbacks.on_resume)();
+                }
             }
+            _ => {}
         }
     }
 }
 
-fn run_wayland_loop(wake_rd: i32, desired: Arc<Mutex<IdleTimeouts>>, stop: Arc<AtomicBool>) {
+fn run_wayland_loop(
+    wake_rd: i32,
+    desired: Arc<Mutex<IdleTimeouts>>,
+    stop: Arc<AtomicBool>,
+    callbacks: IdleCallbacks,
+) {
     let conn = match Connection::connect_to_env() {
         Ok(c) => c,
         Err(err) => {
@@ -178,6 +162,7 @@ fn run_wayland_loop(wake_rd: i32, desired: Arc<Mutex<IdleTimeouts>>, stop: Arc<A
         lock_notif: None,
         suspend_notif: None,
         timeouts: initial,
+        callbacks,
     };
 
     if let Err(err) = eq.roundtrip(&mut state) {
@@ -256,7 +241,12 @@ impl Drop for IdleHandle {
 }
 
 impl IdleHandle {
-    pub fn spawn(side_by_side: bool, lock_sec: u32, suspend_sec: u32) -> Arc<Self> {
+    pub fn spawn(
+        side_by_side: bool,
+        lock_sec: u32,
+        suspend_sec: u32,
+        callbacks: IdleCallbacks,
+    ) -> Arc<Self> {
         let mut fds = [0i32; 2];
         let pipe_ok =
             unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == 0;
@@ -279,7 +269,7 @@ impl IdleHandle {
             let _ = std::thread::Builder::new()
                 .name("idle-notify".into())
                 .spawn(move || {
-                    run_wayland_loop(wake_rd, desired_t, stop_t);
+                    run_wayland_loop(wake_rd, desired_t, stop_t, callbacks);
                     if wake_rd >= 0 {
                         unsafe { libc::close(wake_rd) };
                     }

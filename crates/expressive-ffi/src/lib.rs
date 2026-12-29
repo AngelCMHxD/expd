@@ -224,6 +224,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "desktopWidgets": c.desktop.widgets,
         "batteryWarnThreshold": c.power.battery_warn_threshold,
         "idleLockSec": c.power.idle_lock_sec,
+        "idleLockGraceSec": c.power.idle_lock_grace_sec,
         "idleSuspendSec": c.power.idle_suspend_sec,
         "experimentalLock": c.power.experimental_lock,
         "secondaryLockDisplay": c.power.secondary_lock_display,
@@ -694,11 +695,8 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         })
     };
     let emoji_handle = expressive_core::emoji::EmojiHandle::new();
-    let idle_handle = expressive_core::idle::IdleHandle::spawn(
-        side_by_side,
-        cfg.power.idle_lock_sec,
-        cfg.power.idle_suspend_sec,
-    );
+    let initial_idle_lock_sec = cfg.power.idle_lock_sec;
+    let initial_idle_suspend_sec = cfg.power.idle_suspend_sec;
     if !side_by_side {
         let boot_dark = cfg.appearance.dark_mode;
         h.spawn(async move {
@@ -776,6 +774,48 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
             trigger_session_lock_parts(&cfg_sleep, &locking_sleep, &lock_sleep)
         });
     }
+    let idle_handle = {
+        let cfg_lock = Arc::clone(&cfg_arc);
+        let locking_lock = Arc::clone(&session_locking);
+        let lock_idle = Arc::clone(&lock_handle);
+        let lock_resume = Arc::clone(&lock_handle);
+        let cfg_suspend = Arc::clone(&cfg_arc);
+        let locking_suspend = Arc::clone(&session_locking);
+        let lock_suspend = Arc::clone(&lock_handle);
+        let h_suspend = h.clone();
+        expressive_core::idle::IdleHandle::spawn(
+            side_by_side,
+            initial_idle_lock_sec,
+            initial_idle_suspend_sec,
+            expressive_core::idle::IdleCallbacks {
+                on_lock: Arc::new(move || {
+                    let grace_sec = cfg_lock
+                        .lock()
+                        .map(|c| c.power.idle_lock_grace_sec)
+                        .unwrap_or(3);
+                    trigger_session_lock_parts_with_grace(
+                        &cfg_lock,
+                        &locking_lock,
+                        &lock_idle,
+                        std::time::Duration::from_secs(grace_sec as u64),
+                    );
+                }),
+                on_resume: Arc::new(move || {
+                    lock_resume.unlock_if_in_grace();
+                }),
+                on_suspend: Arc::new(move || {
+                    let was_locked =
+                        trigger_session_lock_parts(&cfg_suspend, &locking_suspend, &lock_suspend);
+                    h_suspend.spawn(async move {
+                        if !was_locked {
+                            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                        }
+                        let _ = logind::suspend_system().await;
+                    });
+                }),
+            },
+        )
+    };
 
     // Palette watcher
     {
@@ -3127,6 +3167,9 @@ pub extern "C" fn es_core_dispatch(
                     c.power.idle_lock_sec = v as u32;
                     idle_dirty = true;
                 }
+                if let Some(v) = payload.get("idleLockGraceSec").and_then(Value::as_u64) {
+                    c.power.idle_lock_grace_sec = (v as u32).min(60);
+                }
                 if let Some(v) = payload.get("idleSuspendSec").and_then(Value::as_u64) {
                     c.power.idle_suspend_sec = v as u32;
                     idle_dirty = true;
@@ -4410,6 +4453,9 @@ pub extern "C" fn es_core_dispatch(
         "lock.retryFprint" => {
             core.lock.retry_fprint();
         }
+        "lock.graceActivity" => {
+            core.lock.unlock_if_in_grace();
+        }
         "session.suspend" => {
             let was_locked = trigger_session_lock(core);
             h.spawn(async move {
@@ -4495,13 +4541,22 @@ fn trigger_session_lock_parts(
     session_locking: &Arc<AtomicBool>,
     lock: &Arc<expressive_core::lock::LockHandle>,
 ) -> bool {
+    trigger_session_lock_parts_with_grace(cfg, session_locking, lock, std::time::Duration::ZERO)
+}
+
+fn trigger_session_lock_parts_with_grace(
+    cfg: &Arc<Mutex<ShellConfig>>,
+    session_locking: &Arc<AtomicBool>,
+    lock: &Arc<expressive_core::lock::LockHandle>,
+    grace: std::time::Duration,
+) -> bool {
     let was_locked = lock.is_locked() || session_locking.load(Ordering::SeqCst);
     let use_experimental = cfg
         .lock()
         .map(|c| c.power.experimental_lock)
         .unwrap_or(false);
     if !use_experimental {
-        lock.lock();
+        lock.lock_with_grace(grace);
     } else if session_locking
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
@@ -4514,12 +4569,12 @@ fn trigger_session_lock_parts(
                 let ok = expressive_core::session_lock::run_ext_session_lock();
                 locking_flag.store(false, Ordering::SeqCst);
                 if !ok {
-                    fallback_lock.lock();
+                    fallback_lock.lock_with_grace(grace);
                 }
             });
         if spawned.is_err() {
             session_locking.store(false, Ordering::SeqCst);
-            lock.lock();
+            lock.lock_with_grace(grace);
         }
     }
     was_locked

@@ -2,7 +2,9 @@ use serde::Serialize;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::process::Stdio;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::runtime::Handle;
@@ -148,6 +150,7 @@ fn read_lock_state_file() -> bool {
 pub struct LockState {
     pub locked: bool,
     pub restored: bool,
+    pub in_grace: bool,
     pub authenticating: bool,
     pub fprint_active: bool,
     pub hint: String,
@@ -159,6 +162,8 @@ pub struct LockState {
 
 struct LockInner {
     state: Mutex<LockState>,
+    grace_until: Mutex<Option<Instant>>,
+    grace_gen: AtomicU64,
     fprint_child: Mutex<Option<Child>>,
     on_change: Arc<dyn Fn(LockState) + Send + Sync>,
     runtime: Handle,
@@ -186,6 +191,10 @@ impl LockInner {
     }
 
     fn unlock(&self) {
+        self.grace_gen.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut g) = self.grace_until.lock() {
+            *g = None;
+        }
         self.stop_fprint();
         if let Ok(mut st) = self.state.lock() {
             if !st.locked {
@@ -193,6 +202,7 @@ impl LockInner {
             }
             st.locked = false;
             st.restored = false;
+            st.in_grace = false;
             st.authenticating = false;
             st.hint.clear();
             st.error.clear();
@@ -298,6 +308,8 @@ impl LockHandle {
                 user: current_username(),
                 ..Default::default()
             }),
+            grace_until: Mutex::new(None),
+            grace_gen: AtomicU64::new(0),
             fprint_child: Mutex::new(None),
             on_change: Arc::new(on_change),
             runtime: runtime.clone(),
@@ -322,25 +334,107 @@ impl LockHandle {
     }
 
     pub fn lock(&self) {
+        self.lock_with_grace(Duration::ZERO);
+    }
+
+    pub fn lock_with_grace(&self, grace: Duration) {
+        let in_grace = !grace.is_zero();
         {
             let Ok(mut st) = self.inner.state.lock() else {
                 return;
             };
             if st.locked {
+                // If already locked in grace and a hard (manual/suspend) lock arrives, end grace immediately.
+                if !in_grace && st.in_grace {
+                    self.inner.grace_gen.fetch_add(1, Ordering::SeqCst);
+                    if let Ok(mut g) = self.inner.grace_until.lock() {
+                        *g = None;
+                    }
+                    st.in_grace = false;
+                    drop(st);
+                    self.inner.emit();
+                    spawn_fprint(Arc::clone(&self.inner));
+                }
                 return;
             }
             st.locked = true;
             st.restored = false;
+            st.in_grace = in_grace;
             st.authenticating = false;
             st.hint.clear();
             st.error.clear();
             st.is_error = false;
             st.user = current_username();
         }
+        let grace_generation = self.inner.grace_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Ok(mut g) = self.inner.grace_until.lock() {
+            *g = if in_grace {
+                Some(Instant::now() + grace)
+            } else {
+                None
+            };
+        }
         write_lock_state_file(true);
-        info!("lock: session locked");
-        self.inner.emit();
-        spawn_fprint(Arc::clone(&self.inner));
+        if in_grace {
+            info!("lock: session auto-locked with {}s grace period", grace.as_secs());
+            self.inner.emit();
+            let inner = Arc::clone(&self.inner);
+            self.inner.runtime.spawn(async move {
+                tokio::time::sleep(grace).await;
+                if inner.grace_gen.load(Ordering::SeqCst) != grace_generation {
+                    return;
+                }
+                if let Ok(mut g) = inner.grace_until.lock() {
+                    *g = None;
+                }
+                let still_locked = if let Ok(mut st) = inner.state.lock() {
+                    if !st.locked || !st.in_grace {
+                        false
+                    } else {
+                        st.in_grace = false;
+                        true
+                    }
+                } else {
+                    false
+                };
+                if still_locked {
+                    info!("lock: grace period expired; lock is now armed");
+                    inner.emit();
+                    spawn_fprint(inner);
+                }
+            });
+        } else {
+            info!("lock: session locked");
+            self.inner.emit();
+            spawn_fprint(Arc::clone(&self.inner));
+        }
+    }
+
+    /// Unlocks the session if it was auto-locked and is still within the grace window.
+    /// Returns `true` if unlocked.
+    pub fn unlock_if_in_grace(&self) -> bool {
+        let valid_window = self
+            .inner
+            .grace_until
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|until| Instant::now() <= until);
+        if !valid_window {
+            return false;
+        }
+        let can_unlock = self
+            .inner
+            .state
+            .lock()
+            .map(|st| st.locked && st.in_grace && !st.authenticating)
+            .unwrap_or(false);
+        if !can_unlock {
+            return false;
+        }
+        info!("lock: activity detected during grace period; unlocking");
+        self.inner.unlock();
+        true
     }
 
     pub fn retry_fprint(&self) {
