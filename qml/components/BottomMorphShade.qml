@@ -80,8 +80,30 @@ LayerWindow {
         }
     }
 
+    property bool _closedEmitted: false
+
+    function finishClose() {
+        if (_closedEmitted || activeOverlay.length > 0) return;
+        _closedEmitted = true;
+        openTrigger.stop();
+        closeGuardTimer.stop();
+        layerVisible = false;
+        closedDone();
+    }
+
+    Timer {
+        id: closeGuardTimer
+        interval: 260
+        onTriggered: {
+            if (botWin.activeOverlay === "") {
+                botWin.finishClose();
+            }
+        }
+    }
+
     onActiveOverlayChanged: {
         if (activeOverlay.length > 0) {
+            closeGuardTimer.stop();
             const wasOpen = renderedOverlay.length > 0 && card.state === "open";
             if (activeOverlay === "wallpapers") {
                 Core.dispatch("wallpaper.refresh", {});
@@ -113,9 +135,9 @@ LayerWindow {
             if (card.state === "open") {
                 Core.playSound("panelCollapse", 0);
                 card.state = "closed";
+                closeGuardTimer.restart();
             } else {
-                card.state = "closed";
-                Qt.callLater(botWin.closedDone);
+                Qt.callLater(botWin.finishClose);
             }
         }
     }
@@ -223,7 +245,7 @@ LayerWindow {
                         ScriptAction {
                             script: {
                                 if (botWin.activeOverlay === "") {
-                                    botWin.closedDone();
+                                    botWin.finishClose();
                                 }
                             }
                         }

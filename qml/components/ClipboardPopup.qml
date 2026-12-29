@@ -17,7 +17,7 @@ LayerWindow {
     anchorRight: true
     exclusiveZone: -1
     layer: "overlay"
-    keyboardFocus: "exclusive"
+    keyboardFocus: closing ? "none" : "exclusive"
     scope: "expressive-clipboard"
 
     property string query: ""
@@ -43,12 +43,29 @@ LayerWindow {
         clipList.positionViewAtBeginning();
     }
 
+    property bool _closedEmitted: false
+
+    function finishClose() {
+        if (_closedEmitted) return;
+        _closedEmitted = true;
+        closeGuardTimer.stop();
+        layerVisible = false;
+        closedDone();
+    }
+
+    Timer {
+        id: closeGuardTimer
+        interval: 260
+        onTriggered: clipWin.finishClose()
+    }
+
     function closeAnimated() {
         if (closing) return;
         closing = true;
         Core.playSound("panelCollapse", 0);
         openAnim.stop();
         closeAnim.restart();
+        closeGuardTimer.restart();
     }
 
     function pickCurrent() {
@@ -99,7 +116,7 @@ LayerWindow {
             NumberAnimation { target: cardTranslate; property: "y"; to: -14; duration: 120; easing.type: Easing.InCubic }
         }
         ScriptAction {
-            script: clipWin.closedDone()
+            script: clipWin.finishClose()
         }
     }
 

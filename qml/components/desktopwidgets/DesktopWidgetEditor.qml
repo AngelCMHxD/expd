@@ -32,12 +32,14 @@ LayerWindow {
         for (const pid in items) {
             const rec = items[pid];
             if (!rec || rec.status !== "ok" || !rec.widgetSlots) continue;
+            const rawIcon = String(rec.icon || "");
+            const glyphIcon = (rawIcon.length > 0 && !rawIcon.startsWith("file://")) ? rawIcon : "󰏗";
             for (let i = 0; i < rec.widgetSlots.length; i++) {
                 const ws = rec.widgetSlots[i];
                 out.push({
                     type: "plugin:" + pid + ":" + String(ws.id || ""),
                     label: String(ws.name || ws.id || pid),
-                    icon: "󰏗"
+                    icon: glyphIcon
                 });
             }
         }

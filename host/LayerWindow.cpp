@@ -266,7 +266,7 @@ void LayerWindow::applyLayerShell()
         return;
     }
 
-    LayerShellQt::Window::Anchors anchors = LayerShellQt::Window::AnchorNone;
+    LayerShellQt::Window::Anchors anchors = {};
     if (m_anchorTop)
         anchors |= LayerShellQt::Window::AnchorTop;
     if (m_anchorBottom)
@@ -306,7 +306,11 @@ void LayerWindow::applyLayerShell()
         for (QScreen *s : QGuiApplication::screens()) {
             if (s && s->name() == m_targetScreenName) {
                 if (screen() != s) setScreen(s);
-                lsw->setScreen(s);
+                [](auto *w, QScreen *scr) {
+                    if constexpr (requires { w->setScreen(scr); }) {
+                        w->setScreen(scr);
+                    }
+                }(lsw, s);
                 break;
             }
         }
@@ -314,7 +318,11 @@ void LayerWindow::applyLayerShell()
 
     const int desiredW = (m_anchorLeft && m_anchorRight) ? 0 : qMax(1, width());
     const int desiredH = (m_anchorTop && m_anchorBottom) ? 0 : qMax(1, height());
-    lsw->setDesiredSize(QSize(desiredW, desiredH));
+    [](auto *w, const QSize &sz) {
+        if constexpr (requires { w->setDesiredSize(sz); }) {
+            w->setDesiredSize(sz);
+        }
+    }(lsw, QSize(desiredW, desiredH));
 }
 
 void LayerWindow::applyMask()

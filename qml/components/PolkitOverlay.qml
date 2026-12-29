@@ -44,14 +44,41 @@ LayerWindow {
         Core.dispatch("polkit.cancel", {});
     }
 
+    property bool _closedEmitted: false
+
+    function finishClose() {
+        if (_closedEmitted || isActive) return;
+        _closedEmitted = true;
+        closeGuardTimer.stop();
+        layerVisible = false;
+        closedDone();
+    }
+
+    Timer {
+        id: closeGuardTimer
+        interval: 260
+        onTriggered: {
+            if (!polkitWin.isActive) {
+                polkitWin.finishClose();
+            }
+        }
+    }
+
     onIsActiveChanged: {
-        if (!isActive && !closeAnim.running) {
+        if (!isActive) {
             openAnim.stop();
-            closeAnim.restart();
+            if (!closeAnim.running) closeAnim.restart();
+            closeGuardTimer.restart();
+        } else {
+            closeGuardTimer.stop();
         }
     }
 
     Component.onCompleted: {
+        if (!isActive) {
+            Qt.callLater(polkitWin.finishClose);
+            return;
+        }
         backdrop.opacity = 0.0;
         card.scale = 0.88;
         card.opacity = 0.0;
@@ -80,7 +107,7 @@ LayerWindow {
             NumberAnimation { target: card; property: "scale"; to: 0.86; duration: 130; easing.type: Easing.InCubic }
         }
         ScriptAction {
-            script: polkitWin.closedDone()
+            script: polkitWin.finishClose()
         }
     }
 

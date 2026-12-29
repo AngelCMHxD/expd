@@ -40,6 +40,7 @@ class ShellBridge : public QObject
     Q_PROPERTY(QVariantMap emojiResults READ emojiResults NOTIFY emojiResultsChanged)
     Q_PROPERTY(QVariantMap lockState READ lockState NOTIFY lockStateChanged)
     Q_PROPERTY(QVariantMap plugins READ plugins NOTIFY pluginsChanged)
+    Q_PROPERTY(QVariantMap pluginCatalog READ pluginCatalog NOTIFY pluginCatalogChanged)
     Q_PROPERTY(QVariantMap sounds READ sounds NOTIFY soundsChanged)
     Q_PROPERTY(int iconThemeRev READ iconThemeRev NOTIFY iconThemeRevChanged)
     Q_PROPERTY(QString systemIconTheme READ systemIconTheme CONSTANT)
@@ -85,6 +86,7 @@ public:
     QVariantMap emojiResults() const { return m_emojiResults; }
     QVariantMap lockState() const { return m_lockState; }
     QVariantMap plugins() const { return m_plugins; }
+    QVariantMap pluginCatalog() const { return m_pluginCatalog; }
     QVariantMap sounds() const { return m_sounds; }
     int iconThemeRev() const { return m_iconThemeRev; }
     QString systemIconTheme() const { return m_systemIconTheme; }
@@ -136,11 +138,14 @@ signals:
     void emojiResultsChanged();
     void lockStateChanged();
     void pluginsChanged();
+    void pluginCatalogChanged();
     void soundsChanged();
     void iconThemeRevChanged();
 
     void ipcCommand(const QString &command);
     void pluginIpcEvent(const QString &pluginId, const QString &command, const QStringList &args);
+    void pluginRunResult(const QString &runId, const QString &pluginId, bool ok, int exitCode, const QString &stdoutText, const QString &stderrText);
+    void pluginHttpResult(const QString &reqId, const QString &pluginId, bool ok, int status, const QString &body, const QString &error);
     void clearQmlCacheRequested();
     void toastEvent(const QVariantMap &event);
     void trayMenuReady(const QVariantMap &menu);
@@ -195,6 +200,7 @@ private:
     QVariantMap m_emojiResults;
     QVariantMap m_lockState;
     QVariantMap m_plugins;
+    QVariantMap m_pluginCatalog;
     QVariantMap m_sounds;
     QImage m_frozenFrame;
     QRect m_virtualBounds;

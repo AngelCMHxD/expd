@@ -159,9 +159,31 @@ LayerWindow {
         }
     }
 
+    property bool _closedEmitted: false
+
+    function finishClose() {
+        if (_closedEmitted || activeShade.length > 0) return;
+        _closedEmitted = true;
+        openTrigger.stop();
+        closeGuardTimer.stop();
+        layerVisible = false;
+        closedDone();
+    }
+
+    Timer {
+        id: closeGuardTimer
+        interval: 260
+        onTriggered: {
+            if (shadeWin.activeShade === "") {
+                shadeWin.finishClose();
+            }
+        }
+    }
+
     onActiveShadeChanged: {
         hideTooltip(null, true);
         if (activeShade.length > 0) {
+            closeGuardTimer.stop();
             const wasOpen = renderedShade.length > 0 && card.state === "open";
             const nextIsPlugin = isPluginShade(activeShade);
             const prevIsPlugin = isPluginShade(renderedShade);
@@ -215,9 +237,9 @@ LayerWindow {
             if (card.state === "open") {
                 Core.playSound("panelCollapse", 0);
                 card.state = "closed";
+                closeGuardTimer.restart();
             } else {
-                card.state = "closed";
-                Qt.callLater(shadeWin.closedDone);
+                Qt.callLater(shadeWin.finishClose);
             }
         }
     }
@@ -383,7 +405,7 @@ LayerWindow {
                         ScriptAction {
                             script: {
                                 if (shadeWin.activeShade === "") {
-                                    shadeWin.closedDone();
+                                    shadeWin.finishClose();
                                 }
                             }
                         }
@@ -520,7 +542,7 @@ LayerWindow {
         Rectangle {
             id: floatingTooltip
             z: 99
-            readonly property bool shown: shadeWin.activeTooltipText.length > 0 && shadeWin.activeShade === "qs"
+            readonly property bool shown: shadeWin.activeTooltipText.length > 0 && (shadeWin.activeShade === "qs" || shadeWin.isPluginShade(shadeWin.activeShade))
             visible: opacity > 0.01
             opacity: shown ? 1.0 : 0.0
             scale: shown ? 1.0 : 0.88

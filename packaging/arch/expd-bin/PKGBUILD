@@ -1,0 +1,43 @@
+# Maintainer: AngelCMHxD
+pkgname=expd-bin
+pkgver=2.0.0
+pkgrel=1
+pkgdesc='Lightweight Wayland desktop shell built with Rust and Qt6/QML (prebuilt binary)'
+arch=('x86_64')
+url='https://github.com/AngelCMHxD/expd'
+license=('MIT')
+depends=(
+    'qt6-base'
+    'qt6-declarative'
+    'qt6-svg'
+    'layer-shell-qt'
+    'pipewire'
+    'libpulse'
+    'pam'
+    'libxkbcommon'
+)
+optdepends=(
+    'awww: animated wallpaper daemon support'
+    'fprintd: fingerprint unlock support'
+    'gnome-online-accounts: Google Calendar sync'
+    'gnome-online-accounts-gtk: account login UI for Calendar sync'
+    'polkit: authentication agent support'
+    'power-profiles-daemon: power profile switching'
+)
+provides=('expd')
+conflicts=('expd' 'expd-git')
+source=("expd-v${pkgver}-arch-x86_64.tar.gz::https://github.com/AngelCMHxD/expd/releases/download/v${pkgver}/expd-v${pkgver}-arch-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cd "expd-v${pkgver}-arch-x86_64"
+    install -Dm755 expd "${pkgdir}/usr/bin/expd"
+    install -dm755 "${pkgdir}/usr/share/expd"
+    cp -r qml "${pkgdir}/usr/share/expd/qml"
+    install -Dm644 completions/expd.bash "${pkgdir}/usr/share/bash-completion/completions/expd"
+    install -Dm644 completions/_expd "${pkgdir}/usr/share/zsh/site-functions/_expd"
+    install -Dm644 completions/expd.fish "${pkgdir}/usr/share/fish/vendor_completions.d/expd.fish"
+    if [ -f LICENSE ]; then
+        install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    fi
+}
