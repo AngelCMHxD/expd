@@ -31,8 +31,14 @@ Window {
         win.closedDone();
     }
 
-    Component.onCompleted: Qt.callLater(win.ensureActiveTabVisible)
-    onTabsChanged: Qt.callLater(win.ensureActiveTabVisible)
+    Component.onCompleted: Qt.callLater(() => {
+        win.validateActiveTab();
+        win.ensureActiveTabVisible();
+    })
+    onTabsChanged: Qt.callLater(() => {
+        win.validateActiveTab();
+        win.ensureActiveTabVisible();
+    })
 
     readonly property bool hasCompositor: Boolean(Core.compositor && Core.compositor.available)
     readonly property bool hasDisplays: Boolean(Core.displays && Core.displays.available) || hasCompositor
@@ -519,6 +525,32 @@ Window {
         }
         Qt.callLater(win.ensureActiveTabVisible);
         pageFade.restart();
+    }
+
+    function validateActiveTab() {
+        for (let i = 0; i < tabs.length; i++) {
+            if (tabs[i].id === activeTab) return;
+        }
+        if (activeTab.startsWith("plugin:")) {
+            if (Core.plugins && Core.plugins.items !== undefined) {
+                activeTab = "plugins";
+            }
+            return;
+        }
+        if (activeTab === "compositor") {
+            if (Core.compositor && Core.compositor.available !== undefined) {
+                activeTab = "general";
+            }
+            return;
+        }
+        if (activeTab === "displays") {
+            if (Core.displays && Core.displays.available !== undefined
+                && Core.compositor && Core.compositor.available !== undefined) {
+                activeTab = "general";
+            }
+            return;
+        }
+        activeTab = "general";
     }
 
     function ensureActiveTabVisible() {

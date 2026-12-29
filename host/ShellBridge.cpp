@@ -24,6 +24,9 @@
 #ifdef __linux__
 #include <malloc.h>
 #endif
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 #include <algorithm>
 #include <cmath>
 
@@ -38,8 +41,14 @@ static QString settingsLastTabPath()
 static QString settingsReopenMarkerPath()
 {
     const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
-    return (runtime.isEmpty() ? QStringLiteral("/tmp") : runtime)
-        + QStringLiteral("/expd-reopen-settings");
+    if (!runtime.isEmpty()) {
+        return runtime + QStringLiteral("/expd-reopen-settings");
+    }
+#ifdef Q_OS_UNIX
+    return QStringLiteral("/tmp/expd-reopen-settings-%1").arg(static_cast<qulonglong>(::getuid()));
+#else
+    return QStringLiteral("/tmp/expd-reopen-settings");
+#endif
 }
 
 ShellBridge::ShellBridge(bool sideBySide, bool replace, QObject *parent)
