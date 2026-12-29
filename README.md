@@ -29,19 +29,25 @@ Source PKGBUILDs are also available for the tagged release (`packaging/arch/expd
 
 ### Build from source
 
-```sh
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
-cmake --build build
-sudo cmake --install build
-```
-
-For a user-local install (no `sudo`):
+For a user-local install (recommended for development and in-app **Dev mode / Auto-compile**, since updates stay user-owned and never need root/`pkexec`):
 
 ```sh
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/.local"
 cmake --build build
 cmake --install build
 ```
+
+Alternatively, you can build without installing and symlink `$HOME/.local/bin/expd -> "$PWD/build/expd"` (the binary automatically resolves `qml/` and helper scripts relative to the build directory).
+
+For a system-wide install (requires `sudo` / `pkexec` to update):
+
+```sh
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build
+sudo cmake --install build
+```
+
+> Avoid keeping duplicate `expd` binaries in both a system directory (`/usr/local/bin/expd` or `/usr/bin/expd`) and `~/.local/bin/expd` — system directories usually appear earlier in `PATH` and will shadow local builds.
 
 ### Optional dependencies
 

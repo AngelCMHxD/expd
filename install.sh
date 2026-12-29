@@ -335,6 +335,17 @@ case ":${PATH}:" in
         ;;
 esac
 
+# Warn if another `expd` binary earlier in PATH shadows this installation
+RESOLVED_EXPD="$(command -v expd 2>/dev/null || true)"
+if [ -n "$RESOLVED_EXPD" ]; then
+    INSTALLED_REAL="$(readlink -f "${PREFIX}/bin/expd" 2>/dev/null || printf '%s' "${PREFIX}/bin/expd")"
+    RESOLVED_REAL="$(readlink -f "$RESOLVED_EXPD" 2>/dev/null || printf '%s' "$RESOLVED_EXPD")"
+    if [ "$RESOLVED_REAL" != "$INSTALLED_REAL" ]; then
+        warn "Another expd binary at ${RESOLVED_EXPD} shadows ${PREFIX}/bin/expd in PATH."
+        warn "Remove ${RESOLVED_EXPD} or place ${PREFIX}/bin earlier in PATH so 'expd' runs this install."
+    fi
+fi
+
 case ":${PATH}:" in
     *":${BIN_DIR}:"*)
         printf '\n%sRun `expd` to start, or `expd --help` to see all commands.%s\n' "$C_DIM" "$C_RESET"
