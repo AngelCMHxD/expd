@@ -21,6 +21,7 @@ LayerWindow {
     readonly property var st: Core.lockState || ({})
     readonly property bool isLocked: Boolean(st.locked)
     readonly property bool isRestored: Boolean(st.restored)
+    readonly property bool inGrace: Boolean(st.inGrace)
     readonly property bool authenticating: Boolean(st.authenticating)
     readonly property bool fprintActive: Boolean(st.fprintActive)
     readonly property string hint: String(st.hint || "")
@@ -181,6 +182,37 @@ LayerWindow {
         id: root
         anchors.fill: parent
         opacity: 0.0
+
+        // Grace-period input catcher: any real mouse movement, click, or scroll
+        // cancels auto-lock during the grace window, then disappears completely.
+        MouseArea {
+            id: graceCatcher
+            anchors.fill: parent
+            z: 999
+            visible: lockWin.inGrace && lockWin.isLocked && !lockWin.unlocking
+            hoverEnabled: true
+            acceptedButtons: Qt.AllButtons
+            property real initX: -1
+            property real initY: -1
+            onVisibleChanged: {
+                initX = -1;
+                initY = -1;
+            }
+            onPositionChanged: mouse => {
+                if (initX < 0) {
+                    initX = mouse.x;
+                    initY = mouse.y;
+                    return;
+                }
+                const dx = mouse.x - initX;
+                const dy = mouse.y - initY;
+                if (dx * dx + dy * dy >= 16) {
+                    Core.dispatch("lock.graceActivity", {});
+                }
+            }
+            onPressed: Core.dispatch("lock.graceActivity", {})
+            onWheel: Core.dispatch("lock.graceActivity", {})
+        }
 
         // Solid black backdrop for secondary "black" mode
         Rectangle {
@@ -608,6 +640,12 @@ LayerWindow {
                                         }
                                     }
 
+                                    Keys.onPressed: event => {
+                                        if (lockWin.inGrace) {
+                                            event.accepted = true;
+                                            Core.dispatch("lock.graceActivity", {});
+                                        }
+                                    }
                                     Keys.onReturnPressed: lockWin.submitPassword()
                                     Keys.onEnterPressed: lockWin.submitPassword()
                                     Keys.onTabPressed: event => {

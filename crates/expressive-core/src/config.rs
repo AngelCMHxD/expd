@@ -222,6 +222,7 @@ pub struct ScreenshotsConfig {
 pub struct PowerConfig {
     pub battery_warn_threshold: u32,
     pub idle_lock_sec: u32,
+    pub idle_lock_grace_sec: u32,
     pub idle_suspend_sec: u32,
     pub experimental_lock: bool,
     /// What to display on secondary monitors while locked: "clock", "wallpaper", "mirror", or "black".
@@ -561,6 +562,7 @@ impl Default for PowerConfig {
         Self {
             battery_warn_threshold: 20,
             idle_lock_sec: 300,
+            idle_lock_grace_sec: 3,
             idle_suspend_sec: 900,
             experimental_lock: false,
             secondary_lock_display: "clock".to_string(),
