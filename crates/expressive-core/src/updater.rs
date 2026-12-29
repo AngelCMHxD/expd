@@ -11,6 +11,55 @@ use tracing::{info, warn};
 use crate::config::ShellConfig;
 
 pub const UPSTREAM_REPO: &str = "AngelCMHxD/expd";
+const BG_BASE_INTERVAL_SECS: u64 = 180;
+const BG_MAX_BACKOFF_SECS: u64 = 3600;
+
+#[derive(Debug, Default, Clone)]
+struct BackgroundRetryState {
+    consecutive_failures: u32,
+    next_allowed_at: Option<Instant>,
+    last_failed_target_commit: Option<String>,
+}
+
+impl BackgroundRetryState {
+    fn backoff_duration(consecutive_failures: u32) -> Duration {
+        let shift = consecutive_failures.min(5);
+        let secs = BG_BASE_INTERVAL_SECS
+            .saturating_mul(1u64 << shift)
+            .min(BG_MAX_BACKOFF_SECS);
+        Duration::from_secs(secs)
+    }
+
+    fn should_wait(&self, now: Instant) -> bool {
+        self.next_allowed_at.is_some_and(|t| now < t)
+    }
+
+    fn is_failed_commit(&self, sha: &str) -> bool {
+        !sha.is_empty()
+            && self
+                .last_failed_target_commit
+                .as_deref()
+                .is_some_and(|s| s == sha)
+    }
+
+    fn record_failure(&mut self, now: Instant, target_commit: Option<String>) -> Duration {
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        let delay = Self::backoff_duration(self.consecutive_failures);
+        self.next_allowed_at = Some(now + delay);
+        if let Some(sha) = target_commit
+            && !sha.is_empty()
+        {
+            self.last_failed_target_commit = Some(sha);
+        }
+        delay
+    }
+
+    fn reset(&mut self) {
+        self.consecutive_failures = 0;
+        self.next_allowed_at = None;
+        self.last_failed_target_commit = None;
+    }
+}
 
 pub type ToastFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
@@ -117,7 +166,7 @@ pub struct UpdatesHandle {
     cfg: Arc<Mutex<ShellConfig>>,
     toast: ToastFn,
     in_progress: Arc<AtomicBool>,
-    system_install_declined: Arc<AtomicBool>,
+    bg_retry: Arc<Mutex<BackgroundRetryState>>,
 }
 
 impl UpdatesHandle {
@@ -134,7 +183,7 @@ impl UpdatesHandle {
             cfg,
             toast,
             in_progress: Arc::new(AtomicBool::new(false)),
-            system_install_declined: Arc::new(AtomicBool::new(false)),
+            bg_retry: Arc::new(Mutex::new(BackgroundRetryState::default())),
         });
 
         // Background auto-updater & initial fork/update check
@@ -146,13 +195,21 @@ impl UpdatesHandle {
                 bg.fetch_forks_sync();
                 bg.check_updates_sync(false);
                 loop {
-                    std::thread::sleep(Duration::from_secs(180));
+                    std::thread::sleep(Duration::from_secs(BG_BASE_INTERVAL_SECS));
                     let (dev_mode, auto_compile) = bg
                         .cfg
                         .lock()
                         .map(|c| (c.updates.dev_mode, c.updates.auto_compile))
                         .unwrap_or((false, false));
                     if dev_mode && auto_compile {
+                        if bg
+                            .bg_retry
+                            .lock()
+                            .map(|r| r.should_wait(Instant::now()))
+                            .unwrap_or(false)
+                        {
+                            continue;
+                        }
                         // Never auto-switch forks in background; only pull same-source updates.
                         let switch_req = bg
                             .state_lock
@@ -179,10 +236,36 @@ impl UpdatesHandle {
 
     pub fn refresh_local(&self) {
         let snap = self.cfg.lock().map(|c| c.clone()).unwrap_or_default();
+        let mut source_changed = false;
         self.update_state(|st| {
+            let prev_source = st.selected_source.clone();
             let next = inspect_local_state(&snap, st.clone());
+            source_changed = !prev_source.eq_ignore_ascii_case(&next.selected_source);
             *st = next;
         });
+        if source_changed {
+            self.reset_bg_retry();
+        }
+    }
+
+    fn reset_bg_retry(&self) {
+        if let Ok(mut retry) = self.bg_retry.lock() {
+            retry.reset();
+        }
+    }
+
+    fn record_bg_failure(&self, manual: bool, target_commit: Option<String>) {
+        if manual {
+            return;
+        }
+        if let Ok(mut retry) = self.bg_retry.lock() {
+            let delay = retry.record_failure(Instant::now(), target_commit);
+            warn!(
+                "updater: background auto-update failed (attempt {}); backing off for {}s",
+                retry.consecutive_failures,
+                delay.as_secs()
+            );
+        }
     }
 
     pub fn fetch_forks_async(self: &Arc<Self>) {
@@ -394,6 +477,9 @@ impl UpdatesHandle {
         if self.in_progress.load(Ordering::SeqCst) {
             return;
         }
+        if manual {
+            self.reset_bg_retry();
+        }
         let snap = self.cfg.lock().map(|c| c.clone()).unwrap_or_default();
         self.update_state(|st| {
             let refreshed = inspect_local_state(&snap, st.clone());
@@ -525,6 +611,33 @@ impl UpdatesHandle {
         let _guard = ResetGuard(Arc::clone(&self.in_progress));
 
         let snap = self.cfg.lock().map(|c| c.clone()).unwrap_or_default();
+        if manual {
+            self.reset_bg_retry();
+        }
+
+        // In background auto-compile mode, silently skip when no local repo exists or the
+        // working tree is dirty so we never auto-clone unexpectedly or flicker the UI every 3m.
+        let initial_repo_opt = resolve_repo_dir(&snap);
+        if !manual {
+            match initial_repo_opt.as_ref() {
+                None => {
+                    self.update_state(|st| {
+                        let refreshed = inspect_local_state(&snap, st.clone());
+                        *st = refreshed;
+                    });
+                    return;
+                }
+                Some(repo) if is_repo_dirty(repo) => {
+                    self.update_state(|st| {
+                        let refreshed = inspect_local_state(&snap, st.clone());
+                        *st = refreshed;
+                    });
+                    return;
+                }
+                Some(_) => {}
+            }
+        }
+
         self.update_state(|st| {
             let refreshed = inspect_local_state(&snap, st.clone());
             *st = refreshed;
@@ -548,7 +661,7 @@ impl UpdatesHandle {
             (
                 st.selected_source.clone(),
                 st.fork_switch_required,
-                resolve_repo_dir(&snap),
+                initial_repo_opt,
                 br,
             )
         };
@@ -598,6 +711,7 @@ impl UpdatesHandle {
         }
 
         let mut behind = 0usize;
+        let mut target_commit: Option<String> = None;
         let mut needs_compile = freshly_cloned
             || fork_switch
             || !repo.join("build").join("expd").exists();
@@ -620,6 +734,7 @@ impl UpdatesHandle {
                 Ok(out) if out.status.success() => {}
                 Ok(out) => {
                     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    self.record_bg_failure(manual, None);
                     self.fail_update(
                         if err.is_empty() {
                             "git fetch failed."
@@ -631,10 +746,13 @@ impl UpdatesHandle {
                     return;
                 }
                 Err(err) => {
+                    self.record_bg_failure(manual, None);
                     self.fail_update(&format!("git fetch failed: {err}"), manual);
                     return;
                 }
             }
+
+            target_commit = git_output(&repo, &["rev-parse", "FETCH_HEAD"]);
 
             let counts = git_output(
                 &repo,
@@ -651,6 +769,7 @@ impl UpdatesHandle {
             behind = counts.1;
 
             if !fork_switch && behind == 0 && (running_from_local || !manual) {
+                self.reset_bg_retry();
                 self.update_state(|st| {
                     st.busy = false;
                     st.stage = "done".into();
@@ -674,7 +793,28 @@ impl UpdatesHandle {
                 return;
             }
 
+            if !manual
+                && let Some(ref sha) = target_commit
+                && self
+                    .bg_retry
+                    .lock()
+                    .map(|r| r.is_failed_commit(sha))
+                    .unwrap_or(false)
+            {
+                self.update_state(|st| {
+                    st.busy = false;
+                    st.stage = "idle".into();
+                    st.progress = 0.0;
+                    st.commits_behind = behind;
+                    st.commits_ahead = ahead;
+                    st.update_available = behind > 0;
+                    st.detail_text.clear();
+                });
+                return;
+            }
+
             if ahead > 0 && !force_switch {
+                self.record_bg_failure(manual, target_commit.clone());
                 self.fail_update(
                     &format!(
                         "Local branch has {ahead} unpushed commit(s). Push or confirm force switch before changing source."
@@ -686,12 +826,13 @@ impl UpdatesHandle {
 
             let changed_files =
                 git_output(&repo, &["diff", "--name-only", "HEAD..FETCH_HEAD"]).unwrap_or_default();
-            if changed_files.lines().any(|f| {
-                f.starts_with("crates/")
-                    || f.starts_with("host/")
-                    || f == "CMakeLists.txt"
-                    || f.starts_with("Cargo.")
-            }) {
+            if should_compile_after_fetch(
+                needs_compile,
+                behind,
+                manual,
+                running_from_local,
+                &changed_files,
+            ) {
                 needs_compile = true;
             }
 
@@ -712,6 +853,7 @@ impl UpdatesHandle {
                     .unwrap_or(false)
             };
             if !git_ok {
+                self.record_bg_failure(manual, target_commit.clone());
                 self.fail_update("Failed to apply git update (branch diverged).", manual);
                 return;
             }
@@ -729,15 +871,20 @@ impl UpdatesHandle {
                 );
             }
             if !self.run_progress_build(&repo, &build_dir) {
+                self.record_bg_failure(manual, target_commit.clone());
                 self.fail_update("Build failed. Check compiler logs.", manual);
                 return;
             }
         } else {
-            (self.toast)(
-                "Updating expd",
-                &format!("Pulled {behind} QML commit(s) from {selected} — reloading…"),
-            );
+            let msg = if behind > 0 {
+                format!("Pulled {behind} QML commit(s) from {selected} — reloading…")
+            } else {
+                format!("Reloading expd from {selected}…")
+            };
+            (self.toast)("Updating expd", &msg);
         }
+
+        self.reset_bg_retry();
 
         // Install/sync the updated binary back into the active installation path when not running
         // directly from `<repo>/build/expd` (e.g. ~/.local/bin/expd symlink or system /usr/bin/expd).
@@ -864,12 +1011,11 @@ impl UpdatesHandle {
         }
 
         // Case 3: Running from a system prefix (e.g. /usr/bin/expd or /usr/local/bin/expd) ->
-        // only prompt `pkexec cmake --install` during an explicit manual update, and stop asking
-        // for the rest of the session if the user declines or authentication fails.
-        // Background auto-updates fall back directly to linking ~/.local/bin/expd without polkit.
+        // only prompt `pkexec cmake --install` during an explicit manual update.
+        // Background auto-updates never invoke polkit and fall back directly to linking
+        // ~/.local/bin/expd -> <repo>/build/expd. Explicit manual retries may prompt again.
         if let Some(prefix) = install_prefix_for_exe(&cur_exe) {
-            let declined = self.system_install_declined.load(Ordering::SeqCst);
-            if should_prompt_system_install(manual, declined) {
+            if should_prompt_system_install(manual) {
                 self.update_state(|st| {
                     st.stage = "installing".into();
                     st.progress = 0.96;
@@ -888,24 +1034,27 @@ impl UpdatesHandle {
                     .map(|s| s.success())
                     .unwrap_or(false);
                 if installed {
-                    self.system_install_declined.store(false, Ordering::SeqCst);
                     info!(
                         "updater: installed updated build into {}",
                         prefix.display()
                     );
                     return cur_exe;
                 }
-                self.system_install_declined.store(true, Ordering::SeqCst);
                 warn!(
-                    "updater: system install to {} was skipped or cancelled; using local build",
+                    "updater: system install to {} was skipped or cancelled; switching to local build",
                     prefix.display()
+                );
+                (self.toast)(
+                    "Updater",
+                    &format!(
+                        "System install to {} was skipped — switching to local build (~/.local/bin/expd).",
+                        prefix.display()
+                    ),
                 );
             } else {
                 warn!(
-                    "updater: skipping pkexec install to {} (manual={}, declined={}); using local build",
-                    prefix.display(),
-                    manual,
-                    declined
+                    "updater: skipping pkexec install to {} during background update; switching to local build",
+                    prefix.display()
                 );
             }
         }
@@ -1438,8 +1587,31 @@ fn replace_with_symlink(target: &Path, link_path: &Path) -> bool {
     }
 }
 
-fn should_prompt_system_install(manual: bool, declined_this_session: bool) -> bool {
-    manual && !declined_this_session
+fn should_prompt_system_install(manual: bool) -> bool {
+    manual
+}
+
+fn should_compile_after_fetch(
+    already_needs_compile: bool,
+    behind: usize,
+    manual: bool,
+    running_from_local: bool,
+    changed_files: &str,
+) -> bool {
+    if already_needs_compile {
+        return true;
+    }
+    // Manual rebuild/sync from a system install at behind == 0 must run an incremental build
+    // so we never reinstall a stale `build/expd` or show "Pulled 0 QML commit(s)".
+    if manual && behind == 0 && !running_from_local {
+        return true;
+    }
+    changed_files.lines().any(|f| {
+        f.starts_with("crates/")
+            || f.starts_with("host/")
+            || f == "CMakeLists.txt"
+            || f.starts_with("Cargo.")
+    })
 }
 
 fn install_prefix_for_exe(exe: &Path) -> Option<PathBuf> {
@@ -1668,6 +1840,7 @@ fn restart_self(exe: &Path) {
     } else {
         std::env::current_exe().unwrap_or_else(|_| PathBuf::from("expd"))
     };
+    let side_by_side = std::env::args().any(|a| a == "--side-by-side");
 
     #[cfg(target_os = "linux")]
     {
@@ -1692,10 +1865,11 @@ fn restart_self(exe: &Path) {
                 run.arg(format!("--setenv={key}={val}"));
             }
         }
-        run.arg("--")
-            .arg(&bin)
-            .arg("--replace")
-            .stdin(Stdio::null())
+        run.arg("--").arg(&bin).arg("--replace");
+        if side_by_side {
+            run.arg("--side-by-side");
+        }
+        run.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         if let Ok(st) = run.status()
@@ -1706,8 +1880,11 @@ fn restart_self(exe: &Path) {
     }
 
     let mut cmd = Command::new(&bin);
-    cmd.arg("--replace")
-        .stdin(Stdio::null())
+    cmd.arg("--replace");
+    if side_by_side {
+        cmd.arg("--side-by-side");
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(unix)]
@@ -1812,10 +1989,59 @@ mod tests {
     }
 
     #[test]
-    fn prompts_system_install_only_on_manual_update_until_declined() {
-        assert!(!should_prompt_system_install(false, false));
-        assert!(!should_prompt_system_install(false, true));
-        assert!(should_prompt_system_install(true, false));
-        assert!(!should_prompt_system_install(true, true));
+    fn prompts_system_install_only_on_manual_update() {
+        assert!(!should_prompt_system_install(false));
+        assert!(should_prompt_system_install(true));
+    }
+
+    #[test]
+    fn compiles_on_manual_system_rebuild_even_at_zero_behind() {
+        assert!(should_compile_after_fetch(false, 0, true, false, ""));
+        assert!(!should_compile_after_fetch(false, 0, false, false, ""));
+        assert!(!should_compile_after_fetch(
+            false,
+            2,
+            false,
+            true,
+            "qml/Shell.qml\n"
+        ));
+        assert!(should_compile_after_fetch(
+            false,
+            1,
+            false,
+            true,
+            "crates/expressive-core/src/updater.rs\n"
+        ));
+    }
+
+    #[test]
+    fn background_retry_backoff_and_failed_commit_skip() {
+        let mut retry = BackgroundRetryState::default();
+        let t0 = Instant::now();
+        assert!(!retry.should_wait(t0));
+        assert!(!retry.is_failed_commit("deadbeef"));
+
+        let d1 = retry.record_failure(t0, Some("deadbeef".into()));
+        assert_eq!(d1, Duration::from_secs(360));
+        assert!(retry.should_wait(t0 + Duration::from_secs(180)));
+        assert!(!retry.should_wait(t0 + Duration::from_secs(360)));
+        assert!(retry.is_failed_commit("deadbeef"));
+        assert!(!retry.is_failed_commit("cafebabe"));
+
+        let d2 = retry.record_failure(t0, None);
+        assert_eq!(d2, Duration::from_secs(720));
+        assert!(retry.is_failed_commit("deadbeef"));
+
+        for _ in 0..8 {
+            retry.record_failure(t0, None);
+        }
+        assert_eq!(
+            BackgroundRetryState::backoff_duration(retry.consecutive_failures),
+            Duration::from_secs(BG_MAX_BACKOFF_SECS)
+        );
+
+        retry.reset();
+        assert!(!retry.should_wait(t0));
+        assert!(!retry.is_failed_commit("deadbeef"));
     }
 }
