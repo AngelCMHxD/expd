@@ -386,3 +386,176 @@ pub fn sync_system_color_scheme(dark_mode: bool) {
     sync_xsettingsd(&gtk_theme);
     info!("system_theme: synced system color scheme to {mode_str}");
 }
+
+fn format_cursor_env_conf(theme: &str, size: u32) -> String {
+    let theme = theme.trim();
+    let size = size.clamp(16, 64);
+    let mut lines = vec!["# Managed by expd".to_string()];
+    if !theme.is_empty() {
+        lines.push(format!("XCURSOR_THEME={theme}"));
+    }
+    lines.push(format!("XCURSOR_SIZE={size}"));
+    lines.join("\n") + "\n"
+}
+
+fn sync_cursor_gsettings(theme: &str, size: u32) {
+    if !has_bin("gsettings") {
+        return;
+    }
+
+    if !theme.is_empty()
+        && let Ok(out) = Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "cursor-theme"])
+            .stderr(Stdio::null())
+            .output()
+        && out.status.success()
+    {
+        let cur = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .trim_matches(|c| c == '\'' || c == '"')
+            .to_string();
+        if cur != theme {
+            let _ = Command::new("gsettings")
+                .args(["set", "org.gnome.desktop.interface", "cursor-theme", theme])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    let size_str = size.to_string();
+    if let Ok(out) = Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "cursor-size"])
+        .stderr(Stdio::null())
+        .output()
+        && out.status.success()
+    {
+        let cur = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if cur != size_str {
+            let _ = Command::new("gsettings")
+                .args([
+                    "set",
+                    "org.gnome.desktop.interface",
+                    "cursor-size",
+                    &size_str,
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+fn sync_cursor_files(home: &Path, cfg: &Path, theme: &str, size: u32) {
+    let theme = theme.trim();
+    let size = size.clamp(16, 64);
+    let size_str = size.to_string();
+
+    let mut gtk_updates: Vec<(&str, String)> = vec![("gtk-cursor-theme-size", size_str)];
+    if !theme.is_empty() {
+        gtk_updates.insert(0, ("gtk-cursor-theme-name", theme.to_string()));
+    }
+    for gtk_dir in ["gtk-3.0", "gtk-4.0"] {
+        let ini_path = cfg.join(gtk_dir).join("settings.ini");
+        update_ini_section(&ini_path, "Settings", &gtk_updates, true);
+    }
+
+    if !theme.is_empty() {
+        let default_index = home.join(".icons/default/index.theme");
+        update_ini_section(
+            &default_index,
+            "Icon Theme",
+            &[("Inherits", theme.to_string())],
+            true,
+        );
+    }
+
+    let env_path = cfg.join("environment.d/90-cursor.conf");
+    let env_content = format_cursor_env_conf(theme, size);
+    let existing = std::fs::read_to_string(&env_path).ok();
+    if existing.as_deref() != Some(env_content.as_str()) {
+        let _ = atomic_write(&env_path, &env_content);
+    }
+}
+
+/// Propagate cursor theme and size across gsettings, GTK 3/4 settings.ini,
+/// `~/.icons/default/index.theme`, and `~/.config/environment.d/90-cursor.conf`.
+/// When `theme` is empty ("System default"), existing theme keys are preserved
+/// instead of writing invalid empty values.
+pub fn sync_cursor_theme(theme: &str, size: u32) {
+    let theme = theme.trim();
+    let size = size.clamp(16, 64);
+    sync_cursor_gsettings(theme, size);
+    sync_cursor_files(&home_dir(), &config_dir(), theme, size);
+    info!(
+        "system_theme: synced cursor (theme={}, size={size})",
+        if theme.is_empty() {
+            "<system default>"
+        } else {
+            theme
+        }
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_env_conf_handles_named_and_default_theme() {
+        let named = format_cursor_env_conf("Bibata-Modern-Classic", 32);
+        assert!(named.contains("XCURSOR_THEME=Bibata-Modern-Classic\n"));
+        assert!(named.contains("XCURSOR_SIZE=32\n"));
+
+        let default = format_cursor_env_conf("", 24);
+        assert!(!default.contains("XCURSOR_THEME="));
+        assert!(default.contains("XCURSOR_SIZE=24\n"));
+
+        let clamped = format_cursor_env_conf("Adwaita", 128);
+        assert!(clamped.contains("XCURSOR_SIZE=64\n"));
+    }
+
+    #[test]
+    fn sync_cursor_files_writes_safely_and_skips_empty_theme() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("expd-cursor-test-{uniq}"));
+        let home = base.join("home");
+        let cfg = base.join("config");
+
+        sync_cursor_files(&home, &cfg, "breeze", 32);
+
+        let gtk3 = std::fs::read_to_string(cfg.join("gtk-3.0/settings.ini")).unwrap();
+        assert!(gtk3.contains("[Settings]"));
+        assert!(gtk3.contains("gtk-cursor-theme-name=breeze"));
+        assert!(gtk3.contains("gtk-cursor-theme-size=32"));
+
+        let gtk4 = std::fs::read_to_string(cfg.join("gtk-4.0/settings.ini")).unwrap();
+        assert!(gtk4.contains("gtk-cursor-theme-name=breeze"));
+        assert!(gtk4.contains("gtk-cursor-theme-size=32"));
+
+        let default_idx = std::fs::read_to_string(home.join(".icons/default/index.theme")).unwrap();
+        assert!(default_idx.contains("[Icon Theme]"));
+        assert!(default_idx.contains("Inherits=breeze"));
+
+        let env_conf = std::fs::read_to_string(cfg.join("environment.d/90-cursor.conf")).unwrap();
+        assert!(env_conf.contains("XCURSOR_THEME=breeze"));
+        assert!(env_conf.contains("XCURSOR_SIZE=32"));
+
+        // Switching to empty theme updates size without clobbering theme with empty values
+        sync_cursor_files(&home, &cfg, "", 24);
+        let gtk3_after = std::fs::read_to_string(cfg.join("gtk-3.0/settings.ini")).unwrap();
+        assert!(gtk3_after.contains("gtk-cursor-theme-name=breeze"));
+        assert!(gtk3_after.contains("gtk-cursor-theme-size=24"));
+        let default_after =
+            std::fs::read_to_string(home.join(".icons/default/index.theme")).unwrap();
+        assert!(default_after.contains("Inherits=breeze"));
+        let env_after = std::fs::read_to_string(cfg.join("environment.d/90-cursor.conf")).unwrap();
+        assert!(!env_after.contains("XCURSOR_THEME="));
+        assert!(env_after.contains("XCURSOR_SIZE=24"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

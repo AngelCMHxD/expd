@@ -271,6 +271,8 @@ pub struct AppearanceConfig {
     pub font_sans: String,
     pub font_mono: String,
     pub icon_theme: String,
+    pub cursor_theme: String,
+    pub cursor_size: u32,
     pub enabled_templates: Vec<String>,
 }
 
@@ -618,6 +620,8 @@ impl Default for AppearanceConfig {
             font_sans: "Poppins".to_string(),
             font_mono: "JetBrainsMono Nerd Font".to_string(),
             icon_theme: String::new(),
+            cursor_theme: String::new(),
+            cursor_size: 24,
             enabled_templates: Vec::new(),
         }
     }

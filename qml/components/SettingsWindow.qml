@@ -60,7 +60,7 @@ Window {
 
     readonly property var shellTabFallbackKeys: ({
         general:     "general clock 24 hour time launcher usage typography ui font mono font startup",
-        appearance:  "appearance dark light mode theme polarity material 3 palette colors scheme visualizer spectrum fft bars media font",
+        appearance:  "appearance dark light mode theme polarity material 3 palette colors scheme visualizer spectrum fft bars media font icon cursor pointer size",
         bar:         "bar top bar floating height position margin spacing opacity radius border clock seconds date format strftime workspaces empty scratchpads scroll media artist width play visualizer status network bluetooth audio volume battery percentage notifications bell badge tray icon size keyboard layout",
         dock:        "dock taskbar mode auto hide popup always visible tooltips pinned apps game mode exclude suppress fullscreen borderless",
         wallpapers:  "wallpapers wallpaper background image picker folder awww transitions",
