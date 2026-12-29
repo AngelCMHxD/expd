@@ -43,22 +43,30 @@ Item {
             const sPid = Number(st.pid || 0);
             const sName = String(st.name || "").toLowerCase();
             const sBin = String(st.binary || "").toLowerCase();
+            const sAppId = String(st.appId || "").toLowerCase();
             const sMedia = String(st.mediaName || "").toLowerCase();
 
             if (mPid > 0 && sPid > 0 && sPid === mPid) {
-                score += 100;
+                score += 120;
             }
-            if (title.length >= 3 && sMedia.length > 0 && (sMedia.includes(title) || title.includes(sMedia))) {
-                score += 80;
+            if (de.length > 0 && (sBin === de || sAppId === de || sName === de)) {
+                score += 90;
+            } else if (de.length >= 3 && (sBin.includes(de) || sAppId.includes(de) || sName.includes(de) || de.includes(sBin && sBin.length >= 3 ? sBin : "\u0000"))) {
+                score += 65;
             }
-            if (de.length > 0 && (sBin === de || sName === de || sBin.includes(de) || sName.includes(de) || de.includes(sBin && sBin.length >= 3 ? sBin : "\u0000"))) {
-                score += 50;
+            if (pname.length > 0 && (sBin === pname || sAppId === pname || sName === pname)) {
+                score += 70;
+            } else if (pname.length >= 3 && (sBin.includes(pname) || sAppId.includes(pname) || sName.includes(pname) || pname.includes(sName && sName.length >= 3 ? sName : "\u0000"))) {
+                score += 45;
             }
-            if (pname.length > 0 && (sName.includes(pname) || pname.includes(sName && sName.length >= 3 ? sName : "\u0000") || sBin.includes(pname))) {
-                score += 40;
-            }
-            if (busTok.length > 0 && busTok !== "plasma-browser-integration" && (sName.includes(busTok) || sBin.includes(busTok))) {
+            if (busTok.length > 0 && busTok !== "plasma-browser-integration" && (sBin === busTok || sAppId === busTok || sName === busTok)) {
+                score += 55;
+            } else if (busTok.length >= 3 && busTok !== "plasma-browser-integration" && (sBin.includes(busTok) || sAppId.includes(busTok) || sName.includes(busTok))) {
                 score += 35;
+            }
+            // Only score media.name title matches when both strings are specific enough to avoid false positives.
+            if (title.length >= 4 && sMedia.length >= 4 && (sMedia === title || sMedia.includes(title) || title.includes(sMedia))) {
+                score += 40;
             }
             // Browser MPRIS names like "chromium.instance1234" or "Helium" vs stream "Chromium"
             if (score === 0 && (isBrowserToken(de) || isBrowserToken(pname) || isBrowserToken(busTok))
@@ -94,12 +102,14 @@ Item {
 
     property real _savedMprisVol: 1.0
 
+    readonly property real volumeMax: Math.max(1.0, Math.min(1.5, currentVolume > 1.0 ? 1.5 : 1.0))
+
     function setAppVolume(v) {
-        const clamped = Math.max(0.0, Math.min(1.0, v));
+        const clamped = Math.max(0.0, Math.min(1.5, v));
         if (hasStream) {
             Core.dispatch("audio.setAppVolume", { index: matchedStream.index, value: clamped });
             if (clamped > 0.01 && isMuted) {
-                Core.dispatch("audio.toggleAppMute", { index: matchedStream.index });
+                Core.dispatch("audio.setAppMute", { index: matchedStream.index, muted: false });
             }
         } else if (hasMprisVol) {
             if (clamped > 0.01) _savedMprisVol = clamped;
@@ -197,9 +207,9 @@ Item {
 
             A17Slider {
                 iconName: "volume"
-                value: Math.max(0.0, Math.min(1.0, root.currentVolume))
+                value: Math.max(0.0, Math.min(1.0, root.currentVolume / root.volumeMax))
                 muted: root.isMuted
-                onValueEdited: v => root.setAppVolume(v)
+                onValueEdited: v => root.setAppVolume(v * root.volumeMax)
             }
 
             Rectangle {

@@ -878,6 +878,7 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
                             "index": a.index,
                             "name": a.name,
                             "binary": a.binary,
+                            "appId": a.app_id,
                             "mediaName": a.media_name,
                             "pid": a.pid,
                             "volume": a.volume,
@@ -1787,6 +1788,14 @@ fn es_core_dispatch_inner(
                 payload.get("value").and_then(Value::as_f64),
             ) {
                 core.audio.set_app_volume(idx as u32, v);
+            }
+        }
+        "audio.setAppMute" => {
+            if let (Some(idx), Some(muted)) = (
+                payload.get("index").and_then(Value::as_u64),
+                payload.get("muted").and_then(Value::as_bool),
+            ) {
+                core.audio.set_app_mute(idx as u32, muted);
             }
         }
         "audio.toggleAppMute" => {

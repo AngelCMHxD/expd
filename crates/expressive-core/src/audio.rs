@@ -21,6 +21,7 @@ pub struct AppAudioStream {
     pub index: u32,
     pub name: String,
     pub binary: String,
+    pub app_id: String,
     pub media_name: String,
     pub pid: u32,
     pub volume: f64,
@@ -87,6 +88,7 @@ pub enum AudioCommand {
     SetDefaultSink(String),
     SetDefaultSource(String),
     SetAppVolume(u32, f64),
+    SetAppMute { index: u32, muted: bool },
     ToggleAppMute(u32),
     SetCardProfile(String, String),
 }
@@ -117,6 +119,11 @@ impl AudioHandle {
     }
     pub fn set_app_volume(&self, idx: u32, v: f64) {
         let _ = self.cmd_tx.send(AudioCommand::SetAppVolume(idx, v.clamp(0.0, 1.5)));
+    }
+    pub fn set_app_mute(&self, idx: u32, muted: bool) {
+        let _ = self
+            .cmd_tx
+            .send(AudioCommand::SetAppMute { index: idx, muted });
     }
     pub fn toggle_app_mute(&self, idx: u32) {
         let _ = self.cmd_tx.send(AudioCommand::ToggleAppMute(idx));
@@ -382,6 +389,10 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
                 .proplist
                 .get_str(pulse::proplist::properties::APPLICATION_PROCESS_BINARY)
                 .unwrap_or_default();
+            let app_id = info
+                .proplist
+                .get_str(pulse::proplist::properties::APPLICATION_ID)
+                .unwrap_or_default();
             let media_name = info
                 .proplist
                 .get_str(pulse::proplist::properties::MEDIA_NAME)
@@ -400,6 +411,7 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
                 index: info.index,
                 name: app_name,
                 binary,
+                app_id,
                 media_name,
                 pid,
                 volume: volume_to_f64(&info.volume),
@@ -554,6 +566,9 @@ fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: 
                 .unwrap_or(2);
             let cv = f64_to_cv(v, ch);
             introspect.set_sink_input_volume(idx, &cv, None);
+        }
+        AudioCommand::SetAppMute { index, muted } => {
+            introspect.set_sink_input_mute(index, muted, None);
         }
         AudioCommand::ToggleAppMute(idx) => {
             let next_mute = shared
