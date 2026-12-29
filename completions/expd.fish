@@ -95,6 +95,7 @@ complete -c expd -n 'test (__expd_arg_count) -eq 0' -a wallpapers -d 'Toggle the
 complete -c expd -n 'test (__expd_arg_count) -eq 0' -a session -d 'Toggle the power & session menu'
 complete -c expd -n 'test (__expd_arg_count) -eq 0' -a settings -d 'Toggle Settings or open a tab'
 complete -c expd -n 'test (__expd_arg_count) -eq 0' -a qs -d 'Open a Quick Settings subpage'
+complete -c expd -n 'test (__expd_arg_count) -eq 0' -a sysmon -d 'Toggle the System Monitor subpage'
 complete -c expd -n 'test (__expd_arg_count) -eq 0' -a close -d 'Close active overlay, menu, or capture UI'
 complete -c expd -n 'test (__expd_arg_count) -eq 0' -a close-or-hide -d 'Hide focused scratchpad window, or close focused window'
 complete -c expd -n 'test (__expd_arg_count) -eq 0' -a screenshot -d 'Open screenshot capture overlay'
@@ -120,6 +121,7 @@ complete -c expd -n 'test (__expd_arg_count) -eq 0' -a completions -d 'Print she
 
 # toggle <target>
 complete -c expd -n 'test (__expd_arg_count) -eq 1; and test (__expd_first_arg) = toggle' -a 'qs quicksettings' -d 'Quick Settings shade'
+complete -c expd -n 'test (__expd_arg_count) -eq 1; and test (__expd_first_arg) = toggle' -a sysmon -d 'System Monitor subpage'
 complete -c expd -n 'test (__expd_arg_count) -eq 1; and test (__expd_first_arg) = toggle' -a calendar -d 'Calendar shade'
 complete -c expd -n 'test (__expd_arg_count) -eq 1; and test (__expd_first_arg) = toggle' -a media -d 'Media player shade'
 complete -c expd -n 'test (__expd_arg_count) -eq 1; and test (__expd_first_arg) = toggle' -a keyboard -d 'Keyboard layout shade'

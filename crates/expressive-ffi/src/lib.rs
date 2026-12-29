@@ -1559,7 +1559,7 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
                         } else {
                             match cmd.as_str() {
                                 "help" => {
-                                    "usage: expd <toggle|launcher|wallpapers|session|settings|qs|close|close-or-hide|screenshot|record|stop-record|colorpicker|clipboard|emoji|lock|dock|dock-mode|game-mode|widgets|widgets-edit|plugin|stats|test-notification|test-polkit|quit|help|completions>\n".to_string()
+                                    "usage: expd <toggle|launcher|wallpapers|session|settings|qs|sysmon|close|close-or-hide|screenshot|record|stop-record|colorpicker|clipboard|emoji|lock|dock|dock-mode|game-mode|widgets|widgets-edit|plugin|stats|test-notification|test-polkit|quit|help|completions>\n".to_string()
                                 }
                                 "close-or-hide" => {
                                     let st = umbriel_c.borrow().clone();

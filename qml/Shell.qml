@@ -691,6 +691,14 @@ QtObject {
         }
     }
 
+    function toggleQsPage(page) {
+        if (activeOverlay === "qs" && shadeWin && shadeWin.qsActivePage === page) {
+            closeOverlay();
+        } else {
+            openQsPage(page);
+        }
+    }
+
     function closeOverlay() {
         requestedBottomScreen = "";
         activeOverlay = "";
@@ -1185,6 +1193,8 @@ QtObject {
                 shellRoot.toggleSettings(cmd.slice("settings ".length).trim());
             } else if (cmd.startsWith("qs ")) {
                 shellRoot.openQsPage(cmd.slice(3).trim());
+            } else if (cmd === "toggle sysmon" || cmd === "sysmon") {
+                shellRoot.toggleQsPage("sysmon");
             } else if (cmd === "toggle qs" || cmd === "toggle quicksettings") {
                 shellRoot.toggleOverlay("qs");
             } else if (cmd === "toggle calendar") {
