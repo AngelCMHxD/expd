@@ -567,7 +567,8 @@ LayerWindow {
         Rectangle {
             id: kbPill
             readonly property var umb: Core.umbriel || ({})
-            readonly property bool shown: Boolean(umb.hasMultipleLayouts) || Boolean(topBar.cfg.kbAlwaysShow)
+            readonly property bool supported: umb.supportsKeyboardLayoutSwitch !== false
+            readonly property bool shown: supported && (Boolean(umb.hasMultipleLayouts) || (Boolean(topBar.cfg.kbAlwaysShow) && String(umb.currentLayoutCode || "").length > 0))
             readonly property bool barShown: opacity > 0.01 || Layout.preferredWidth > 1
             readonly property bool kbOpen: topBar.activeOverlay === "keyboard"
             visible: barShown
