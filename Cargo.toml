@@ -44,3 +44,6 @@ xz2 = "0.1"
 bzip2 = "0.5"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tempfile = "3"
+
+[profile.dev]
+debug = "line-tables-only"
