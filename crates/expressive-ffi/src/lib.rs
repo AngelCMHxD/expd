@@ -407,6 +407,7 @@ fn umbriel_json(st: &UmbrielState, caps: &CompositorCapabilities) -> Value {
                 "id": w.id,
                 "appId": w.app_id,
                 "title": w.title,
+                "pid": w.pid,
                 "output": w.output,
                 "workspace": w.workspace,
                 "active": w.active,
@@ -1764,6 +1765,39 @@ pub extern "C" fn es_core_dispatch(
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
                 core.compositor.close_window(h, id.to_string());
             }
+        }
+        "umbriel.endTask" => {
+            let app_id = payload
+                .get("appId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let pids: Vec<i32> = payload
+                .get("pids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_i64)
+                        .filter(|&p| p > 0 && p <= i32::MAX as i64)
+                        .map(|p| p as i32)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(win_ids) = payload.get("winIds").and_then(Value::as_array) {
+                for id in win_ids.iter().filter_map(Value::as_str) {
+                    core.compositor.close_window(h, id.to_string());
+                }
+            }
+            let notifs = Arc::clone(&core.notifications);
+            h.spawn(async move {
+                if let Err(err) =
+                    expressive_core::compositor::terminate_app_processes(app_id, pids).await
+                {
+                    notifs
+                        .push_local("expd", "dialog-warning", "End task", &err)
+                        .await;
+                }
+            });
         }
         "umbriel.toggleScratchpad" => {
             if let Some(name) = payload.get("name").and_then(Value::as_str) {

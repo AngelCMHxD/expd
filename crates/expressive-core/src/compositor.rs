@@ -1,8 +1,12 @@
 use crate::umbriel::{self, UmbrielState};
 use crate::wlroots::{self, WlrootsCommand};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream as StdUnixStream;
+use std::path::Path;
+use std::time::Duration;
 use tokio::sync::{mpsc, watch};
-use tracing::info;
+use tracing::{info, warn};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompositorCapabilities {
@@ -242,5 +246,264 @@ impl CompositorHandle {
                 umbriel::select_keyboard_layout(current_idx, target_idx, count).await;
             });
         }
+    }
+}
+
+const PROTECTED_PROCESS_NAMES: &[&str] = &[
+    "umbriel",
+    "labwc",
+    "sway",
+    "river",
+    "hyprland",
+    "xwayland",
+    "xwayland-satellite",
+    "expd",
+    "qs",
+    "quickshell",
+    "systemd",
+    "dbus-daemon",
+    "dbus-broker",
+    "pipewire",
+    "wireplumber",
+    "greetd",
+];
+
+fn is_protected_comm(comm: &str) -> bool {
+    let lo = comm.trim().to_ascii_lowercase();
+    PROTECTED_PROCESS_NAMES.iter().any(|&p| p == lo)
+}
+
+fn app_id_match_candidates(app_id: &str) -> Vec<String> {
+    let low = app_id.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![low.clone()];
+    if let Some(base) = low.rsplit('.').next()
+        && !base.is_empty()
+        && base != low
+        && base.len() >= 3
+    {
+        out.push(base.to_string());
+    }
+    out
+}
+
+fn read_proc_comm(pid: i32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+fn read_proc_argv0_basename(pid: i32) -> Option<String> {
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let first = raw.split(|&b| b == 0).next()?;
+    if first.is_empty() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(first);
+    let base = Path::new(s.as_ref())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(s.as_ref());
+    if base.is_empty() {
+        None
+    } else {
+        Some(base.to_ascii_lowercase())
+    }
+}
+
+fn read_proc_ppid(pid: i32) -> Option<i32> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("PPid:") {
+            return rest.trim().parse::<i32>().ok();
+        }
+    }
+    None
+}
+
+fn is_valid_target_pid(pid: i32, my_uid: u32, my_pid: i32) -> bool {
+    if pid <= 1 || pid == my_pid {
+        return false;
+    }
+    let Ok(meta) = std::fs::metadata(format!("/proc/{pid}")) else {
+        return false;
+    };
+    if meta.uid() != my_uid {
+        return false;
+    }
+    let Some(comm) = read_proc_comm(pid) else {
+        return false;
+    };
+    !is_protected_comm(&comm)
+}
+
+fn pid_is_alive_non_zombie(pid: i32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some(close_paren) = stat.rfind(')') else {
+        return false;
+    };
+    let state = stat[close_paren + 1..]
+        .trim_start()
+        .chars()
+        .next()
+        .unwrap_or('Z');
+    state != 'Z' && state != 'X'
+}
+
+fn collect_target_pids(app_id: &str, reported_pids: &[i32], my_uid: u32, my_pid: i32) -> Vec<i32> {
+    let mut roots = BTreeSet::new();
+    for &p in reported_pids {
+        if is_valid_target_pid(p, my_uid, my_pid) {
+            roots.insert(p);
+        }
+    }
+
+    let candidates = app_id_match_candidates(app_id);
+    let mut children_by_ppid: HashMap<i32, Vec<i32>> = HashMap::new();
+
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let Ok(pid) = name_str.parse::<i32>() else {
+                continue;
+            };
+            if !is_valid_target_pid(pid, my_uid, my_pid) {
+                continue;
+            }
+            if let Some(ppid) = read_proc_ppid(pid) {
+                children_by_ppid.entry(ppid).or_default().push(pid);
+            }
+            if !candidates.is_empty() {
+                let comm_lo = read_proc_comm(pid)
+                    .map(|c| c.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let exe_lo = read_proc_argv0_basename(pid).unwrap_or_default();
+                if candidates
+                    .iter()
+                    .any(|cand| cand == &comm_lo || cand == &exe_lo)
+                {
+                    roots.insert(pid);
+                }
+            }
+        }
+    }
+
+    // Walk full descendant tree for every matched root PID.
+    let mut all = BTreeSet::new();
+    let mut queue: VecDeque<i32> = roots.into_iter().collect();
+    while let Some(pid) = queue.pop_front() {
+        if !all.insert(pid) {
+            continue;
+        }
+        if let Some(kids) = children_by_ppid.get(&pid) {
+            for &kid in kids {
+                if !all.contains(&kid) {
+                    queue.push_back(kid);
+                }
+            }
+        }
+    }
+
+    all.into_iter().collect()
+}
+
+/// Force-terminate an application ("End task"):
+/// validates reported PIDs against the current UID and a protected-daemon allowlist,
+/// falls back to matching by `app_id` / executable basename (for XWayland/wrappers/labwc),
+/// collects the full process tree, sends `SIGTERM`, waits up to 1.5s, and sends `SIGKILL`
+/// to any surviving processes.
+pub async fn terminate_app_processes(
+    app_id: String,
+    reported_pids: Vec<i32>,
+) -> Result<usize, String> {
+    let my_uid = unsafe { libc::geteuid() };
+    let my_pid = std::process::id() as i32;
+
+    let targets = collect_target_pids(&app_id, &reported_pids, my_uid, my_pid);
+    if targets.is_empty() {
+        let label = if app_id.trim().is_empty() {
+            "this window".to_string()
+        } else {
+            app_id
+        };
+        return Err(format!("Couldn't find a process for {label}"));
+    }
+
+    info!(
+        "end_task: sending SIGTERM to {} process(es) for app_id='{}': {:?}",
+        targets.len(),
+        app_id,
+        targets
+    );
+    for &pid in &targets {
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+
+    let mut alive = targets.clone();
+    for _ in 0..15 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        alive.retain(|&pid| pid_is_alive_non_zombie(pid));
+        if alive.is_empty() {
+            return Ok(targets.len());
+        }
+    }
+
+    warn!(
+        "end_task: escalating to SIGKILL for {} surviving process(es) of '{}': {:?}",
+        alive.len(),
+        app_id,
+        alive
+    );
+    for &pid in &alive {
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+
+    Ok(targets.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_comms_block_session_daemons() {
+        assert!(is_protected_comm("umbriel"));
+        assert!(is_protected_comm("Xwayland"));
+        assert!(is_protected_comm("expd"));
+        assert!(is_protected_comm("pipewire"));
+        assert!(is_protected_comm("labwc"));
+        assert!(!is_protected_comm("reaper"));
+        assert!(!is_protected_comm("helium"));
+    }
+
+    #[test]
+    fn app_id_candidates_extract_reverse_dns_base() {
+        assert_eq!(
+            app_id_match_candidates("com.mitchellh.ghostty"),
+            vec!["com.mitchellh.ghostty", "ghostty"]
+        );
+        assert_eq!(app_id_match_candidates("REAPER"), vec!["reaper"]);
+        assert_eq!(app_id_match_candidates("foo.x"), vec!["foo.x"]);
+        assert!(app_id_match_candidates("  ").is_empty());
+    }
+
+    #[test]
+    fn self_pid_is_never_targeted() {
+        let my_uid = unsafe { libc::geteuid() };
+        let my_pid = std::process::id() as i32;
+        assert!(!is_valid_target_pid(my_pid, my_uid, my_pid));
+        assert!(!is_valid_target_pid(1, my_uid, my_pid));
+        assert!(!is_valid_target_pid(0, my_uid, my_pid));
     }
 }

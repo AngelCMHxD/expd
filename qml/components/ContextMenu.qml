@@ -23,6 +23,7 @@ LayerWindow {
     property bool active: false
 
     signal itemTriggered(var entry)
+    signal itemHoldTriggered(var entry)
     signal requestClose()
     signal closedDone()
 
@@ -373,6 +374,42 @@ LayerWindow {
                             readonly property string glyph: modelData.glyph || ""
                             readonly property string iconName: modelData.iconName || ""
                             readonly property bool isDanger: Boolean(modelData.danger)
+                            readonly property bool hasHold: !hasSub && Boolean(modelData.holdAction)
+                            readonly property int holdDuration: Number(modelData.holdDuration || 750)
+                            property bool _holding: false
+                            property bool _holdFired: false
+                            property bool _holdCancelled: false
+                            property real _holdProgress: 0.0
+
+                            SequentialAnimation {
+                                id: holdAnim
+                                NumberAnimation {
+                                    target: entryWrap
+                                    property: "_holdProgress"
+                                    from: 0.0
+                                    to: 1.0
+                                    duration: entryWrap.holdDuration
+                                    easing.type: Easing.InOutQuad
+                                }
+                                ScriptAction {
+                                    script: {
+                                        if (!entryWrap._holding) return;
+                                        entryWrap._holding = false;
+                                        entryWrap._holdFired = true;
+                                        Core.playSound("tileClick", 0);
+                                        menuWin.itemHoldTriggered(entryWrap.modelData);
+                                        menuWin.requestClose();
+                                    }
+                                }
+                            }
+
+                            function cancelHold() {
+                                if (_holding || holdAnim.running) {
+                                    _holding = false;
+                                    holdAnim.stop();
+                                    _holdProgress = 0.0;
+                                }
+                            }
 
                             visible: isVisible
                             Layout.fillWidth: true
@@ -395,10 +432,22 @@ LayerWindow {
                                 visible: !entryWrap.isSep
                                 anchors.fill: parent
                                 radius: 11
-                                color: (entryWrap.isEnabled && entryM.containsMouse)
+                                clip: true
+                                color: (entryWrap.isEnabled && (entryM.containsMouse || entryWrap._holding))
                                     ? (entryWrap.isDanger ? Theme.alpha(Theme.error, 0.20) : Theme.surfaceContainerHighest)
                                     : Theme.alpha(entryWrap.isDanger ? Theme.error : Theme.surfaceContainerHighest, 0.0)
                                 Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                                // Hold-to-confirm progress fill (e.g. hold Close window -> End task)
+                                Rectangle {
+                                    visible: entryWrap.hasHold && entryWrap._holdProgress > 0.001
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    width: parent.width * entryWrap._holdProgress
+                                    radius: parent.radius
+                                    color: Theme.alpha(entryWrap.isDanger ? Theme.error : Theme.primary, 0.30 + 0.35 * entryWrap._holdProgress)
+                                }
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -423,7 +472,9 @@ LayerWindow {
                                         Text {
                                             visible: !entryWrap.isChecked && entryWrap.glyph.length > 0
                                             anchors.centerIn: parent
-                                            text: entryWrap.glyph
+                                            text: (entryWrap._holding && entryWrap.modelData.holdGlyph)
+                                                ? String(entryWrap.modelData.holdGlyph)
+                                                : entryWrap.glyph
                                             color: entryWrap.isDanger ? Theme.error : Theme.fgSurfaceVariant
                                             font.family: Theme.fontMono
                                             font.pixelSize: 14
@@ -448,13 +499,25 @@ LayerWindow {
                                     Text {
                                         Layout.fillWidth: true
                                         elide: Text.ElideRight
-                                        text: String(entryWrap.modelData.label || "").replace(/_/g, "").replace(/&/g, "")
+                                        text: entryWrap._holding
+                                            ? String(entryWrap.modelData.holdLabel || "End task…")
+                                            : String(entryWrap.modelData.label || "").replace(/_/g, "").replace(/&/g, "")
                                         color: !entryWrap.isEnabled
                                             ? Theme.alpha(Theme.fgSurfaceVariant, 0.5)
                                             : (entryWrap.isDanger ? Theme.error : Theme.fgSurface)
                                         font.family: Theme.fontSans
                                         font.pixelSize: 12
+                                        font.weight: entryWrap._holding ? Font.DemiBold : Font.Medium
+                                    }
+
+                                    Text {
+                                        visible: entryWrap.hasHold && !entryWrap._holding && Boolean(entryWrap.modelData.holdHint)
+                                        text: String(entryWrap.modelData.holdHint || "")
+                                        color: Theme.alpha(entryWrap.isDanger ? Theme.error : Theme.fgSurfaceVariant, entryM.containsMouse ? 0.85 : 0.45)
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 10
                                         font.weight: Font.Medium
+                                        Behavior on color { ColorAnimation { duration: Motion.fast } }
                                     }
 
                                     Text {
@@ -472,7 +535,32 @@ LayerWindow {
                                     hoverEnabled: true
                                     enabled: entryWrap.isEnabled
                                     cursorShape: Qt.PointingHandCursor
+                                    onPressed: {
+                                        if (entryWrap.hasHold) {
+                                            entryWrap._holdFired = false;
+                                            entryWrap._holdCancelled = false;
+                                            entryWrap._holding = true;
+                                            entryWrap._holdProgress = 0.0;
+                                            holdAnim.restart();
+                                        }
+                                    }
+                                    onExited: {
+                                        if (entryWrap._holding) {
+                                            entryWrap._holdCancelled = true;
+                                            entryWrap.cancelHold();
+                                        }
+                                    }
+                                    onCanceled: {
+                                        entryWrap._holdCancelled = true;
+                                        entryWrap.cancelHold();
+                                    }
+                                    onReleased: entryWrap.cancelHold()
                                     onClicked: {
+                                        if (entryWrap._holdFired || entryWrap._holdCancelled) {
+                                            entryWrap._holdFired = false;
+                                            entryWrap._holdCancelled = false;
+                                            return;
+                                        }
                                         if (entryWrap.hasSub) {
                                             const prevList = menuWin.currentItems;
                                             const next = menuWin.menuStack.slice();

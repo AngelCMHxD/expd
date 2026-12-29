@@ -802,6 +802,16 @@ QtObject {
                         shellRoot.openSettings("general");
                     }
                 });
+                obj.itemHoldTriggered.connect(entry => {
+                    if (!entry) return;
+                    if (entry.holdAction === "endTask") {
+                        Core.dispatch("umbriel.endTask", {
+                            appId: entry.appId || "",
+                            pids: entry.pids || [],
+                            winIds: entry.winIds || []
+                        });
+                    }
+                });
                 obj.closedDone.connect(() => {
                     if (shellRoot.menuWin === obj) shellRoot.menuWin = null;
                     obj.destroy();
@@ -847,8 +857,26 @@ QtObject {
             items.push({ isSeparator: true });
             const closeLabel = wins.length > 1 ? ("Close all (" + wins.length + ")") : "Close window";
             const winIds = [];
-            for (let i = 0; i < wins.length; i++) winIds.push(wins[i].id);
-            items.push({ id: "closeAll", label: closeLabel, glyph: "󰅖", danger: true, winIds: winIds });
+            const pids = [];
+            for (let i = 0; i < wins.length; i++) {
+                winIds.push(wins[i].id);
+                const p = Number(wins[i].pid || 0);
+                if (p > 0 && pids.indexOf(p) === -1) pids.push(p);
+            }
+            items.push({
+                id: "closeAll",
+                label: closeLabel,
+                glyph: "󰅖",
+                danger: true,
+                appId: appId,
+                winIds: winIds,
+                pids: pids,
+                holdAction: "endTask",
+                holdLabel: "End task…",
+                holdGlyph: "󰅙",
+                holdHint: "Hold: kill",
+                holdDuration: 750
+            });
         }
         showContextMenu({
             kind: "custom",

@@ -199,6 +199,7 @@ impl WlrootsApp {
                 id: t.id.clone(),
                 app_id: t.app_id.clone(),
                 title: t.title.clone(),
+                pid: 0,
                 output: out_name,
                 workspace: ws_id,
                 column: col_idx as i32,

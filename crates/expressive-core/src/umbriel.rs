@@ -32,6 +32,8 @@ pub struct WindowInfo {
     #[serde(default)]
     pub title: String,
     #[serde(default)]
+    pub pid: i32,
+    #[serde(default)]
     pub output: String,
     #[serde(default)]
     pub workspace: String,
