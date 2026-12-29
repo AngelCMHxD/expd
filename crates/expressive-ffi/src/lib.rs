@@ -173,6 +173,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "mediaMaxWidth": c.bar.media_max_width,
         "mediaShowPlayControls": c.bar.media_show_play_controls,
         "mediaDynamicColor": c.bar.media_dynamic_color,
+        "mediaRightClickVolume": c.bar.media_right_click_volume,
         "statusShowAudio": c.bar.status_show_audio,
         "statusShowNetwork": c.bar.status_show_network,
         "statusShowBluetooth": c.bar.status_show_bluetooth,
@@ -834,6 +835,8 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                         "lengthSec": st.length_sec,
                         "positionSec": st.position_sec,
                         "progress": st.progress(),
+                        "pid": st.pid,
+                        "volume": st.volume,
                         "players": players,
                     }),
                 );
@@ -889,7 +892,17 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                 let streams: Vec<Value> = st
                     .app_streams
                     .iter()
-                    .map(|a| json!({ "index": a.index, "name": a.name, "volume": a.volume, "muted": a.muted }))
+                    .map(|a| {
+                        json!({
+                            "index": a.index,
+                            "name": a.name,
+                            "binary": a.binary,
+                            "mediaName": a.media_name,
+                            "pid": a.pid,
+                            "volume": a.volume,
+                            "muted": a.muted,
+                        })
+                    })
                     .collect();
                 let cards: Vec<Value> = st
                     .cards
@@ -1792,6 +1805,11 @@ pub extern "C" fn es_core_dispatch(
         "media.seek" => {
             if let Some(f) = payload.get("fraction").and_then(Value::as_f64) {
                 let _ = core.mpris_cmd_tx.send(MediaCommand::SeekFraction(f));
+            }
+        }
+        "media.setVolume" => {
+            if let Some(v) = payload.get("value").and_then(Value::as_f64) {
+                let _ = core.mpris_cmd_tx.send(MediaCommand::SetVolume(v));
             }
         }
         "media.selectPlayer" => {
@@ -2773,6 +2791,9 @@ pub extern "C" fn es_core_dispatch(
                 }
                 if let Some(v) = payload.get("mediaShowPlayControls").and_then(Value::as_bool) {
                     c.bar.media_show_play_controls = v;
+                }
+                if let Some(v) = payload.get("mediaRightClickVolume").and_then(Value::as_bool) {
+                    c.bar.media_right_click_volume = v;
                 }
                 if let Some(v) = payload.get("statusShowAudio").and_then(Value::as_bool) {
                     c.bar.status_show_audio = v;

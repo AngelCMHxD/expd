@@ -10,6 +10,7 @@ QtObject {
     function isTopShadeName(name) {
         return name === "calendar"
             || name === "media"
+            || name === "mediaVolume"
             || name === "keyboard"
             || name === "notifications"
             || name === "qs"
@@ -46,6 +47,7 @@ QtObject {
     }
 
     property var shadeWin: null
+    property real mediaVolumeAnchorX: -1
     property var pluginPopupSpec: null
     property var barTipWin: null
     property var bottomWin: null
@@ -601,6 +603,13 @@ QtObject {
         activeOverlay = name;
     }
 
+    function toggleMediaVolume(anchorX) {
+        if (menuWin) menuWin.closeMenu();
+        mediaVolumeAnchorX = anchorX;
+        if (shadeWin) shadeWin.mediaVolumeAnchorX = anchorX;
+        toggleOverlay("mediaVolume");
+    }
+
     function openPluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq) {
         if (menuWin) menuWin.closeMenu();
         const spec = {
@@ -654,6 +663,7 @@ QtObject {
             if (!shadeWin) {
                 const obj = createLazy("components/TopMorphShade.qml", {
                     activeShade: activeOverlay,
+                    mediaVolumeAnchorX: shellRoot.mediaVolumeAnchorX,
                     pluginPopupSpec: shellRoot.pluginPopupSpec
                 });
                 if (obj) {
@@ -669,6 +679,7 @@ QtObject {
                     shadeWin = obj;
                 }
             } else {
+                shadeWin.mediaVolumeAnchorX = shellRoot.mediaVolumeAnchorX;
                 shadeWin.pluginPopupSpec = shellRoot.pluginPopupSpec;
                 shadeWin.activeShade = activeOverlay;
             }
@@ -853,6 +864,7 @@ QtObject {
     property TopBar topBar: TopBar {
         activeOverlay: shellRoot.activeOverlay
         onToggleOverlay: name => shellRoot.toggleOverlay(name)
+        onToggleMediaVolume: anchorX => shellRoot.toggleMediaVolume(anchorX)
         onCloseOverlay: shellRoot.closeOverlay()
         onOpenPluginPopup: (slotRef, popupUrl, api, anchorX, reloadSeq) => shellRoot.openPluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq)
         onTogglePluginPopup: (slotRef, popupUrl, api, anchorX, reloadSeq) => shellRoot.togglePluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq)

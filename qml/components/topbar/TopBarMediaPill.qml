@@ -21,6 +21,7 @@ Rectangle {
     readonly property int mediaMaxWidth: cfg.mediaMaxWidth !== undefined ? Number(cfg.mediaMaxWidth) : 184
     readonly property bool showPlayControls: cfg.mediaShowPlayControls !== undefined ? Boolean(cfg.mediaShowPlayControls) : true
     readonly property bool dynamicColor: cfg.mediaDynamicColor !== undefined ? Boolean(cfg.mediaDynamicColor) : true
+    readonly property bool rightClickVolume: Boolean(cfg.mediaRightClickVolume)
     readonly property real pillOpacity: cfg.barPillOpacity !== undefined ? Number(cfg.barPillOpacity) : 1.0
     readonly property int pillRadius: (cfg.barPillRadius !== undefined && Number(cfg.barPillRadius) >= 0) ? Number(cfg.barPillRadius) : 12
     readonly property int pillBorderWidth: cfg.barPillBorderWidth !== undefined ? Number(cfg.barPillBorderWidth) : 1
@@ -30,7 +31,7 @@ Rectangle {
         if (m.localArtPath) return "image://expressive/file/" + encodeURIComponent(String(m.localArtPath));
         return "";
     }
-    readonly property bool mediaOpen: barWin.activeOverlay === "media"
+    readonly property bool mediaOpen: barWin.activeOverlay === "media" || barWin.activeOverlay === "mediaVolume"
     readonly property bool activePlayShift: dynamicColor && isPlaying
     readonly property bool isBright: mediaOpen || activePlayShift
     readonly property bool showPlayBtn: hasMedia && showPlayControls && (mediaPillM.containsMouse || mediaPlayM.containsMouse)
@@ -135,8 +136,15 @@ Rectangle {
         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
         onEntered: Core.playSound("hover", 0)
         onClicked: mouse => {
-            if (mouse.button === Qt.RightButton || mouse.button === Qt.MiddleButton) {
+            if (mouse.button === Qt.MiddleButton) {
                 Core.dispatch("media.togglePlay");
+            } else if (mouse.button === Qt.RightButton) {
+                if (mediaPill.rightClickVolume) {
+                    const pt = mediaPill.mapToItem(null, mediaPill.width / 2, mediaPill.height / 2);
+                    mediaPill.barWin.toggleMediaVolume(pt.x);
+                } else {
+                    Core.dispatch("media.togglePlay");
+                }
             } else {
                 mediaPill.barWin.toggleOverlay("media");
             }

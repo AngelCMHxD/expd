@@ -171,6 +171,7 @@ pub struct BarConfig {
     pub media_max_width: u32,
     pub media_show_play_controls: bool,
     pub media_dynamic_color: bool,
+    pub media_right_click_volume: bool,
     // Status cluster
     pub status_show_audio: bool,
     pub status_show_network: bool,
@@ -571,6 +572,7 @@ impl Default for BarConfig {
             media_max_width: 184,
             media_show_play_controls: true,
             media_dynamic_color: true,
+            media_right_click_volume: false,
             status_show_audio: true,
             status_show_network: true,
             status_show_bluetooth: true,

@@ -1307,6 +1307,14 @@ ColumnLayout {
                 onResetRequested: Core.dispatch("config.set", { mediaShowPlayControls: true })
             }
             BarToggleRow {
+                label: "Right-click opens volume bar"
+                desc: "Show an app volume slider under the media pill on right-click instead of play/pause (middle-click still pauses)"
+                checked: Boolean(root.cfg.mediaRightClickVolume)
+                isModified: checked !== false
+                onToggled: Core.dispatch("config.set", { mediaRightClickVolume: !checked })
+                onResetRequested: Core.dispatch("config.set", { mediaRightClickVolume: false })
+            }
+            BarToggleRow {
                 label: "Dynamic playing color"
                 desc: "Shift the media pill to primary container color while playing"
                 checked: root.cfg.mediaDynamicColor !== undefined ? Boolean(root.cfg.mediaDynamicColor) : true

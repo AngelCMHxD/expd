@@ -20,6 +20,9 @@ pub struct AudioDevice {
 pub struct AppAudioStream {
     pub index: u32,
     pub name: String,
+    pub binary: String,
+    pub media_name: String,
+    pub pid: u32,
     pub volume: f64,
     pub muted: bool,
 }
@@ -375,6 +378,20 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
             if app_name == "expd-sounds" || node_name.as_deref() == Some("expd-sounds") {
                 return;
             }
+            let binary = info
+                .proplist
+                .get_str(pulse::proplist::properties::APPLICATION_PROCESS_BINARY)
+                .unwrap_or_default();
+            let media_name = info
+                .proplist
+                .get_str(pulse::proplist::properties::MEDIA_NAME)
+                .or_else(|| info.name.as_ref().map(|c| c.to_string()))
+                .unwrap_or_default();
+            let pid = info
+                .proplist
+                .get_str(pulse::proplist::properties::APPLICATION_PROCESS_ID)
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .unwrap_or(0);
             sh_apps
                 .borrow_mut()
                 .app_channels
@@ -382,6 +399,9 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
             ab.borrow_mut().push(AppAudioStream {
                 index: info.index,
                 name: app_name,
+                binary,
+                media_name,
+                pid,
                 volume: volume_to_f64(&info.volume),
                 muted: info.mute,
             });
