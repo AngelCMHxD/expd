@@ -47,6 +47,7 @@ Item {
             }
 
             Rectangle {
+                visible: String(root.umb.compositorId || "umbriel") === "umbriel"
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 width: 30

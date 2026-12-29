@@ -486,7 +486,7 @@ Window {
         else if (low === "sound" || low === "sounds" || low === "audio") id = "sounds";
         else if (low === "screenshot" || low === "screenshots") id = "screenshots";
         else if (low === "template" || low === "templates") id = "templates";
-        else if (low === "umbriel" || low === "compositor") id = "compositor";
+        else if (low === "umbriel" || low === "compositor") id = hasCompositor ? "compositor" : "general";
         if (id === activeTab) return;
         activeTab = id;
         pageFade.restart();

@@ -1002,15 +1002,17 @@ Item {
             }
         }
 
-        // Subtle footer readout (Umbriel · Battery + live PSS)
+        // Subtle footer readout (Compositor · Battery + live PSS)
         RowLayout {
             Layout.fillWidth: true
             Layout.topMargin: 2
 
             Text {
-                text: "Umbriel · " + (qsRoot.hasBattery
-                    ? ((qsRoot.batteryCharging ? "Charging " : "Battery ") + qsRoot.batteryPercent + "%")
-                    : "Desktop")
+                text: ((Core.umbriel && Core.umbriel.compositorName) ? String(Core.umbriel.compositorName) : "Umbriel")
+                    + " · "
+                    + (qsRoot.hasBattery
+                        ? ((qsRoot.batteryCharging ? "Charging " : "Battery ") + qsRoot.batteryPercent + "%")
+                        : "Desktop")
                 color: Theme.fgSurfaceVariant
                 font.family: Theme.fontSans
                 font.pixelSize: 10

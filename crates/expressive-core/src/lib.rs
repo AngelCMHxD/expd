@@ -5,6 +5,7 @@ pub mod bangs;
 pub mod bluetooth;
 pub mod calendar;
 pub mod clipboard;
+pub mod compositor;
 pub mod compositor_config;
 pub mod config;
 pub mod deps;
@@ -36,6 +37,7 @@ pub mod umbriel;
 pub mod updater;
 pub mod upower;
 pub mod wallpaper;
+pub mod wlroots;
 
 /// Read live PSS and RSS (in MiB) for the current process from `/proc/self/smaps_rollup`.
 pub fn read_self_memory_mib() -> (f64, f64) {

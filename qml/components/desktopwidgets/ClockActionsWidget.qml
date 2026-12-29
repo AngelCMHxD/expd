@@ -170,6 +170,7 @@ ColumnLayout {
         }
 
         Rectangle {
+            visible: !Core.umbriel || Core.umbriel.supportsOverview !== false
             Layout.preferredWidth: 38; Layout.preferredHeight: 38
             radius: ovMouse.pressed ? 12 : 19
             color: ovMouse.containsMouse ? Theme.primaryContainer : Theme.surfaceContainerHigh

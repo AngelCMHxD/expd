@@ -61,7 +61,8 @@ Rectangle {
         }
 
         // Incremental scratchpads sync
-        const spList = wsShowScratchpads ? (umb.scratchpads || []) : [];
+        const supportsSp = umb.supportsScratchpads !== false;
+        const spList = (wsShowScratchpads && supportsSp) ? (umb.scratchpads || []) : [];
         const nextNames = {};
         for (let i = 0; i < spList.length; i++) {
             nextNames[String(spList[i].name)] = true;
@@ -228,7 +229,9 @@ Rectangle {
                     onEntered: Core.playSound("hover", 0)
                     onClicked: mouse => {
                         if (mouse.button === Qt.MiddleButton) {
-                            Core.dispatch("umbriel.toggleOverview", {});
+                            if (!Core.umbriel || Core.umbriel.supportsOverview !== false) {
+                                Core.dispatch("umbriel.toggleOverview", {});
+                            }
                         } else if (!wsSlot.active) {
                             Core.dispatch("umbriel.focusWorkspace", {
                                 index: wsSlot.wsIndex,

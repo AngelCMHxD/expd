@@ -7,6 +7,7 @@ use expressive_core::bangs::{self, BangCatalog};
 use expressive_core::file_search::{self, FileSearchHandle};
 use expressive_core::bluetooth::{self, BluetoothHandle};
 use expressive_core::calendar::{self, CalendarHandle};
+use expressive_core::compositor::{CompositorCapabilities, CompositorHandle};
 use expressive_core::config::ShellConfig;
 use expressive_core::desktop::{self, AppCatalog};
 use expressive_core::logind;
@@ -17,7 +18,7 @@ use expressive_core::notifications::{self, NotificationEntry, NotificationEvent,
 use expressive_core::power_profiles::{self, PowerProfileHandle};
 use expressive_core::theme::{self, Palette};
 use expressive_core::tray::{self, TrayHandle, TrayMenuEntry};
-use expressive_core::umbriel::{self, UmbrielState};
+use expressive_core::umbriel::UmbrielState;
 use expressive_core::upower;
 use expressive_core::wallpaper::WallpaperHandle;
 use serde_json::{Value, json};
@@ -100,7 +101,7 @@ pub struct EsCore {
     lock: Arc<expressive_core::lock::LockHandle>,
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     mpris_state_rx: tokio::sync::watch::Receiver<mpris::MediaState>,
-    umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
+    compositor: Arc<CompositorHandle>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
 }
 
@@ -345,7 +346,7 @@ fn deps_json(installing: &str) -> Value {
     expressive_core::deps::deps_json(installing, "", "")
 }
 
-fn umbriel_json(st: &UmbrielState) -> Value {
+fn umbriel_json(st: &UmbrielState, caps: &CompositorCapabilities) -> Value {
     let workspaces: Vec<Value> = st
         .workspaces
         .iter()
@@ -421,6 +422,12 @@ fn umbriel_json(st: &UmbrielState) -> Value {
     let has_fullscreen = st.windows.iter().any(|w| w.fullscreen && w.visible);
 
     json!({
+        "compositorId": caps.id,
+        "compositorName": caps.name,
+        "supportsOverview": caps.supports_overview,
+        "supportsScratchpads": caps.supports_scratchpads,
+        "supportsKeyboardLayoutSwitch": caps.supports_keyboard_layout_switch,
+        "supportsWorkspaces": caps.supports_workspaces,
         "focusedOutput": st.focused_output(),
         "focusedWindowId": st.focused_window_id(),
         "focusedWorkspaceId": st.focused_workspace_id(),
@@ -629,7 +636,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     let dark_mode = Arc::new(AtomicBool::new(cfg.appearance.dark_mode));
     let viz_enabled = Arc::new(AtomicBool::new(cfg.media.visualizer_enabled));
     let palette_rx = theme::spawn_palette_watcher(cfg.appearance.dark_mode);
-    let umbriel_rx = umbriel::spawn_umbriel_watcher(&h);
+    let compositor_handle = Arc::new(CompositorHandle::spawn(&h));
     let mpris_handle = mpris::spawn_mpris(&h);
     let viz_handle = Arc::new(audio_viz::spawn_audio_visualizer());
     let audio_handle = Arc::new(audio::spawn_audio());
@@ -776,9 +783,10 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         });
     }
 
-    // Umbriel workspaces + windows + keyboard layouts
+    // Compositor (Umbriel IPC or generic wlroots backend) workspaces + windows + keyboard layouts
     {
-        let mut rx = umbriel_rx.clone();
+        let mut rx = compositor_handle.state_rx.clone();
+        let caps = compositor_handle.capabilities.clone();
         let sh = Arc::clone(&sounds_handle);
         let s = sink;
         h.spawn(async move {
@@ -786,7 +794,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                 let st = rx.borrow().clone();
                 let has_fs = st.windows.iter().any(|w| w.fullscreen && w.visible);
                 sh.set_fullscreen(has_fs);
-                s.emit("umbriel", &umbriel_json(&st));
+                s.emit("umbriel", &umbriel_json(&st, &caps));
                 if rx.changed().await.is_err() {
                     break;
                 }
@@ -1649,7 +1657,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         lock: lock_handle,
         mpris_cmd_tx: mpris_handle.cmd_tx,
         mpris_state_rx,
-        umbriel_rx,
+        compositor: compositor_handle,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
     });
 
@@ -1672,71 +1680,51 @@ pub extern "C" fn es_core_dispatch(
     let h = core.rt.handle();
 
     match act.as_str() {
-        // Umbriel compositor IPC
+        // Compositor IPC (Umbriel or generic wlroots backend)
         "umbriel.focusWorkspace" => {
             if let Some(idx) = payload.get("index").and_then(Value::as_i64) {
                 let output = payload
                     .get("output")
                     .and_then(Value::as_str)
                     .map(String::from);
-                h.spawn(async move {
-                    let _ = umbriel::switch_workspace(idx as i32, output.as_deref()).await;
-                });
+                core.compositor.switch_workspace(h, idx as i32, output);
             }
         }
         "umbriel.prevWorkspace" => {
-            h.spawn(async {
-                let _ = umbriel::send_action("workspace-previous").await;
-            });
+            core.compositor.prev_workspace(h);
         }
         "umbriel.nextWorkspace" => {
-            h.spawn(async {
-                let _ = umbriel::send_action("workspace-next").await;
-            });
+            core.compositor.next_workspace(h);
         }
         "umbriel.toggleOverview" => {
-            h.spawn(async {
-                let _ = umbriel::toggle_overview().await;
-            });
+            core.compositor.toggle_overview(h);
         }
         "umbriel.nextKeyboardLayout" => {
-            h.spawn(async {
-                let _ = umbriel::send_action("keyboard-layout-next").await;
-            });
+            core.compositor.next_keyboard_layout(h);
         }
         "umbriel.focusWindow" => {
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
-                let id = id.to_string();
-                h.spawn(async move {
-                    let _ = umbriel::focus_window(&id).await;
-                });
+                core.compositor.focus_window(h, id.to_string());
             }
         }
         "umbriel.closeWindow" => {
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
-                let id = id.to_string();
-                h.spawn(async move {
-                    let _ = umbriel::close_window(&id).await;
-                });
+                core.compositor.close_window(h, id.to_string());
             }
         }
         "umbriel.toggleScratchpad" => {
             if let Some(name) = payload.get("name").and_then(Value::as_str) {
-                let name = name.to_string();
-                h.spawn(async move {
-                    let _ = umbriel::toggle_scratchpad(&name).await;
-                });
+                core.compositor.toggle_scratchpad(h, name.to_string());
             }
         }
         "umbriel.switchKeyboardLayout" => {
             if let Some(idx) = payload.get("index").and_then(Value::as_u64) {
                 let (cur, count) = {
-                    let st = core.umbriel_rx.borrow();
+                    let st = core.compositor.state_rx.borrow();
                     (st.current_keyboard_layout_index, st.keyboard_layouts.len())
                 };
-                h.spawn(async move {
-                    umbriel::select_keyboard_layout(cur, idx as usize, count).await;
-                });
+                core.compositor
+                    .select_keyboard_layout(h, cur, idx as usize, count);
             }
         }
 
@@ -1860,7 +1848,7 @@ pub extern "C" fn es_core_dispatch(
                     .unwrap_or("")
                     .to_lowercase();
 
-                let st = core.umbriel_rx.borrow().clone();
+                let st = core.compositor.state_rx.borrow().clone();
                 let mut best: Option<(u8, String, String, bool)> = None;
                 for w in &st.windows {
                     if !w.scratchpad.is_empty() {
@@ -1899,9 +1887,9 @@ pub extern "C" fn es_core_dispatch(
                             || is_chromium_family(&ident)
                             || is_chromium_family(&bus_token));
                     let clip = Arc::clone(&core.clipboard);
-                    h.spawn(async move {
-                        let _ = umbriel::focus_window(&target_id).await;
-                        if should_tab_search {
+                    core.compositor.focus_window(h, target_id);
+                    if should_tab_search {
+                        h.spawn(async move {
                             tokio::task::spawn_blocking(move || {
                                 use expressive_core::clipboard::{wl_copy_bytes, wl_copy_clear};
                                 use std::process::{Command, Stdio};
@@ -1952,8 +1940,8 @@ pub extern "C" fn es_core_dispatch(
                                     }
                                 }
                             });
-                        }
-                    });
+                        });
+                    }
                 }
             }
         }
@@ -2332,7 +2320,7 @@ pub extern "C" fn es_core_dispatch(
         }
         "dock.activateApp" => {
             if let Some(app_id) = payload.get("appId").and_then(Value::as_str) {
-                let st = core.umbriel_rx.borrow().clone();
+                let st = core.compositor.state_rx.borrow().clone();
                 let mut wins: Vec<_> = st
                     .windows
                     .iter()
@@ -2354,9 +2342,7 @@ pub extern "C" fn es_core_dispatch(
                     if let Ok(mut m) = core.last_cycled.lock() {
                         m.insert(app_key, target_id.clone());
                     }
-                    h.spawn(async move {
-                        let _ = umbriel::focus_window(&target_id).await;
-                    });
+                    core.compositor.focus_window(h, target_id);
                 } else if let Some(app) = core
                     .catalog
                     .read()
