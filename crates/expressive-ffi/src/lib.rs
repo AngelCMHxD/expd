@@ -1309,6 +1309,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         let nh = Arc::clone(&notif_handle);
         let pm = Arc::clone(&plugins_mgr);
         let cfg_ipc = Arc::clone(&cfg_arc);
+        let comp_ipc = Arc::clone(&compositor_handle);
         let sbs_ipc = side_by_side;
         h.spawn(async move {
             let path = ipc_socket_path();
@@ -1331,6 +1332,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                 let nh_c = Arc::clone(&nh);
                 let pm_c = Arc::clone(&pm);
                 let cfg_c = Arc::clone(&cfg_ipc);
+                let comp_c = Arc::clone(&comp_ipc);
                 tokio::spawn(async move {
                     let (r, mut w) = stream.into_split();
                     let mut reader = BufReader::new(r);
@@ -1616,7 +1618,11 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                         } else {
                             match cmd.as_str() {
                                 "help" => {
-                                    "usage: expd <toggle|launcher|wallpapers|session|settings|qs|close|screenshot|record|stop-record|colorpicker|clipboard|emoji|lock|dock|dock-mode|game-mode|widgets|widgets-edit|plugin|stats|test-notification|test-polkit|quit|help|completions>\n".to_string()
+                                    "usage: expd <toggle|launcher|wallpapers|session|settings|qs|close|close-or-hide|screenshot|record|stop-record|colorpicker|clipboard|emoji|lock|dock|dock-mode|game-mode|widgets|widgets-edit|plugin|stats|test-notification|test-polkit|quit|help|completions>\n".to_string()
+                                }
+                                "close-or-hide" => {
+                                    comp_c.close_or_hide_focused(&tokio::runtime::Handle::current());
+                                    "ok:close-or-hide\n".to_string()
                                 }
                                 "stats" => {
                                     let (pss, rss) = expressive_core::read_self_memory_mib();

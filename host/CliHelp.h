@@ -34,6 +34,7 @@ inline void printMainHelp()
         "  settings [tab]                Toggle Settings, or open a specific tab\n"
         "  qs <page>                     Open a Quick Settings subpage\n"
         "  close                         Close active overlay, menu, or capture UI\n"
+        "  close-or-hide                 Hide focused scratchpad window, or close focused window\n"
         "\n"
         "Capture & utilities:\n"
         "  screenshot                    Open screenshot capture overlay\n"
