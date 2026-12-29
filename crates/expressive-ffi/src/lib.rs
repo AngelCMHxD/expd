@@ -2490,20 +2490,43 @@ fn es_core_dispatch_inner(
         "sysmon.stop" => core.sysmon.set_viewing(false),
         "sysmon.widgetsStart" => core.sysmon.set_widgets_viewing(true),
         "sysmon.widgetsStop" => core.sysmon.set_widgets_viewing(false),
+        "sysmon.setFilter" => {
+            let filter = payload
+                .get("filter")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            core.sysmon.set_filter(filter);
+        }
         "sysmon.killProcess" => {
-            let pid = payload
-                .get("pid")
-                .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
-                .unwrap_or(0) as i32;
+            let pid_raw = payload.get("pid").and_then(Value::as_i64);
+            let start_time = payload.get("startTime").and_then(Value::as_u64);
             let force = payload
                 .get("force")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let (Some(pid), Some(start_time)) = (
+                pid_raw.and_then(|v| i32::try_from(v).ok()).filter(|&p| p > 1),
+                start_time,
+            ) else {
+                let notifs = Arc::clone(&core.notifications);
+                h.spawn(async move {
+                    notifs
+                        .push_local(
+                            "expd",
+                            "dialog-warning",
+                            "System Monitor",
+                            "Invalid process identifier",
+                        )
+                        .await;
+                });
+                return;
+            };
             let sysmon = Arc::clone(&core.sysmon);
             let notifs = Arc::clone(&core.notifications);
             h.spawn(async move {
                 let res = tokio::task::spawn_blocking(move || {
-                    expressive_core::sysmon::kill_process(pid, force)
+                    expressive_core::sysmon::kill_process(pid, start_time, force)
                 })
                 .await
                 .unwrap_or_else(|e| Err(format!("Task error: {e}")));

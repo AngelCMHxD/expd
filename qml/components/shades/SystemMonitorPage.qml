@@ -14,6 +14,18 @@ ColumnLayout {
     property bool procSearchOpen: false
     property string procFilter: ""
     property var terminatedPids: ({})
+    property int activeHoldCount: 0
+    property bool procListPendingSync: false
+
+    ListModel { id: procModel }
+
+    Timer {
+        id: filterDebounceTimer
+        interval: 150
+        onTriggered: {
+            Core.dispatch("sysmon.setFilter", { filter: root.procFilter });
+        }
+    }
 
     function formatRate(kbps) {
         const v = Number(kbps || 0);
@@ -38,31 +50,97 @@ ColumnLayout {
         return ts !== undefined && (Date.now() - ts) < 8000;
     }
 
-    readonly property var filteredProcesses: {
+    readonly property bool freezeProcReorder: procListHover.hovered || root.activeHoldCount > 0
+
+    onFreezeProcReorderChanged: {
+        if (!freezeProcReorder && procListPendingSync) {
+            procListPendingSync = false;
+            syncProcModel();
+        }
+    }
+    onDChanged: syncProcModel()
+    onProcSortByChanged: syncProcModel()
+    onProcFilterChanged: filterDebounceTimer.restart()
+    Component.onCompleted: syncProcModel()
+
+    function syncProcModel() {
         const raw = (d && d.processes && d.processes.length !== undefined) ? d.processes : [];
-        const q = procFilter.trim().toLowerCase();
-        const out = [];
+        const sorted = [];
         for (let i = 0; i < raw.length; i++) {
             const p = raw[i];
             if (!p) continue;
-            if (q.length > 0) {
-                const nameLo = String(p.name || "").toLowerCase();
-                const pidStr = String(p.pid || "");
-                if (nameLo.indexOf(q) === -1 && pidStr.indexOf(q) === -1) continue;
-            }
-            out.push(p);
+            sorted.push({
+                pid: Number(p.pid || 0),
+                startTime: Number(p.startTime || 0),
+                name: String(p.name || "process"),
+                cpuPercent: Number(p.cpuPercent || 0),
+                memMib: Number(p.memMib || 0),
+                canKill: Boolean(p.canKill)
+            });
         }
-        out.sort(function(a, b) {
+        sorted.sort(function(a, b) {
             if (procSortBy === "mem") {
-                const dm = Number(b.memMib || 0) - Number(a.memMib || 0);
+                const dm = b.memMib - a.memMib;
                 if (Math.abs(dm) > 0.01) return dm;
-                return Number(b.cpuPercent || 0) - Number(a.cpuPercent || 0);
+                return b.cpuPercent - a.cpuPercent;
             }
-            const dc = Number(b.cpuPercent || 0) - Number(a.cpuPercent || 0);
+            const dc = b.cpuPercent - a.cpuPercent;
             if (Math.abs(dc) > 0.01) return dc;
-            return Number(b.memMib || 0) - Number(a.memMib || 0);
+            return b.memMib - a.memMib;
         });
-        return out;
+
+        const byKey = {};
+        for (let i = 0; i < sorted.length; i++) {
+            const p = sorted[i];
+            byKey[p.pid + ":" + p.startTime] = p;
+        }
+
+        // Freeze structural reorder/removal while hovered or holding Kill to avoid misclicks.
+        if (freezeProcReorder && procModel.count > 0) {
+            for (let i = 0; i < procModel.count; i++) {
+                const row = procModel.get(i);
+                const upd = byKey[row.pid + ":" + row.startTime];
+                if (upd) {
+                    procModel.setProperty(i, "cpuPercent", upd.cpuPercent);
+                    procModel.setProperty(i, "memMib", upd.memMib);
+                    procModel.setProperty(i, "canKill", upd.canKill);
+                    procModel.setProperty(i, "name", upd.name);
+                }
+            }
+            procListPendingSync = true;
+            return;
+        }
+
+        // In-place reconciliation preserving existing delegates for unchanged (pid, startTime).
+        for (let i = procModel.count - 1; i >= 0; i--) {
+            const row = procModel.get(i);
+            if (!byKey[row.pid + ":" + row.startTime]) {
+                procModel.remove(i);
+            }
+        }
+        for (let target = 0; target < sorted.length; target++) {
+            const item = sorted[target];
+            const key = item.pid + ":" + item.startTime;
+            let cur = -1;
+            for (let j = target; j < procModel.count; j++) {
+                const r = procModel.get(j);
+                if ((r.pid + ":" + r.startTime) === key) {
+                    cur = j;
+                    break;
+                }
+            }
+            if (cur === -1) {
+                procModel.insert(target, item);
+            } else {
+                if (cur !== target) {
+                    procModel.move(cur, target, 1);
+                }
+                procModel.setProperty(target, "name", item.name);
+                procModel.setProperty(target, "cpuPercent", item.cpuPercent);
+                procModel.setProperty(target, "memMib", item.memMib);
+                procModel.setProperty(target, "canKill", item.canKill);
+            }
+        }
     }
 
     component StatBadge: Item {
@@ -528,7 +606,7 @@ ColumnLayout {
             }
 
             Text {
-                text: root.filteredProcesses.length > 0 ? ("· " + root.filteredProcesses.length) : ""
+                text: procModel.count > 0 ? ("· " + procModel.count) : ""
                 color: Theme.fgSurfaceVariant
                 font.family: Theme.fontMono
                 font.pixelSize: 10
@@ -700,13 +778,15 @@ ColumnLayout {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
 
+            HoverHandler { id: procListHover }
+
             ColumnLayout {
                 id: procCol
                 width: procFlick.width
                 spacing: 4
 
                 Text {
-                    visible: root.filteredProcesses.length === 0
+                    visible: procModel.count === 0
                     Layout.fillWidth: true
                     Layout.topMargin: 8
                     Layout.bottomMargin: 8
@@ -719,18 +799,28 @@ ColumnLayout {
                 }
 
                 Repeater {
-                    model: root.filteredProcesses
+                    model: procModel
                     delegate: Rectangle {
                         id: procRow
-                        required property var modelData
-                        readonly property int pid: Number(modelData.pid || 0)
-                        readonly property string procName: String(modelData.name || "process")
-                        readonly property real cpuPct: Number(modelData.cpuPercent || 0)
-                        readonly property real memMib: Number(modelData.memMib || 0)
-                        readonly property bool canKill: Boolean(modelData.canKill)
+                        required property int pid
+                        required property real startTime
+                        required property string name
+                        required property real cpuPercent
+                        required property real memMib
+                        required property bool canKill
+                        readonly property string procName: name
+                        readonly property real cpuPct: cpuPercent
                         readonly property bool forceReady: root.wasTerminatedRecently(pid)
                         property real holdProgress: 0.0
                         property bool holdFired: false
+                        property bool holding: false
+
+                        Component.onDestruction: {
+                            if (holding) {
+                                holding = false;
+                                root.activeHoldCount = Math.max(0, root.activeHoldCount - 1);
+                            }
+                        }
 
                         Layout.fillWidth: true
                         Layout.preferredHeight: 28
@@ -829,7 +919,7 @@ ColumnLayout {
                                         if (killM.pressed) {
                                             procRow.holdFired = true;
                                             Core.playSound("tileClick", 0);
-                                            Core.dispatch("sysmon.killProcess", { pid: procRow.pid, force: true });
+                                            Core.dispatch("sysmon.killProcess", { pid: procRow.pid, startTime: procRow.startTime, force: true });
                                         }
                                     }
                                 }
@@ -842,6 +932,10 @@ ColumnLayout {
                                     onEntered: Core.playSound("hover", 0)
                                     onPressed: {
                                         procRow.holdFired = false;
+                                        if (!procRow.holding) {
+                                            procRow.holding = true;
+                                            root.activeHoldCount += 1;
+                                        }
                                         if (!procRow.forceReady) {
                                             procRow.holdProgress = 0.0;
                                             holdAnim.restart();
@@ -850,10 +944,18 @@ ColumnLayout {
                                     onReleased: {
                                         holdAnim.stop();
                                         procRow.holdProgress = 0.0;
+                                        if (procRow.holding) {
+                                            procRow.holding = false;
+                                            root.activeHoldCount = Math.max(0, root.activeHoldCount - 1);
+                                        }
                                     }
                                     onCanceled: {
                                         holdAnim.stop();
                                         procRow.holdProgress = 0.0;
+                                        if (procRow.holding) {
+                                            procRow.holding = false;
+                                            root.activeHoldCount = Math.max(0, root.activeHoldCount - 1);
+                                        }
                                     }
                                     onClicked: {
                                         if (procRow.holdFired) {
@@ -862,10 +964,10 @@ ColumnLayout {
                                         }
                                         Core.playSound("settingsButton", 0);
                                         if (procRow.forceReady) {
-                                            Core.dispatch("sysmon.killProcess", { pid: procRow.pid, force: true });
+                                            Core.dispatch("sysmon.killProcess", { pid: procRow.pid, startTime: procRow.startTime, force: true });
                                         } else {
                                             root.markTerminated(procRow.pid);
-                                            Core.dispatch("sysmon.killProcess", { pid: procRow.pid, force: false });
+                                            Core.dispatch("sysmon.killProcess", { pid: procRow.pid, startTime: procRow.startTime, force: false });
                                         }
                                     }
                                 }

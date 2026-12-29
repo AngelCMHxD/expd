@@ -26,6 +26,7 @@ type Emit = Arc<dyn Fn(Value) + Send + Sync + 'static>;
 #[serde(rename_all = "camelCase")]
 pub struct ProcessInfo {
     pub pid: i32,
+    pub start_time: u64,
     pub name: String,
     pub cpu_percent: f64,
     pub mem_mib: f64,
@@ -35,6 +36,7 @@ pub struct ProcessInfo {
 pub struct SysMonHandle {
     viewing: AtomicBool,
     widgets_viewing: AtomicBool,
+    filter: Mutex<String>,
     latest: Mutex<Option<Value>>,
     emit: Emit,
     wake: Arc<Notify>,
@@ -63,6 +65,20 @@ impl SysMonHandle {
         }
     }
 
+    /// Update the backend process filter (applied before the top-25 cap so idle/frozen
+    /// background processes can always be found and terminated).
+    pub fn set_filter(&self, filter: String) {
+        let trimmed = filter.trim().to_string();
+        let mut guard = self.filter.lock().unwrap();
+        if *guard != trimmed {
+            *guard = trimmed;
+            drop(guard);
+            if self.viewing.load(Ordering::Relaxed) {
+                self.wake.notify_one();
+            }
+        }
+    }
+
     /// Independent viewing flag for desktop widgets so closing Quick Settings never
     /// pauses live updates on visible System Monitor / Storage & RAM widgets.
     pub fn set_widgets_viewing(&self, on: bool) {
@@ -81,6 +97,7 @@ pub fn spawn_sysmon(
     let handle = Arc::new(SysMonHandle {
         viewing: AtomicBool::new(false),
         widgets_viewing: AtomicBool::new(false),
+        filter: Mutex::new(String::new()),
         latest: Mutex::new(None),
         emit: Arc::new(emit),
         wake: Arc::clone(&wake),
@@ -90,21 +107,39 @@ pub fn spawn_sysmon(
         let info = tokio::task::spawn_blocking(read_static_info)
             .await
             .unwrap_or_else(|_| json!({}));
-        let mut sampler = Sampler::new();
+        let mut sampler = Some(Sampler::new());
+        let mut next_history_at = Instant::now() + FIRST_SAMPLE_DELAY;
         let mut delay = FIRST_SAMPLE_DELAY;
         loop {
-            tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
-                _ = wake.notified() => {}
-            }
-            let include_processes = h.viewing.load(Ordering::Relaxed);
-            let need_proc_warmup = include_processes && !sampler.has_proc_baseline();
-            let mut payload = sampler.sample(include_processes);
-            delay = if need_proc_warmup {
-                PROC_WARMUP_INTERVAL
-            } else {
-                SAMPLE_INTERVAL
+            let timed_out = tokio::select! {
+                _ = tokio::time::sleep(delay) => true,
+                _ = wake.notified() => false,
             };
+            let include_processes = h.viewing.load(Ordering::Relaxed);
+            let proc_filter = h.filter.lock().unwrap().clone();
+            let now = Instant::now();
+            let is_regular_tick = timed_out && now >= next_history_at;
+            if is_regular_tick {
+                next_history_at = now + SAMPLE_INTERVAL;
+            }
+            let Some(mut s) = sampler.take() else {
+                break;
+            };
+            let need_proc_warmup = include_processes && !s.has_proc_baseline();
+            let Ok((s_back, mut payload)) = tokio::task::spawn_blocking(move || {
+                let p = s.sample(include_processes, &proc_filter, is_regular_tick);
+                (s, p)
+            })
+            .await
+            else {
+                break;
+            };
+            sampler = Some(s_back);
+            if need_proc_warmup {
+                delay = PROC_WARMUP_INTERVAL.min(next_history_at.saturating_duration_since(Instant::now()));
+            } else {
+                delay = next_history_at.saturating_duration_since(Instant::now()).max(Duration::from_millis(50));
+            }
             if let (Some(obj), Some(extra)) = (payload.as_object_mut(), info.as_object()) {
                 for (k, v) in extra {
                     obj.insert(k.clone(), v.clone());
@@ -207,7 +242,7 @@ struct Sampler {
     prev_cpu: Option<(u64, u64)>,
     prev_net: Option<(u64, u64, Instant)>,
     prev_proc_total_cpu: Option<u64>,
-    prev_proc_ticks: HashMap<i32, u64>,
+    prev_proc_ticks: HashMap<(i32, u64), u64>,
     cpu_pct: f64,
     rx_kbps: f64,
     tx_kbps: f64,
@@ -259,7 +294,7 @@ impl Sampler {
         self.prev_proc_total_cpu.is_some()
     }
 
-    fn sample(&mut self, include_processes: bool) -> Value {
+    fn sample(&mut self, include_processes: bool, proc_filter: &str, push_history: bool) -> Value {
         let cur_cpu = read_cpu_stat();
         if let Some((total, idle)) = cur_cpu {
             if let Some((pt, pi)) = self.prev_cpu
@@ -273,7 +308,7 @@ impl Sampler {
         }
 
         let processes = if include_processes {
-            self.sample_top_processes(cur_cpu.map(|(t, _)| t))
+            self.sample_top_processes(cur_cpu.map(|(t, _)| t), proc_filter)
         } else {
             if !self.prev_proc_ticks.is_empty() || self.prev_proc_total_cpu.is_some() {
                 self.prev_proc_ticks.clear();
@@ -314,13 +349,15 @@ impl Sampler {
 
         let (disk_used, disk_total, disk_pct) = read_disk_root();
 
-        push(&mut self.cpu_hist, self.cpu_pct);
-        push(&mut self.temp_hist, cpu_temp.unwrap_or(0) as f64);
-        push(&mut self.gpu_hist, gpu_pct.unwrap_or(0) as f64);
-        push(&mut self.gpu_temp_hist, gpu_temp.unwrap_or(0) as f64);
-        push(&mut self.mem_hist, mem_pct);
-        push(&mut self.rx_hist, self.rx_kbps);
-        push(&mut self.tx_hist, self.tx_kbps);
+        if push_history {
+            push(&mut self.cpu_hist, self.cpu_pct);
+            push(&mut self.temp_hist, cpu_temp.unwrap_or(0) as f64);
+            push(&mut self.gpu_hist, gpu_pct.unwrap_or(0) as f64);
+            push(&mut self.gpu_temp_hist, gpu_temp.unwrap_or(0) as f64);
+            push(&mut self.mem_hist, mem_pct);
+            push(&mut self.rx_hist, self.rx_kbps);
+            push(&mut self.tx_hist, self.tx_kbps);
+        }
 
         json!({
             "cpuPercent": self.cpu_pct,
@@ -354,13 +391,18 @@ impl Sampler {
         })
     }
 
-    fn sample_top_processes(&mut self, cur_total_cpu: Option<u64>) -> Vec<ProcessInfo> {
+    fn sample_top_processes(
+        &mut self,
+        cur_total_cpu: Option<u64>,
+        proc_filter: &str,
+    ) -> Vec<ProcessInfo> {
         let total_delta = match (self.prev_proc_total_cpu, cur_total_cpu) {
             (Some(prev), Some(cur)) if cur > prev => Some((cur - prev) as f64),
             _ => None,
         };
         self.prev_proc_total_cpu = cur_total_cpu;
 
+        let filter_lo = proc_filter.trim().to_ascii_lowercase();
         let my_uid = unsafe { libc::geteuid() };
         let self_pid = std::process::id() as i32;
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
@@ -369,7 +411,7 @@ impl Sampler {
             return Vec::new();
         };
 
-        let mut next_ticks: HashMap<i32, u64> = HashMap::new();
+        let mut next_ticks: HashMap<(i32, u64), u64> = HashMap::new();
         let mut all: Vec<ProcessInfo> = Vec::new();
 
         for entry in entries.flatten() {
@@ -403,17 +445,29 @@ impl Sampler {
                 }
             }
 
+            let key = (pid, parsed.start_time);
             let ticks = parsed.utime.saturating_add(parsed.stime);
-            let cpu_percent = match (total_delta, self.prev_proc_ticks.get(&pid)) {
+            let cpu_percent = match (total_delta, self.prev_proc_ticks.get(&key)) {
                 (Some(dt), Some(&prev)) if dt > 0.0 && ticks >= prev => {
                     let pct = ((ticks - prev) as f64 / dt) * 100.0;
                     ((pct * 10.0).round() / 10.0).clamp(0.0, 100.0)
                 }
                 _ => 0.0,
             };
-            next_ticks.insert(pid, ticks);
+            next_ticks.insert(key, ticks);
 
             let display_name = resolve_process_display_name(&proc_dir, &parsed.comm);
+            if !filter_lo.is_empty() {
+                let name_lo = display_name.to_ascii_lowercase();
+                let comm_lo = parsed.comm.to_ascii_lowercase();
+                if !name_lo.contains(&filter_lo)
+                    && !comm_lo.contains(&filter_lo)
+                    && !pid_str.contains(&filter_lo)
+                {
+                    continue;
+                }
+            }
+
             let mem_bytes = parsed.rss_pages.saturating_mul(page_size);
             let mem_mib = ((mem_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
             let can_kill = pid > 1
@@ -424,6 +478,7 @@ impl Sampler {
 
             all.push(ProcessInfo {
                 pid,
+                start_time: parsed.start_time,
                 name: display_name,
                 cpu_percent,
                 mem_mib,
@@ -440,6 +495,7 @@ struct ParsedProcStat {
     comm: String,
     utime: u64,
     stime: u64,
+    start_time: u64,
     rss_pages: u64,
 }
 
@@ -452,17 +508,20 @@ fn parse_proc_stat(raw: &str) -> Option<ParsedProcStat> {
     let comm = raw[lparen + 1..rparen].to_string();
     let rest = raw.get(rparen + 1..)?.trim();
     let fields: Vec<&str> = rest.split_whitespace().collect();
-    // After ')': [0]=state, [11]=utime (field 14), [12]=stime (field 15), [21]=rss (field 24)
+    // After ')': [0]=state (field 3), [11]=utime (field 14), [12]=stime (field 15),
+    // [19]=starttime (field 22), [21]=rss (field 24)
     if fields.len() <= 21 {
         return None;
     }
     let utime = fields[11].parse::<u64>().ok()?;
     let stime = fields[12].parse::<u64>().ok()?;
+    let start_time = fields[19].parse::<u64>().ok()?;
     let rss_pages = fields[21].parse::<i64>().ok()?.max(0) as u64;
     Some(ParsedProcStat {
         comm,
         utime,
         stime,
+        start_time,
         rss_pages,
     })
 }
@@ -492,6 +551,13 @@ fn resolve_process_display_name(proc_dir: &Path, comm: &str) -> String {
 
 pub fn is_protected_process(name: &str) -> bool {
     let lo = name.trim().to_ascii_lowercase();
+    if lo.starts_with("xdg-desktop-por")
+        || lo.starts_with("polkit")
+        || lo.starts_with("gnome-keyring-d")
+        || lo.starts_with("xwayland-satell")
+    {
+        return true;
+    }
     matches!(
         lo.as_str(),
         "expd"
@@ -502,7 +568,10 @@ pub fn is_protected_process(name: &str) -> bool {
             | "niri"
             | "river"
             | "wayfire"
+            | "kwin_wayland"
             | "xwayland"
+            | "awww-daemon"
+            | "swww-daemon"
             | "systemd"
             | "init"
             | "dbus-daemon"
@@ -510,8 +579,6 @@ pub fn is_protected_process(name: &str) -> bool {
             | "pipewire"
             | "pipewire-pulse"
             | "wireplumber"
-            | "polkitd"
-            | "xdg-desktop-portal"
     )
 }
 
@@ -573,15 +640,43 @@ fn select_top_processes(all: Vec<ProcessInfo>, limit: usize) -> Vec<ProcessInfo>
     out
 }
 
-/// Safely sends SIGTERM (`force = false`) or SIGKILL (`force = true`) to a user-owned process.
-/// Refuses to signal PID <= 1, `expd` itself, other users' processes, or protected session daemons.
-pub fn kill_process(pid: i32, force: bool) -> Result<(), String> {
+struct PidFd(libc::c_int);
+
+impl Drop for PidFd {
+    fn drop(&mut self) {
+        if self.0 >= 0 {
+            unsafe {
+                libc::close(self.0);
+            }
+        }
+    }
+}
+
+/// Safely sends SIGTERM (`force = false`) or SIGKILL (`force = true`) to a user-owned process
+/// using `pidfd_open` + `/proc/<pid>/stat` `starttime` verification + `pidfd_send_signal` to
+/// eliminate PID-reuse TOCTOU races.
+pub fn kill_process(pid: i32, expected_start_time: u64, force: bool) -> Result<(), String> {
     let self_pid = std::process::id() as i32;
     if pid <= 1 || pid == self_pid {
         return Err("Refusing to terminate protected system/shell process".into());
     }
 
+    let raw_fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0 as libc::c_uint) };
+    if raw_fd < 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(format!("Process {pid} no longer exists ({err})"));
+    }
+    let pidfd = PidFd(raw_fd as libc::c_int);
+
     let proc_dir = Path::new("/proc").join(pid.to_string());
+    let stat_raw = std::fs::read_to_string(proc_dir.join("stat"))
+        .map_err(|_| format!("Process {pid} no longer exists"))?;
+    let parsed = parse_proc_stat(&stat_raw)
+        .ok_or_else(|| format!("Failed to inspect process {pid}"))?;
+    if parsed.start_time != expected_start_time {
+        return Err(format!("Refusing to signal PID {pid}: process identity changed"));
+    }
+
     let meta = std::fs::metadata(&proc_dir)
         .map_err(|_| format!("Process {pid} no longer exists"))?;
     let my_uid = unsafe { libc::geteuid() };
@@ -589,17 +684,24 @@ pub fn kill_process(pid: i32, force: bool) -> Result<(), String> {
         return Err(format!("Permission denied: process {pid} belongs to another user"));
     }
 
-    let comm = std::fs::read_to_string(proc_dir.join("comm"))
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let display = resolve_process_display_name(&proc_dir, &comm);
-    if is_protected_process(&comm) || is_protected_process(&display) {
-        return Err(format!("Refusing to terminate protected process '{comm}'"));
+    let display = resolve_process_display_name(&proc_dir, &parsed.comm);
+    if is_protected_process(&parsed.comm) || is_protected_process(&display) {
+        return Err(format!(
+            "Refusing to terminate protected process '{}'",
+            parsed.comm
+        ));
     }
 
     let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
-    let rc = unsafe { libc::kill(pid, sig) };
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            pidfd.0,
+            sig,
+            std::ptr::null::<libc::siginfo_t>(),
+            0 as libc::c_uint,
+        )
+    };
     if rc != 0 {
         let err = std::io::Error::last_os_error();
         return Err(format!("Failed to signal process {pid}: {err}"));
@@ -763,16 +865,18 @@ mod tests {
     fn sampler_produces_plausible_values() {
         let mut s = Sampler::new();
         std::thread::sleep(Duration::from_millis(200));
-        let v_bg = s.sample(false);
+        let v_bg = s.sample(false, "", true);
         assert!(v_bg["memTotalGiB"].as_f64().unwrap() > 0.0);
         assert!(v_bg["diskTotalGB"].as_f64().unwrap() > 0.0);
         assert!(v_bg["cpuPercent"].as_f64().unwrap() <= 100.0);
         assert_eq!(v_bg["cpuHistory"].as_array().unwrap().len(), 1);
         assert!(v_bg["processes"].as_array().unwrap().is_empty());
 
-        let v_fg = s.sample(true);
+        let v_fg = s.sample(true, "", false);
+        assert_eq!(v_fg["cpuHistory"].as_array().unwrap().len(), 1);
         assert!(!v_fg["processes"].as_array().unwrap().is_empty());
         assert!(v_fg["processes"].as_array().unwrap().len() <= MAX_TOP_PROCESSES);
+        assert!(v_fg["processes"][0]["startTime"].as_u64().unwrap() > 0);
     }
 
     #[test]
@@ -782,7 +886,13 @@ mod tests {
         assert_eq!(parsed.comm, "Web Content (1)");
         assert_eq!(parsed.utime, 120);
         assert_eq!(parsed.stime, 35);
+        assert_eq!(parsed.start_time, 999);
         assert_eq!(parsed.rss_pages, 1024);
+
+        let sample2 = "7 (foo (bar)) R 1 7 7 0 -1 0 0 0 0 0 1 2 0 0 20 0 1 0 123456 0 42 0";
+        let parsed2 = parse_proc_stat(sample2).expect("valid nested parens stat");
+        assert_eq!(parsed2.comm, "foo (bar)");
+        assert_eq!(parsed2.start_time, 123456);
     }
 
     #[test]
@@ -790,9 +900,18 @@ mod tests {
         assert!(is_protected_process("expd"));
         assert!(is_protected_process("umbriel"));
         assert!(is_protected_process("systemd"));
+        assert!(is_protected_process("xdg-desktop-por"));
+        assert!(is_protected_process("polkit-gnome-au"));
+        assert!(is_protected_process("gnome-keyring-d"));
+        assert!(is_protected_process("awww-daemon"));
+        assert!(is_protected_process("swww-daemon"));
+        assert!(is_protected_process("kwin_wayland"));
+        assert!(is_protected_process("niri"));
+        assert!(is_protected_process("wayfire"));
+        assert!(is_protected_process("xwayland-satell"));
         assert!(!is_protected_process("firefox"));
-        assert!(kill_process(1, false).is_err());
-        assert!(kill_process(0, true).is_err());
-        assert!(kill_process(std::process::id() as i32, true).is_err());
+        assert!(kill_process(1, 0, false).is_err());
+        assert!(kill_process(0, 0, true).is_err());
+        assert!(kill_process(std::process::id() as i32, 0, true).is_err());
     }
 }
