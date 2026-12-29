@@ -154,12 +154,20 @@ int main(int argc, char *argv[])
         }
     }
 
-    // Default to Qt Quick's basic render loop on Wayland: QSGThreadedRenderLoop
-    // spawns one QSGRenderThread per LayerWindow and can deadlock the GUI thread
-    // in QWaitCondition::wait() during expose / VT-switch / LockScreen teardown
-    // (especially on NVIDIA EGL). Respect any explicit QSG_RENDER_LOOP override.
+    // Default to Qt Quick's basic render loop on Wayland when an NVIDIA GPU/EGL
+    // stack is detected: QSGThreadedRenderLoop spawns one QSGRenderThread per
+    // LayerWindow and can deadlock the GUI thread in QWaitCondition::wait()
+    // during expose / VT-switch / LockScreen teardown on NVIDIA EGL. Leave
+    // AMD/Intel Mesa on Qt's default threaded render loop, and always respect
+    // any explicit QSG_RENDER_LOOP override.
     if (qEnvironmentVariableIsEmpty("QSG_RENDER_LOOP")) {
-        qputenv("QSG_RENDER_LOOP", "basic");
+        const bool isNvidia =
+            QFileInfo::exists(QStringLiteral("/sys/module/nvidia")) ||
+            qEnvironmentVariable("GBM_BACKEND") == QLatin1String("nvidia-drm") ||
+            qEnvironmentVariable("__GLX_VENDOR_LIBRARY_NAME") == QLatin1String("nvidia");
+        if (isNvidia) {
+            qputenv("QSG_RENDER_LOOP", "basic");
+        }
     }
 
     QLoggingCategory::setFilterRules(QStringLiteral("qt.gui.imageio.warning=false"));

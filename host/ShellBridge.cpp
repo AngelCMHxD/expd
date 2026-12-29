@@ -13,6 +13,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QStandardPaths>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -762,27 +763,19 @@ void ShellBridge::restartShell() const
         runArgs << QStringLiteral("--user")
                 << QStringLiteral("--collect")
                 << QStringLiteral("--quiet");
-        static const char *kForwardEnv[] = {
-            "WAYLAND_DISPLAY",
-            "DISPLAY",
-            "XDG_RUNTIME_DIR",
-            "DBUS_SESSION_BUS_ADDRESS",
-            "XDG_CURRENT_DESKTOP",
-            "XDG_SESSION_DESKTOP",
-            "UMBRIEL_SOCKET",
-            "LABWC_PID",
-            "SWAYSOCK",
-            "HYPRLAND_INSTANCE_SIGNATURE",
-            "EXPRESSIVE_QML_DIR",
-        };
-        for (const char *key : kForwardEnv) {
-            const QString val = qEnvironmentVariable(key);
-            if (!val.isEmpty()) {
-                runArgs << QStringLiteral("--setenv=%1=%2").arg(QString::fromLatin1(key), val);
+        const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        const QStringList keys = env.keys();
+        for (const QString &key : keys) {
+            if (key.isEmpty() ||
+                key == QLatin1String("NOTIFY_SOCKET") ||
+                key == QLatin1String("INVOCATION_ID") ||
+                key == QLatin1String("JOURNAL_STREAM")) {
+                continue;
             }
+            runArgs << QStringLiteral("--setenv=%1=%2").arg(key, env.value(key));
         }
         runArgs << QStringLiteral("--") << appPath << appArgs;
-        if (QProcess::execute(systemdRun, runArgs) == 0) {
+        if (QProcess::startDetached(systemdRun, runArgs)) {
             return;
         }
     }
