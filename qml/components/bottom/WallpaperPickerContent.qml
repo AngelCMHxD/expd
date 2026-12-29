@@ -205,7 +205,12 @@ Item {
                     id: thumbCell
                     required property string modelData
                     readonly property bool isCurrent: wpPicker.currentPath === modelData
-                    readonly property bool isAnim: /\.(gif|webp)$/i.test(modelData)
+                    readonly property bool isVideo: /\.(mp4|m4v|webm|mov|mkv)$/i.test(modelData)
+                    readonly property bool isAnim: /\.(gif|webp)$/i.test(modelData) || isVideo
+                    readonly property string mediaBadge: {
+                        const dot = modelData.lastIndexOf(".");
+                        return dot >= 0 ? modelData.slice(dot + 1).toUpperCase() : "ANIM";
+                    }
                     width: grid.cellWidth
                     height: grid.cellHeight
 
@@ -229,7 +234,9 @@ Item {
 
                             Image {
                                 anchors.fill: parent
-                                source: "file://" + thumbCell.modelData
+                                source: thumbCell.isVideo
+                                    ? ("image://expressive/file/" + encodeURIComponent(thumbCell.modelData))
+                                    : ("file://" + thumbCell.modelData)
                                 sourceSize: Qt.size(320, 180)
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true
@@ -239,7 +246,7 @@ Item {
                                 Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                             }
 
-                            // GIF / WebP badge
+                            // Video / GIF / WebP badge
                             Rectangle {
                                 visible: thumbCell.isAnim
                                 anchors.top: parent.top
@@ -253,7 +260,7 @@ Item {
                                 Text {
                                     id: gifBadgeTxt
                                     anchors.centerIn: parent
-                                    text: "GIF"
+                                    text: thumbCell.mediaBadge
                                     color: Theme.primary
                                     font.family: Theme.fontSans
                                     font.pixelSize: 9

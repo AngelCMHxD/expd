@@ -386,9 +386,15 @@ fn fast_box_blur(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
 fn prepare_wallpaper_bg(path: &str, w: u32, h: u32, fallback: [u8; 3]) -> (Vec<u8>, Vec<u8>) {
     let pixel_count = (w as usize) * (h as usize) * 4;
     let scrim_inv = 1.0 - 0.44f32;
-    if !path.is_empty()
-        && Path::new(path).is_file()
-        && let Ok(img) = image::open(path)
+    let resolved_path = if !path.is_empty() && crate::wallpaper::is_video_path(Path::new(path)) {
+        crate::wallpaper::ensure_video_poster(Path::new(path))
+    } else if !path.is_empty() && Path::new(path).is_file() {
+        Some(std::path::PathBuf::from(path))
+    } else {
+        None
+    };
+    if let Some(ref img_path) = resolved_path
+        && let Ok(img) = image::open(img_path)
     {
         let resized = img.resize_to_fill(w, h, image::imageops::FilterType::Triangle);
         let rgba = resized.to_rgba8();

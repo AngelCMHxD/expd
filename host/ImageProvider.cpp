@@ -1,4 +1,5 @@
 #include "ImageProvider.h"
+#include "VideoDecode.h"
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -20,6 +21,9 @@ static QImage loadFileScaled(const QString &path, const QSize &requestedSize)
 {
     if (path.isEmpty() || !QFileInfo::exists(path)) {
         return {};
+    }
+    if (isVideoWallpaperPath(path)) {
+        return decodeVideoThumbnail(path, requestedSize);
     }
     QImageReader reader(path);
     reader.setAutoTransform(true);
