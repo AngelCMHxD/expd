@@ -261,7 +261,10 @@ LayerWindow {
                 }
             }
 
-            MouseArea { anchors.fill: parent }
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.AllButtons
+            }
 
             Flickable {
                 id: menuFlick

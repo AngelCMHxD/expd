@@ -203,8 +203,11 @@ LayerWindow {
                 SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping; epsilon: 0.4 }
             }
 
-            // Absorb clicks inside the card
-            MouseArea { anchors.fill: parent }
+            // Absorb clicks inside the card (including right-click so it never dismisses the shade)
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.AllButtons
+            }
 
             transformOrigin: Item.Bottom
             state: "closed"

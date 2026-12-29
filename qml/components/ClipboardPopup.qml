@@ -140,7 +140,10 @@ LayerWindow {
         transformOrigin: Item.Top
         transform: Translate { id: cardTranslate; y: -16 }
 
-        MouseArea { anchors.fill: parent }
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+        }
 
         ColumnLayout {
             anchors.fill: parent

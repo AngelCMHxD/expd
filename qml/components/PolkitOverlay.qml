@@ -141,7 +141,10 @@ LayerWindow {
         }
 
         // Absorb clicks on card surface
-        MouseArea { anchors.fill: parent }
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+        }
 
         ColumnLayout {
             id: contentCol

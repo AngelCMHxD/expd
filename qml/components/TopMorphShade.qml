@@ -362,7 +362,10 @@ LayerWindow {
             }
 
             // Absorb clicks inside the card
-            MouseArea { anchors.fill: parent }
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.AllButtons
+            }
 
             transformOrigin: {
                 if (rootItem.isPluginRendered) {

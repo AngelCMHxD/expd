@@ -414,7 +414,10 @@ LayerWindow {
         transform: Translate { id: cardTrans; y: 14 }
 
         // Absorb clicks on card surface
-        MouseArea { anchors.fill: parent }
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+        }
 
         ColumnLayout {
             anchors.fill: parent
