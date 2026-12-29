@@ -574,7 +574,10 @@ async fn apply_native_colors(wallpaper_path: &str, dark_mode: bool, scheme: &str
         let cfg = ShellConfig::load_or_default();
         if !cfg.appearance.enabled_templates.is_empty() {
             let mode = if dark_mode { "dark" } else { "light" };
-            crate::templates::apply_enabled_templates(&cfg.appearance.enabled_templates, Some(mode));
+            crate::templates::apply_enabled_templates_noninteractive(
+                &cfg.appearance.enabled_templates,
+                Some(mode),
+            );
         }
         Ok::<(), anyhow::Error>(())
     })

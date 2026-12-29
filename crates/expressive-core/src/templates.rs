@@ -482,12 +482,14 @@ fn eval_placeholder(
     None
 }
 
-fn atomic_write_text(path: &Path, content: &str) -> std::io::Result<()> {
+fn atomic_write_text(path: &Path, content: &str, allow_pkexec: bool) -> std::io::Result<()> {
     if let Some(parent) = path.parent()
         && let Err(err) = std::fs::create_dir_all(parent)
-        && err.kind() == std::io::ErrorKind::PermissionDenied
     {
-        return write_with_pkexec_chown(path, content);
+        if err.kind() == std::io::ErrorKind::PermissionDenied && allow_pkexec {
+            return write_with_pkexec_chown(path, content);
+        }
+        return Err(err);
     }
     let tmp = path.with_extension(format!(
         "{}tmp",
@@ -504,7 +506,9 @@ fn atomic_write_text(path: &Path, content: &str) -> std::io::Result<()> {
                 // If the file already exists and is writable inside a root-owned dir, write directly.
                 match std::fs::write(path, content.as_bytes()) {
                     Ok(()) => Ok(()),
-                    Err(e2) if e2.kind() == std::io::ErrorKind::PermissionDenied => {
+                    Err(e2)
+                        if e2.kind() == std::io::ErrorKind::PermissionDenied && allow_pkexec =>
+                    {
                         write_with_pkexec_chown(path, content)
                     }
                     Err(e2) => Err(e2),
@@ -562,8 +566,28 @@ fn load_colors_json_maps() -> Option<(HashMap<String, String>, HashMap<String, S
 }
 
 /// Apply all enabled Noctalia/community/custom templates using the current `colors.json`.
+/// Interactive callers (e.g. toggling or applying templates in Settings) may invoke a one-time
+/// `pkexec` chown for root-owned targets such as Chromium policy files.
 /// Returns the number of template files written.
 pub fn apply_enabled_templates(enabled_ids: &[String], mode_override: Option<&str>) -> usize {
+    apply_enabled_templates_inner(enabled_ids, mode_override, true)
+}
+
+/// Apply all enabled templates without ever invoking `pkexec` (safe for background triggers
+/// such as automatic wallpaper rotation). Existing user-owned files inside root-owned
+/// directories are still updated directly; unwritable targets are skipped with a warning.
+pub fn apply_enabled_templates_noninteractive(
+    enabled_ids: &[String],
+    mode_override: Option<&str>,
+) -> usize {
+    apply_enabled_templates_inner(enabled_ids, mode_override, false)
+}
+
+fn apply_enabled_templates_inner(
+    enabled_ids: &[String],
+    mode_override: Option<&str>,
+    allow_pkexec: bool,
+) -> usize {
     if enabled_ids.is_empty() {
         return 0;
     }
@@ -705,7 +729,7 @@ pub fn apply_enabled_templates(enabled_ids: &[String], mode_override: Option<&st
                 {
                     continue;
                 }
-                match atomic_write_text(&out_path, &rendered) {
+                match atomic_write_text(&out_path, &rendered, allow_pkexec) {
                     Ok(()) => {
                         wrote_any = true;
                         written_count += 1;
@@ -816,5 +840,42 @@ mod tests {
         let tpl = "a={{colors.primary.default.hex}} b={{colors.primary.dark.hex_stripped}} c={{colors.primary.default.rgb_csv}} d={{mode|upper}}";
         let out = render_noctalia_template(tpl, &dark, &light, "dark", "/tmp/w.png", Path::new("/tmp"));
         assert_eq!(out, "a=#80d5c4 b=80d5c4 c=128, 213, 196 d=DARK");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn noninteractive_write_skips_pkexec_on_permission_denied_but_updates_writable_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "expd-templates-perm-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let existing_file = root.join("writable.json");
+        std::fs::write(&existing_file, b"old").unwrap();
+        std::fs::set_permissions(&existing_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let missing_file = root.join("new.json");
+
+        // Lock directory read-only to simulate a root-owned directory (e.g. /etc/chromium/policies/managed)
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        // Already-owned file inside read-only dir can still be updated directly without pkexec.
+        atomic_write_text(&existing_file, "updated", false).unwrap();
+        assert_eq!(std::fs::read_to_string(&existing_file).unwrap(), "updated");
+
+        // Missing file inside read-only dir fails with PermissionDenied immediately (no pkexec prompt).
+        let err = atomic_write_text(&missing_file, "blocked", false).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
