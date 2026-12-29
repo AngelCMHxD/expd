@@ -46,6 +46,7 @@ _expd() {
         'settings:Toggle Settings or open a tab'
         'qs:Open a Quick Settings subpage'
         'close:Close active overlay, menu, or capture UI'
+        'close-or-hide:Hide focused scratchpad window, or close focused window'
         'screenshot:Open screenshot capture overlay'
         'record:Start/stop screen recording'
         'stop-record:Stop active screen recording'

@@ -383,3 +383,100 @@ pub async fn select_keyboard_layout(current_idx: usize, target_idx: usize, count
         let _ = send_action("keyboard-layout-next").await;
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloseOrHideAction {
+    ToggleScratchpad(String),
+    CloseWindow(String),
+    CloseFocusedFallback,
+}
+
+pub fn decide_close_or_hide(state: &UmbrielState) -> CloseOrHideAction {
+    if let Some(w) = state.windows.iter().find(|w| w.active && w.focused) {
+        if !w.scratchpad.is_empty() {
+            return CloseOrHideAction::ToggleScratchpad(w.scratchpad.clone());
+        }
+        return CloseOrHideAction::CloseWindow(w.id.clone());
+    }
+    CloseOrHideAction::CloseFocusedFallback
+}
+
+pub async fn close_or_hide_focused(state: &UmbrielState) -> anyhow::Result<()> {
+    match decide_close_or_hide(state) {
+        CloseOrHideAction::ToggleScratchpad(name) => toggle_scratchpad(&name).await,
+        CloseOrHideAction::CloseWindow(id) => close_window(&id).await,
+        CloseOrHideAction::CloseFocusedFallback => send_action("window-close").await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_test_window(id: &str, active: bool, focused: bool, scratchpad: &str) -> WindowInfo {
+        WindowInfo {
+            id: id.to_string(),
+            app_id: "test-app".to_string(),
+            title: "Test".to_string(),
+            output: "DP-1".to_string(),
+            workspace: "ws-1".to_string(),
+            column: 0,
+            row: 0,
+            active,
+            focused,
+            visible: true,
+            maximized: false,
+            fullscreen: false,
+            floating: false,
+            minimized: false,
+            tab_hidden: false,
+            x: 0.0,
+            y: 0.0,
+            w: 800.0,
+            h: 600.0,
+            scratchpad: scratchpad.to_string(),
+        }
+    }
+
+    #[test]
+    fn close_or_hide_toggles_scratchpad_for_focused_scratchpad_window() {
+        let st = UmbrielState {
+            windows: vec![
+                make_test_window("w1", false, true, ""),
+                make_test_window("w2", true, true, "term"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_close_or_hide(&st),
+            CloseOrHideAction::ToggleScratchpad("term".to_string())
+        );
+    }
+
+    #[test]
+    fn close_or_hide_closes_normal_focused_window() {
+        let st = UmbrielState {
+            windows: vec![
+                make_test_window("w1", false, true, "term"),
+                make_test_window("w2", true, true, ""),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_close_or_hide(&st),
+            CloseOrHideAction::CloseWindow("w2".to_string())
+        );
+    }
+
+    #[test]
+    fn close_or_hide_falls_back_when_no_focused_window() {
+        let st = UmbrielState {
+            windows: vec![make_test_window("w1", false, true, "")],
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_close_or_hide(&st),
+            CloseOrHideAction::CloseFocusedFallback
+        );
+    }
+}

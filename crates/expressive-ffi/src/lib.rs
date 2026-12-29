@@ -1213,6 +1213,7 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
         let nh = Arc::clone(&notif_handle);
         let pm = Arc::clone(&plugins_mgr);
         let cfg_ipc = Arc::clone(&cfg_arc);
+        let umbriel_ipc = umbriel_rx.clone();
         let sbs_ipc = side_by_side;
         h.spawn(async move {
             let path = ipc_socket_path();
@@ -1235,6 +1236,7 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
                 let nh_c = Arc::clone(&nh);
                 let pm_c = Arc::clone(&pm);
                 let cfg_c = Arc::clone(&cfg_ipc);
+                let umbriel_c = umbriel_ipc.clone();
                 let s = s.clone();
                 tokio::spawn(async move {
                     let (r, mut w) = stream.into_split();
@@ -1539,7 +1541,14 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
                         } else {
                             match cmd.as_str() {
                                 "help" => {
-                                    "usage: expd <toggle|launcher|wallpapers|session|settings|qs|close|screenshot|record|stop-record|colorpicker|clipboard|emoji|lock|dock|dock-mode|widgets|widgets-edit|plugin|stats|test-notification|test-polkit|quit|help|completions>\n".to_string()
+                                    "usage: expd <toggle|launcher|wallpapers|session|settings|qs|close|close-or-hide|screenshot|record|stop-record|colorpicker|clipboard|emoji|lock|dock|dock-mode|widgets|widgets-edit|plugin|stats|test-notification|test-polkit|quit|help|completions>\n".to_string()
+                                }
+                                "close-or-hide" => {
+                                    let st = umbriel_c.borrow().clone();
+                                    tokio::spawn(async move {
+                                        let _ = umbriel::close_or_hide_focused(&st).await;
+                                    });
+                                    "ok:close-or-hide\n".to_string()
                                 }
                                 "stats" => {
                                     let (pss, rss) = expressive_core::read_self_memory_mib();

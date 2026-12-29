@@ -96,6 +96,7 @@ complete -c expd -n 'test (__expd_arg_count) -eq 0' -a session -d 'Toggle the po
 complete -c expd -n 'test (__expd_arg_count) -eq 0' -a settings -d 'Toggle Settings or open a tab'
 complete -c expd -n 'test (__expd_arg_count) -eq 0' -a qs -d 'Open a Quick Settings subpage'
 complete -c expd -n 'test (__expd_arg_count) -eq 0' -a close -d 'Close active overlay, menu, or capture UI'
+complete -c expd -n 'test (__expd_arg_count) -eq 0' -a close-or-hide -d 'Hide focused scratchpad window, or close focused window'
 complete -c expd -n 'test (__expd_arg_count) -eq 0' -a screenshot -d 'Open screenshot capture overlay'
 complete -c expd -n 'test (__expd_arg_count) -eq 0' -a record -d 'Start/stop screen recording'
 complete -c expd -n 'test (__expd_arg_count) -eq 0' -a stop-record -d 'Stop active screen recording'

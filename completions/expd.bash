@@ -27,7 +27,7 @@ _expd_completions() {
     cmd="${COMP_WORDS[1]}"
     sub="${COMP_WORDS[2]}"
 
-    local top_cmds="toggle launcher wallpapers session settings qs close screenshot record stop-record colorpicker color clipboard emoji lock dock dock-mode widgets widgets-toggle widgets-edit plugin stats test-notification test-polkit quit help completions"
+    local top_cmds="toggle launcher wallpapers session settings qs close close-or-hide screenshot record stop-record colorpicker color clipboard emoji lock dock dock-mode widgets widgets-toggle widgets-edit plugin stats test-notification test-polkit quit help completions"
     local top_flags="--replace --side-by-side --help -h"
 
     if [[ $COMP_CWORD -eq 1 ]]; then
