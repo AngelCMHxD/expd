@@ -291,71 +291,95 @@ impl UpdatesHandle {
             );
         }
 
-        // 4. Fetch live fork list from GitHub API
-        if let Ok(client) = github_http_client()
-            && let Ok(resp) = client
-                .get(format!(
-                    "https://api.github.com/repos/{UPSTREAM_REPO}/forks?per_page=100&sort=pushed"
-                ))
-                .send()
-            && resp.status().is_success()
-            && let Ok(val) = resp.json::<serde_json::Value>()
-            && let Some(arr) = val.as_array()
-        {
-            for item in arr {
-                let Some(full_name) = item.get("full_name").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                let owner = item
-                    .get("owner")
-                    .and_then(|o| o.get("login"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_else(|| full_name.split('/').next().unwrap_or(""))
-                    .to_string();
-                let html_url = item
-                    .get("html_url")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .unwrap_or_else(|| format!("https://github.com/{full_name}"));
-                let default_branch = item
-                    .get("default_branch")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("main")
-                    .to_string();
-                let pushed_at = item
-                    .get("pushed_at")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let stars = item
-                    .get("stargazers_count")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
+        // 4. Fetch live fork list from GitHub API (`sort=newest` is valid; `pushed` returns HTTP 400).
+        match github_http_client() {
+            Ok(client) => {
+                let url = format!(
+                    "https://api.github.com/repos/{UPSTREAM_REPO}/forks?per_page=100&sort=newest"
+                );
+                match client.get(&url).send() {
+                    Ok(resp) if resp.status().is_success() => {
+                        if let Ok(val) = resp.json::<serde_json::Value>()
+                            && let Some(arr) = val.as_array()
+                        {
+                            for item in arr {
+                                let Some(full_name) =
+                                    item.get("full_name").and_then(|v| v.as_str())
+                                else {
+                                    continue;
+                                };
+                                let owner = item
+                                    .get("owner")
+                                    .and_then(|o| o.get("login"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_else(|| full_name.split('/').next().unwrap_or(""))
+                                    .to_string();
+                                let html_url = item
+                                    .get("html_url")
+                                    .and_then(|v| v.as_str())
+                                    .map(String::from)
+                                    .unwrap_or_else(|| format!("https://github.com/{full_name}"));
+                                let default_branch = item
+                                    .get("default_branch")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("main")
+                                    .to_string();
+                                let pushed_at = item
+                                    .get("pushed_at")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let stars = item
+                                    .get("stargazers_count")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
 
-                if let Some(existing) = forks
-                    .iter_mut()
-                    .find(|f| f.full_name.eq_ignore_ascii_case(full_name))
-                {
-                    existing.default_branch = default_branch;
-                    existing.pushed_at = pushed_at;
-                    existing.stars = stars;
-                } else {
-                    push_unique(
-                        &mut forks,
-                        &mut seen,
-                        ForkEntry {
-                            full_name: full_name.to_string(),
-                            owner,
-                            url: html_url,
-                            default_branch,
-                            pushed_at,
-                            is_upstream: false,
-                            is_local_remote: false,
-                            stars,
-                        },
-                    );
+                                if let Some(existing) = forks
+                                    .iter_mut()
+                                    .find(|f| f.full_name.eq_ignore_ascii_case(full_name))
+                                {
+                                    existing.default_branch = default_branch;
+                                    existing.pushed_at = pushed_at;
+                                    existing.stars = stars;
+                                } else {
+                                    push_unique(
+                                        &mut forks,
+                                        &mut seen,
+                                        ForkEntry {
+                                            full_name: full_name.to_string(),
+                                            owner,
+                                            url: html_url,
+                                            default_branch,
+                                            pushed_at,
+                                            is_upstream: false,
+                                            is_local_remote: false,
+                                            stars,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Ok(resp) => {
+                        tracing::warn!(
+                            "updater: GitHub forks query returned HTTP {} for {}",
+                            resp.status(),
+                            url
+                        );
+                    }
+                    Err(err) => {
+                        tracing::warn!("updater: failed to fetch GitHub forks: {err}");
+                    }
                 }
             }
+            Err(err) => {
+                tracing::warn!("updater: failed to build HTTP client for forks: {err}");
+            }
+        }
+
+        // Keep upstream first, then sort remaining forks by most recently pushed.
+        if forks.len() > 2 {
+            forks[1..].sort_by(|a, b| b.pushed_at.cmp(&a.pushed_at));
         }
 
         self.update_state(|st| {
