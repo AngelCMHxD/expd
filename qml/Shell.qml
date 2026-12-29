@@ -559,10 +559,19 @@ QtObject {
 
     function toggleSettings(tab) {
         if (settingsWin) {
-            const obj = settingsWin;
-            settingsWin = null;
-            obj.destroy();
-            Core.trimHeap();
+            const w = findSettingsCompositorWindow();
+            const focusedWs = String((Core.umbriel && Core.umbriel.focusedWorkspaceId) || "");
+            const onSameWorkspace = !w || !focusedWs || !w.workspace || String(w.workspace) === focusedWs;
+            const isVisibleOnScreen = w ? Boolean(w.visible && !w.minimized) : Boolean(settingsWin.visible);
+            const isFocused = Boolean((w && w.active) || settingsWin.active);
+            if (isFocused && onSameWorkspace && isVisibleOnScreen) {
+                const obj = settingsWin;
+                settingsWin = null;
+                obj.destroy();
+                Core.trimHeap();
+            } else {
+                openSettings(tab);
+            }
         } else {
             openSettings(tab);
         }
@@ -1156,8 +1165,10 @@ QtObject {
                 shellRoot.toggleOverlay("session");
             } else if (cmd === "toggle settings" || cmd === "settings") {
                 shellRoot.toggleSettings("general");
+            } else if (cmd.startsWith("toggle settings ")) {
+                shellRoot.toggleSettings(cmd.slice("toggle settings ".length).trim());
             } else if (cmd.startsWith("settings ")) {
-                shellRoot.openSettings(cmd.slice("settings ".length).trim());
+                shellRoot.toggleSettings(cmd.slice("settings ".length).trim());
             } else if (cmd.startsWith("qs ")) {
                 shellRoot.openQsPage(cmd.slice(3).trim());
             } else if (cmd === "toggle qs" || cmd === "toggle quicksettings") {
