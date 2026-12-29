@@ -148,6 +148,9 @@ impl AudioHandle {
         let _ = self.cmd_tx.send(AudioCommand::ToggleAppMute(idx));
     }
     pub fn set_pending_app_volume(&self, key: String, name: String, binary: String, v: f64) {
+        if !v.is_finite() {
+            return;
+        }
         let _ = self.cmd_tx.send(AudioCommand::SetPendingAppVolume {
             key,
             name,
@@ -863,6 +866,10 @@ fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: 
             context.set_default_source(&name, |_| {});
         }
         AudioCommand::SetAppVolume(idx, v) => {
+            if !v.is_finite() {
+                return;
+            }
+            let v = v.clamp(0.0, 1.5);
             let ch = {
                 let mut s = shared.borrow_mut();
                 // Direct user adjustment supersedes any pending enforcement for this stream/app
@@ -939,6 +946,9 @@ fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: 
             binary,
             volume,
         } => {
+            if !volume.is_finite() {
+                return;
+            }
             let clamped = volume.clamp(0.0, 1.5);
             let matching_live: Vec<(u32, u8, bool)> = {
                 let s = shared.borrow();
@@ -957,6 +967,7 @@ fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: 
             };
 
             if !matching_live.is_empty() {
+                let live_indices: Vec<u32> = matching_live.iter().map(|(idx, _, _)| *idx).collect();
                 for (idx, ch, was_muted) in matching_live {
                     let cv = f64_to_cv(clamped, ch);
                     introspect.set_sink_input_volume(idx, &cv, None);
@@ -965,6 +976,24 @@ fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: 
                     }
                 }
                 let mut s = shared.borrow_mut();
+                let mut cleared_keys = Vec::new();
+                s.enforcements.retain(|e| {
+                    if live_indices.contains(&e.index) {
+                        cleared_keys.push(e.app_key.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                for k in cleared_keys {
+                    if let Some(saved) = s.saved_apps.get_mut(&k) {
+                        saved.pending = false;
+                        saved.volume = clamped;
+                        if clamped > 0.01 {
+                            saved.muted = false;
+                        }
+                    }
+                }
                 if let Some(existing_key) = find_saved_key(&s.saved_apps, &key, &name, &binary)
                     && let Some(saved) = s.saved_apps.get_mut(&existing_key)
                 {
@@ -1038,10 +1067,26 @@ fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: 
 
             if !matching_live.is_empty() {
                 let next_mute = !matching_live[0].1;
+                let live_indices: Vec<u32> = matching_live.iter().map(|(idx, _)| *idx).collect();
                 for (idx, _) in matching_live {
                     introspect.set_sink_input_mute(idx, next_mute, None);
                 }
                 let mut s = shared.borrow_mut();
+                let mut cleared_keys = Vec::new();
+                s.enforcements.retain(|e| {
+                    if live_indices.contains(&e.index) {
+                        cleared_keys.push(e.app_key.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                for k in cleared_keys {
+                    if let Some(saved) = s.saved_apps.get_mut(&k) {
+                        saved.pending = false;
+                        saved.muted = next_mute;
+                    }
+                }
                 if let Some(existing_key) = find_saved_key(&s.saved_apps, &key, &name, &binary)
                     && let Some(saved) = s.saved_apps.get_mut(&existing_key)
                 {

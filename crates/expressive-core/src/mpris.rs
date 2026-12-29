@@ -145,7 +145,7 @@ pub fn spawn_mpris(rt: &tokio::runtime::Handle) -> MprisHandle {
                             }
                         }
                         MediaCommand::SetVolume(vol) => {
-                            if !current.bus_name.is_empty() {
+                            if !current.bus_name.is_empty() && vol.is_finite() {
                                 let target_bus = current.bus_name.clone();
                                 let prev_vol = current.volume;
                                 let clamped = vol.clamp(0.0, 1.5);
