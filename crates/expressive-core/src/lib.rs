@@ -23,6 +23,7 @@ pub mod nightlight;
 pub mod notifications;
 pub mod outputs;
 pub mod palette_gen;
+pub mod pipewire_bridge;
 pub mod plugins;
 pub mod plugins_registry;
 pub mod polkit;

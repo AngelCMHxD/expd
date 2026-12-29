@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import ".."
+import "../plugins"
 import "../../theme"
 
 // Android 17 / M3E Quick Settings Control Center + Inline Subpages (Wi-Fi, Bluetooth, Audio)
@@ -34,6 +35,34 @@ Item {
     function qsTileSpan(id) {
         return Number(qsTileSpans[id] || 2) <= 1 ? 1 : 2;
     }
+    function pluginQsTileSpec(slotRef) {
+        const s = String(slotRef || "");
+        if (!s.startsWith("plugin:")) return null;
+        const parts = s.slice(7).split(":");
+        if (parts.length !== 2) return null;
+        const items = (Core.plugins && Core.plugins.items) ? Core.plugins.items : null;
+        if (!items) return null;
+        const rec = items[parts[0]];
+        if (!rec || rec.status !== "ok" || !rec.qsTiles) return null;
+        for (let i = 0; i < rec.qsTiles.length; i++) {
+            const t = rec.qsTiles[i];
+            if (t && String(t.id || "") === parts[1]) {
+                return {
+                    pluginId: parts[0],
+                    tileId: parts[1],
+                    name: String(t.name || rec.name || parts[1]),
+                    style: String(t.style || "toggle"),
+                    icon: String(t.icon || rec.icon || ""),
+                    menuEntryUrl: String(t.menuEntryUrl || ""),
+                    entryUrl: String(t.entryUrl || ""),
+                    onToggle: t.onToggle || [],
+                    data: t.data || ({})
+                };
+            }
+        }
+        return null;
+    }
+
     readonly property var packedQsTiles: {
         const cols = 4;
         let col = 0;
@@ -42,6 +71,7 @@ Item {
         for (let i = 0; i < qsTileOrder.length; i++) {
             const id = qsTileOrder[i];
             if (id === "ppd" && !hasPowerProfiles) continue;
+            if (id.startsWith("plugin:") && !pluginQsTileSpec(id)) continue;
             const sp = qsTileSpan(id);
             if (col + sp > cols) {
                 row += 1;
@@ -845,7 +875,10 @@ Item {
                     Behavior on y { SpringAnimation { spring: Motion.spatialSpring; damping: 0.72; epsilon: 0.4 } }
                     Behavior on width { SpringAnimation { spring: Motion.spatialSpring; damping: 0.72; epsilon: 0.4 } }
 
+                    readonly property bool isPlugin: modelData.startsWith("plugin:")
+                    readonly property var pTile: isPlugin ? qsRoot.pluginQsTileSpec(modelData) : null
                     readonly property string iconName: {
+                        if (isPlugin) return "plugin";
                         if (modelData === "wifi") return qsRoot.hasWifi ? "wifi" : "ethernet";
                         if (modelData === "bluetooth") return "bluetooth";
                         if (modelData === "mic") return "mic";
@@ -859,6 +892,7 @@ Item {
                         return "visualizer";
                     }
                     readonly property bool isActive: {
+                        if (isPlugin) return Boolean(pTile && pTile.data && pTile.data.active !== undefined ? pTile.data.active : true);
                         if (modelData === "wifi") return qsRoot.hasWifi ? qsRoot.wifiEnabled : qsRoot.ethConnected;
                         if (modelData === "bluetooth") return qsRoot.btPowered;
                         if (modelData === "mic") return !qsRoot.micMuted;
@@ -872,6 +906,7 @@ Item {
                         return qsRoot.vizOn;
                     }
                     readonly property string tileLabel: {
+                        if (isPlugin) return pTile ? pTile.name : modelData;
                         if (modelData === "wifi") return qsRoot.hasWifi ? "Wi-Fi" : "Ethernet";
                         if (modelData === "bluetooth") return "Bluetooth";
                         if (modelData === "mic") return "Microphone";
@@ -885,6 +920,10 @@ Item {
                         return "Visualizer";
                     }
                     readonly property string tileSublabel: {
+                        if (isPlugin) {
+                            if (pTile && pTile.data && pTile.data.sublabel) return String(pTile.data.sublabel);
+                            return (pTile && pTile.style === "menu") ? "Configure" : "";
+                        }
                         if (modelData === "wifi") return qsRoot.hasWifi ? (qsRoot.wifiConnected ? qsRoot.activeSsid : (qsRoot.wifiEnabled ? "Networks available" : "Off")) : (qsRoot.ethConnected ? ((qsRoot.primaryEthernet && qsRoot.primaryEthernet.connection) ? qsRoot.primaryEthernet.connection : "Connected") : "Disconnected");
                         if (modelData === "bluetooth") return !qsRoot.btAvailable ? "Unavailable" : (qsRoot.btPowered ? (qsRoot.btConnectedName || "On") : "Off");
                         if (modelData === "mic") return qsRoot.micMuted ? "Muted" : "Active";
@@ -897,9 +936,18 @@ Item {
                         if (modelData === "visualizer") return qsRoot.vizOn ? "Top bar bars" : "Off";
                         return "";
                     }
-                    readonly property bool isSplit: modelData === "wifi" || modelData === "bluetooth" || modelData === "audio" || modelData === "nightlight" || modelData === "sounds"
+                    readonly property bool isSplit: (isPlugin && Boolean(pTile && (pTile.style === "menu" || pTile.menuEntryUrl.length > 0)))
+                        || modelData === "wifi" || modelData === "bluetooth" || modelData === "audio" || modelData === "nightlight" || modelData === "sounds"
 
                     function triggerToggle() {
+                        if (isPlugin && pTile) {
+                            if (pTile.onToggle && pTile.onToggle.length > 0) {
+                                Core.dispatch("plugin.run", { pluginId: pTile.pluginId, instanceId: modelData, args: pTile.onToggle });
+                            } else if (pTile.menuEntryUrl.length > 0) {
+                                qsRoot.openSubPage(modelData);
+                            }
+                            return;
+                        }
                         if (modelData === "wifi") { if (qsRoot.hasWifi) Core.dispatch("network.toggleWifi", {}); else if (qsRoot.primaryEthernet) Core.dispatch("network.toggleEthernet", { device: qsRoot.primaryEthernet.device, connected: Boolean(qsRoot.primaryEthernet.connected) }); }
                         else if (modelData === "bluetooth") Core.dispatch("bluetooth.togglePower", {});
                         else if (modelData === "mic") Core.dispatch("audio.toggleMicMute", {});
@@ -1105,12 +1153,18 @@ Item {
 
             Text {
                 Layout.fillWidth: true
-                text: qsRoot.activePage === "wifi"
-                    ? (qsRoot.hasWifi ? "Wi-Fi" : "Ethernet")
-                    : (qsRoot.activePage === "bluetooth" ? "Bluetooth"
-                        : (qsRoot.activePage === "nightlight" ? "Night Light"
-                            : (qsRoot.activePage === "sounds" ? "Shell Sounds"
-                                : (qsRoot.activePage === "sysmon" ? "System" : "Sound & Mixer"))))
+                text: {
+                    if (qsRoot.activePage.startsWith("plugin:")) {
+                        const pt = qsRoot.pluginQsTileSpec(qsRoot.activePage);
+                        return pt ? pt.name : "Plugin";
+                    }
+                    if (qsRoot.activePage === "wifi") return qsRoot.hasWifi ? "Wi-Fi" : "Ethernet";
+                    if (qsRoot.activePage === "bluetooth") return "Bluetooth";
+                    if (qsRoot.activePage === "nightlight") return "Night Light";
+                    if (qsRoot.activePage === "sounds") return "Shell Sounds";
+                    if (qsRoot.activePage === "sysmon") return "System";
+                    return "Sound & Mixer";
+                }
                 color: qsRoot.activePage === "sysmon" ? Theme.primary : Theme.fgSurface
                 font.family: Theme.fontSans
                 font.pixelSize: 15
@@ -3995,6 +4049,12 @@ Item {
         SystemMonitorPage {
             visible: qsRoot.activePage === "sysmon"
             Layout.fillWidth: true
+        }
+
+        // ── Plugin Quick Settings Menu Subpage ──
+        PluginQsMenuSlot {
+            slotRef: qsRoot.activePage.startsWith("plugin:") ? qsRoot.activePage : ""
+            active: qsRoot.visible && qsRoot.activePage.startsWith("plugin:")
         }
     }
 }

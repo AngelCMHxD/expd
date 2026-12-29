@@ -9,7 +9,7 @@ Item {
 
     required property string pluginId
     required property string slotId
-    required property string slotType // "bar" or "widget"
+    required property string slotType // "bar" | "widget" | "qsTile" | "settings"
     property string instanceId: ""
 
     // Contextual layout metadata passed by TopBar / DesktopWidgets
@@ -27,6 +27,8 @@ Item {
     property var tooltipShowFn: null
     property var tooltipHideFn: null
 
+    readonly property string _hostNonce: Math.floor(Math.random() * 1000000000).toString(36)
+
     readonly property var pluginsRoot: Core.plugins || ({})
     readonly property var pluginRecord: {
         const items = pluginsRoot.items;
@@ -36,24 +38,36 @@ Item {
     readonly property int reloadSeq: (pluginRecord && pluginRecord.reloadSeq !== undefined)
         ? Number(pluginRecord.reloadSeq)
         : (pluginsRoot.reloadSeq !== undefined ? Number(pluginsRoot.reloadSeq) : 0)
-    readonly property bool isAvailable: Boolean(pluginRecord && pluginRecord.status === "ok" && slotRecord)
+    readonly property string settingsUrl: pluginRecord ? String(pluginRecord.settingsUrl || "") : ""
+    readonly property bool isAvailable: {
+        if (!pluginRecord || pluginRecord.status !== "ok") return false;
+        if (slotType === "settings") return settingsUrl.length > 0;
+        return Boolean(slotRecord);
+    }
     readonly property var slotRecord: {
         if (!pluginRecord) return null;
-        const list = slotType === "bar" ? pluginRecord.barSlots : pluginRecord.widgetSlots;
+        if (slotType === "settings") return ({ id: "settings", name: String(pluginRecord.name || pluginId) });
+        const list = slotType === "bar"
+            ? pluginRecord.barSlots
+            : (slotType === "qsTile" ? pluginRecord.qsTiles : pluginRecord.widgetSlots);
         if (!list) return null;
         for (let i = 0; i < list.length; i++) {
             if (String(list[i].id || "") === slotId) return list[i];
         }
         return null;
     }
-    readonly property string entryUrl: slotRecord ? String(slotRecord.entryUrl || "") : ""
+    readonly property string entryUrl: {
+        if (slotType === "settings") return settingsUrl;
+        return slotRecord ? String(slotRecord.entryUrl || "") : "";
+    }
     readonly property string popupUrl: slotRecord ? String(slotRecord.popupUrl || "") : ""
+    readonly property string menuEntryUrl: slotRecord ? String(slotRecord.menuEntryUrl || "") : ""
     readonly property var onClickArgs: (slotRecord && slotRecord.onClick !== undefined && slotRecord.onClick !== null)
         ? slotRecord.onClick
         : []
     readonly property string effectiveInstanceId: instanceId.length > 0
         ? instanceId
-        : (slotType === "bar" ? ("plugin:" + pluginId + ":" + slotId) : "")
+        : ((slotType === "bar" || slotType === "qsTile") ? ("plugin:" + pluginId + ":" + slotId) : "")
 
     readonly property var mergedConfig: {
         const out = {};
@@ -79,6 +93,18 @@ Item {
 
     property var _pendingRuns: ({})
     property var _pendingHttp: ({})
+    property var _pendingPw: ({})
+    property var _activeMeters: ({})
+
+    function _cleanupMeters() {
+        const keys = Object.keys(_activeMeters);
+        for (let i = 0; i < keys.length; i++) {
+            Core.dispatch("plugin.pw.unsubscribeMeter", { subId: keys[i] });
+        }
+        _activeMeters = ({});
+    }
+
+    Component.onDestruction: _cleanupMeters()
 
     Connections {
         target: Core
@@ -103,6 +129,20 @@ Item {
                 let json = null;
                 try { json = JSON.parse(body); } catch (e) {}
                 cb({ ok: ok, status: status, body: body, json: json, error: error });
+            }
+        }
+        function onPluginPwResult(reqId, pid, ok, data, error) {
+            if (pid !== host.pluginId) return;
+            const cb = host._pendingPw[reqId];
+            if (typeof cb === "function") {
+                delete host._pendingPw[reqId];
+                cb({ ok: ok, data: data, error: error });
+            }
+        }
+        function onPluginPwMeter(scopedSubId, data) {
+            const localSubId = host._activeMeters[scopedSubId];
+            if (localSubId !== undefined) {
+                host.api.pipewire.meterUpdated(localSubId, data);
             }
         }
         function onPaletteChanged() { host.api.events.themeChanged(); }
@@ -143,7 +183,7 @@ Item {
         readonly property bool popupOpen: host.popupOpen
         readonly property var theme: Theme
         readonly property var system: ({
-            isDark: Boolean(Theme.isDark)
+            isDark: Boolean(Theme.darkMode)
         })
         readonly property QtObject events: QtObject {
             signal themeChanged()
@@ -190,6 +230,68 @@ Item {
             function post(url, body, opts, onDone) {
                 if (typeof opts === "function") { onDone = opts; opts = ({}); }
                 request("POST", url, body, opts, onDone);
+            }
+        }
+        readonly property QtObject pipewire: QtObject {
+            signal meterUpdated(string subId, var data)
+
+            function _req(action, payload, onDone) {
+                const rid = host.pluginId + ":pw:" + Date.now() + ":" + Math.floor(Math.random() * 1000000);
+                const body = payload || ({});
+                body.reqId = rid;
+                body.pluginId = host.pluginId;
+                if (typeof onDone === "function") host._pendingPw[rid] = onDone;
+                Core.dispatch(action, body);
+            }
+
+            function _scopedSubId(subId) {
+                return host.pluginId + ":" + host.slotType + ":" + host.slotId + ":" + host._hostNonce + ":" + String(subId || "");
+            }
+
+            function listNodes(mediaClass, onDone) {
+                if (typeof mediaClass === "function") { onDone = mediaClass; mediaClass = ""; }
+                _req("plugin.pw.listNodes", { mediaClass: String(mediaClass || "") }, onDone);
+            }
+
+            function getNodeParams(nodeRef, onDone) {
+                _req("plugin.pw.getNodeParams", { node: nodeRef }, onDone);
+            }
+
+            function setNodeParams(nodeRef, params, onDone) {
+                _req("plugin.pw.setNodeParams", { node: nodeRef, params: params || ({}) }, onDone);
+            }
+
+            function setDefaultNode(nodeRef, onDone) {
+                _req("plugin.pw.setDefaultNode", { node: nodeRef }, onDone);
+            }
+
+            function setMute(nodeRef, muted, onDone) {
+                _req("plugin.pw.setMute", { node: nodeRef, muted: Boolean(muted) }, onDone);
+            }
+
+            function setVolume(nodeRef, volume, onDone) {
+                _req("plugin.pw.setVolume", { node: nodeRef, volume: Number(volume) }, onDone);
+            }
+
+            function subscribeMeter(subId, targetNode, rateHz, onDone) {
+                if (typeof rateHz === "function") { onDone = rateHz; rateHz = 30; }
+                const localId = String(subId || "");
+                if (localId.length === 0) return;
+                const scopedId = _scopedSubId(localId);
+                host._activeMeters[scopedId] = localId;
+                _req("plugin.pw.subscribeMeter", {
+                    subId: scopedId,
+                    targetNode: targetNode,
+                    rateHz: (rateHz !== undefined && rateHz !== null) ? Number(rateHz) : 30
+                }, onDone);
+            }
+
+            function unsubscribeMeter(subId) {
+                const localId = String(subId || "");
+                if (localId.length === 0) return;
+                const scopedId = _scopedSubId(localId);
+                delete host._activeMeters[scopedId];
+                Core.dispatch("plugin.pw.unsubscribeMeter", { subId: scopedId });
             }
         }
         readonly property var context: ({

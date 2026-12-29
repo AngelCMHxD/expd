@@ -8,6 +8,8 @@ ColumnLayout {
     id: root
     spacing: 16
 
+    signal openPluginSettings(string pluginId)
+
     readonly property var pluginsRoot: Core.plugins || ({})
     Component.onCompleted: {
         if (catalogItems.length === 0) {
@@ -1222,6 +1224,9 @@ ColumnLayout {
             readonly property bool isHealthy: status === "ok"
             readonly property var barSlots: (modelData.barSlots !== undefined && modelData.barSlots !== null) ? modelData.barSlots : []
             readonly property var widgetSlots: (modelData.widgetSlots !== undefined && modelData.widgetSlots !== null) ? modelData.widgetSlots : []
+            readonly property var qsTilesList: (modelData.qsTiles !== undefined && modelData.qsTiles !== null) ? modelData.qsTiles : []
+            readonly property var capabilitiesList: (modelData.capabilities !== undefined && modelData.capabilities !== null) ? modelData.capabilities : []
+            readonly property bool hasSettingsSlot: String(modelData.settingsUrl || "").length > 0
             readonly property var ipcList: (modelData.ipc !== undefined && modelData.ipc !== null) ? modelData.ipc : []
             readonly property var schema: modelData.configSchema || ({})
             readonly property var sKeys: root.schemaKeys(schema)
@@ -1358,6 +1363,30 @@ ColumnLayout {
                 }
 
                 Rectangle {
+                    visible: pCard.isHealthy && pCard.hasSettingsSlot
+                    Layout.preferredHeight: 28
+                    Layout.preferredWidth: pSetTxt.implicitWidth + 16
+                    radius: 14
+                    color: pSetMouse.containsMouse ? Theme.primary : Theme.primaryContainer
+                    Text {
+                        id: pSetTxt
+                        anchors.centerIn: parent
+                        text: "Settings"
+                        color: pSetMouse.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        id: pSetMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.openPluginSettings(pCard.pid)
+                    }
+                }
+
+                Rectangle {
                     visible: pCard.isHealthy
                     Layout.preferredHeight: 28
                     Layout.preferredWidth: pReloadTxt.implicitWidth + 14
@@ -1461,11 +1490,66 @@ ColumnLayout {
                 }
             }
 
-            // Declared slot chips
+            // Declared slot & capability chips
             Flow {
                 Layout.fillWidth: true
                 spacing: 6
-                visible: pCard.barSlots.length > 0 || pCard.widgetSlots.length > 0
+                visible: pCard.barSlots.length > 0 || pCard.widgetSlots.length > 0 || pCard.qsTilesList.length > 0 || pCard.hasSettingsSlot || pCard.capabilitiesList.length > 0 || pCard.ipcList.length > 0
+
+                Repeater {
+                    model: pCard.capabilitiesList
+                    delegate: Rectangle {
+                        required property string modelData
+                        height: 22
+                        width: capTxt.implicitWidth + 14
+                        radius: 11
+                        color: Theme.alpha(Theme.primary, 0.16)
+                        Text {
+                            id: capTxt
+                            anchors.centerIn: parent
+                            text: "cap: " + modelData
+                            color: Theme.primary
+                            font.family: Theme.fontMono
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: pCard.hasSettingsSlot
+                    height: 22
+                    width: setChipTxt.implicitWidth + 14
+                    radius: 11
+                    color: Theme.surfaceContainerHigh
+                    Text {
+                        id: setChipTxt
+                        anchors.centerIn: parent
+                        text: "settings"
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                    }
+                }
+
+                Repeater {
+                    model: pCard.qsTilesList
+                    delegate: Rectangle {
+                        required property var modelData
+                        height: 22
+                        width: qsChipTxt.implicitWidth + 14
+                        radius: 11
+                        color: Theme.surfaceContainerHigh
+                        Text {
+                            id: qsChipTxt
+                            anchors.centerIn: parent
+                            text: "qs: " + String(modelData.name || modelData.id || "")
+                            color: Theme.fgSurfaceVariant
+                            font.family: Theme.fontMono
+                            font.pixelSize: 10
+                        }
+                    }
+                }
 
                 Repeater {
                     model: pCard.barSlots

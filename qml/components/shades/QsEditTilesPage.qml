@@ -16,25 +16,61 @@ Item {
     required property var qs
     signal requestBack()
 
-    readonly property var tileMeta: ({
-        wifi:       { label: "Wi-Fi",          icon: "wifi",         group: "Connectivity" },
-        bluetooth:  { label: "Bluetooth",      icon: "bluetooth",    group: "Connectivity" },
-        audio:      { label: "Sound",          icon: "volume",       group: "Sound & Media" },
-        mic:        { label: "Microphone",     icon: "mic",          group: "Sound & Media" },
-        visualizer: { label: "Visualizer",     icon: "visualizer",   group: "Sound & Media" },
-        sounds:     { label: "Shell Sounds",   icon: "sounds",       group: "Sound & Media" },
-        theme:      { label: "Theme",          icon: "themeSwitch",  group: "System & Power" },
-        nightlight: { label: "Night Light",    icon: "moon",         group: "System & Power" },
-        dnd:        { label: "Do Not Disturb", icon: "bell",         group: "System & Power" },
-        gamemode:   { label: "Game Mode",      icon: "gamemode",     group: "System & Power" },
-        ppd:        { label: "Power",          icon: "powerProfile", group: "System & Power" }
-    })
+    readonly property var pluginQsTiles: {
+        const out = [];
+        const items = (Core.plugins && Core.plugins.items) ? Core.plugins.items : null;
+        if (!items) return out;
+        const pids = Object.keys(items).sort();
+        for (let i = 0; i < pids.length; i++) {
+            const p = items[pids[i]];
+            if (!p || p.status !== "ok" || !p.qsTiles) continue;
+            for (let j = 0; j < p.qsTiles.length; j++) {
+                const t = p.qsTiles[j];
+                if (!t || !t.id) continue;
+                out.push({
+                    id: "plugin:" + p.id + ":" + String(t.id),
+                    label: String(t.name || p.name || t.id),
+                    icon: "plugin"
+                });
+            }
+        }
+        return out;
+    }
 
-    readonly property var groups: [
-        { name: "Connectivity",   icon: "wifi",   ids: ["wifi", "bluetooth"] },
-        { name: "Sound & Media",  icon: "volume", ids: ["audio", "mic", "visualizer", "sounds"] },
-        { name: "System & Power", icon: "settings", ids: qs.hasPowerProfiles ? ["theme", "nightlight", "dnd", "gamemode", "ppd"] : ["theme", "nightlight", "dnd", "gamemode"] }
-    ]
+    readonly property var tileMeta: {
+        const m = {
+            wifi:       { label: "Wi-Fi",          icon: "wifi",         group: "Connectivity" },
+            bluetooth:  { label: "Bluetooth",      icon: "bluetooth",    group: "Connectivity" },
+            audio:      { label: "Sound",          icon: "volume",       group: "Sound & Media" },
+            mic:        { label: "Microphone",     icon: "mic",          group: "Sound & Media" },
+            visualizer: { label: "Visualizer",     icon: "visualizer",   group: "Sound & Media" },
+            sounds:     { label: "Shell Sounds",   icon: "sounds",       group: "Sound & Media" },
+            theme:      { label: "Theme",          icon: "themeSwitch",  group: "System & Power" },
+            nightlight: { label: "Night Light",    icon: "moon",         group: "System & Power" },
+            dnd:        { label: "Do Not Disturb", icon: "bell",         group: "System & Power" },
+            gamemode:   { label: "Game Mode",      icon: "gamemode",     group: "System & Power" },
+            ppd:        { label: "Power",          icon: "powerProfile", group: "System & Power" }
+        };
+        for (let i = 0; i < pluginQsTiles.length; i++) {
+            const pt = pluginQsTiles[i];
+            m[pt.id] = { label: pt.label, icon: pt.icon, group: "Plugins" };
+        }
+        return m;
+    }
+
+    readonly property var groups: {
+        const g = [
+            { name: "Connectivity",   icon: "wifi",   ids: ["wifi", "bluetooth"] },
+            { name: "Sound & Media",  icon: "volume", ids: ["audio", "mic", "visualizer", "sounds"] },
+            { name: "System & Power", icon: "settings", ids: qs.hasPowerProfiles ? ["theme", "nightlight", "dnd", "gamemode", "ppd"] : ["theme", "nightlight", "dnd", "gamemode"] }
+        ];
+        if (pluginQsTiles.length > 0) {
+            const pids = [];
+            for (let i = 0; i < pluginQsTiles.length; i++) pids.push(pluginQsTiles[i].id);
+            g.push({ name: "Plugins", icon: "plugin", ids: pids });
+        }
+        return g;
+    }
 
     property var activeTiles: []
     property var tileSpans: ({})
@@ -49,7 +85,11 @@ Item {
     readonly property real gridInnerW: Math.max(120, activeBox.width - gridPad * 2)
     readonly property real colW: (gridInnerW - gridGap * (cols - 1)) / cols
 
-    readonly property var allTileIds: ["wifi", "bluetooth", "audio", "mic", "visualizer", "sounds", "theme", "nightlight", "dnd", "gamemode", "ppd"]
+    readonly property var allTileIds: {
+        const list = ["wifi", "bluetooth", "audio", "mic", "visualizer", "sounds", "theme", "nightlight", "dnd", "gamemode", "ppd"];
+        for (let i = 0; i < pluginQsTiles.length; i++) list.push(pluginQsTiles[i].id);
+        return list;
+    }
 
     // Drag state (in fixed gridArea coordinates to avoid feedback loops)
     property string draggingId: ""

@@ -68,6 +68,8 @@ pub struct PluginManifest {
     #[serde(default)]
     pub requires: HashMap<String, DistroPackageSpec>,
     #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
     pub config_schema: HashMap<String, ConfigFieldSchema>,
 }
 
@@ -625,12 +627,13 @@ fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<Plugi
         && manifest.slots.widgets.is_empty()
         && manifest.slots.qs_tiles.is_empty()
         && manifest.slots.launcher.is_empty()
+        && manifest.slots.settings.is_none()
     {
         return Some(invalid_record(
             dir,
             manifest,
             enabled,
-            "manifest must declare at least one bar or widget slot".into(),
+            "manifest must declare at least one slot".into(),
         ));
     }
 
@@ -745,6 +748,75 @@ fn load_single_plugin(dir: &Path, enabled_set: &HashSet<String>) -> Option<Plugi
             && let Err(err) = validate_data_source(dir, ds, &format!("widgets.{}.dataSource", slot.id))
         {
             return Some(invalid_record(dir, manifest, enabled, err));
+        }
+    }
+
+    let mut qs_ids = HashSet::new();
+    for slot in &manifest.slots.qs_tiles {
+        if !is_valid_id(&slot.id) {
+            let msg = format!("invalid qsTile slot id '{}'", slot.id);
+            return Some(invalid_record(dir, manifest, enabled, msg));
+        }
+        if !qs_ids.insert(slot.id.clone()) {
+            let msg = format!("duplicate qsTile slot id '{}'", slot.id);
+            return Some(invalid_record(dir, manifest, enabled, msg));
+        }
+        if let Some(entry) = &slot.entry {
+            match resolve_contained_path(dir, entry, true) {
+                Ok(p) => {
+                    entry_paths.insert(format!("qs:{}", slot.id), p);
+                }
+                Err(err) => {
+                    let msg = format!("qsTiles.{}: {err}", slot.id);
+                    return Some(invalid_record(dir, manifest, enabled, msg));
+                }
+            }
+        }
+        if let Some(menu_entry) = &slot.menu_entry {
+            match resolve_contained_path(dir, menu_entry, true) {
+                Ok(p) => {
+                    entry_paths.insert(format!("qs_menu:{}", slot.id), p);
+                }
+                Err(err) => {
+                    let msg = format!("qsTiles.{}.menuEntry: {err}", slot.id);
+                    return Some(invalid_record(dir, manifest, enabled, msg));
+                }
+            }
+        }
+        if let Some(icon) = &slot.icon
+            && looks_like_rel_or_abs_path(icon)
+        {
+            match resolve_contained_path(dir, icon, true) {
+                Ok(p) => {
+                    entry_paths.insert(format!("qs_icon:{}", slot.id), p);
+                }
+                Err(err) => {
+                    let msg = format!("qsTiles.{}.icon: {err}", slot.id);
+                    return Some(invalid_record(dir, manifest, enabled, msg));
+                }
+            }
+        }
+        if !slot.on_toggle.is_empty()
+            && let Err(err) = validate_command(dir, &slot.on_toggle, &format!("qsTiles.{}.onToggle", slot.id))
+        {
+            return Some(invalid_record(dir, manifest, enabled, err));
+        }
+        if let Some(ds) = &slot.data_source
+            && let Err(err) = validate_data_source(dir, ds, &format!("qsTiles.{}.dataSource", slot.id))
+        {
+            return Some(invalid_record(dir, manifest, enabled, err));
+        }
+    }
+
+    if let Some(settings_path) = &manifest.slots.settings {
+        match resolve_contained_path(dir, settings_path, true) {
+            Ok(p) => {
+                entry_paths.insert("settings".to_string(), p);
+            }
+            Err(err) => {
+                let msg = format!("slots.settings: {err}");
+                return Some(invalid_record(dir, manifest, enabled, msg));
+            }
         }
     }
 
@@ -1478,7 +1550,7 @@ fn build_snapshot(inner: &PluginInner) -> Value {
             .and_then(|m| m.icon_tint)
             .unwrap_or(true);
 
-        let (name, version, description, author, api_version, plugin_api_minver, requires_bins, config_schema) =
+        let (name, version, description, author, api_version, plugin_api_minver, requires_bins, capabilities, config_schema) =
             if let Some(m) = &rec.manifest {
                 (
                     m.name.clone(),
@@ -1488,6 +1560,7 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                     m.api_version,
                     m.plugin_api_minver.unwrap_or(m.api_version),
                     m.requires_bins.clone(),
+                    m.capabilities.clone(),
                     serde_json::to_value(&m.config_schema).unwrap_or_else(|_| json!({})),
                 )
             } else {
@@ -1499,9 +1572,16 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                     0,
                     0,
                     Vec::new(),
+                    Vec::new(),
                     json!({}),
                 )
             };
+
+        let settings_url = rec
+            .entry_paths
+            .get("settings")
+            .map(|p| format!("file://{}", p.to_string_lossy()))
+            .unwrap_or_default();
 
         let p_seq = inner.plugin_reload_seqs.get(&rec.id).copied().unwrap_or(0);
         let logs: Vec<String> = inner
@@ -1518,12 +1598,32 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                     .qs_tiles
                     .iter()
                     .map(|t| {
+                        let entry_url = rec
+                            .entry_paths
+                            .get(&format!("qs:{}", t.id))
+                            .map(|p| format!("file://{}", p.to_string_lossy()))
+                            .unwrap_or_default();
+                        let menu_entry_url = rec
+                            .entry_paths
+                            .get(&format!("qs_menu:{}", t.id))
+                            .map(|p| format!("file://{}", p.to_string_lossy()))
+                            .unwrap_or_default();
+                        let icon_url = rec
+                            .entry_paths
+                            .get(&format!("qs_icon:{}", t.id))
+                            .map(|p| format!("file://{}", p.to_string_lossy()))
+                            .or_else(|| t.icon.clone().filter(|s| !s.is_empty()))
+                            .unwrap_or_else(|| icon_spec.clone());
                         json!({
                             "id": t.id,
                             "name": if t.name.is_empty() { &t.id } else { &t.name },
                             "style": t.style,
-                            "icon": t.icon.clone().unwrap_or_default(),
+                            "icon": icon_url,
+                            "entryUrl": entry_url,
+                            "menuEntryUrl": menu_entry_url,
                             "onToggle": t.on_toggle,
+                            "data": shared_data,
+                            "error": shared_error,
                         })
                     })
                     .collect()
@@ -1567,6 +1667,8 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                 "cacheDir": plugin_cache_dir(&rec.id).to_string_lossy(),
                 "dataDir": plugin_data_dir(&rec.id).to_string_lossy(),
                 "requiresBins": requires_bins,
+                "capabilities": capabilities,
+                "settingsUrl": settings_url,
                 "configSchema": config_schema,
                 "ipc": ipc_list,
                 "data": shared_data,

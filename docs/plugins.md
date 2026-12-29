@@ -81,11 +81,26 @@ Every `dataSource`, `onClick`, and `ipc` subprocess receives:
 
 - Metadata & state: `api.id`, `api.slotId`, `api.instanceId`, `api.meta`, `api.data`, `api.error`, `api.cacheDir`, `api.dataDir`
 - Config: `api.config` (merged schema defaults → `[plugins.settings.<id>]` → `[plugins.instances.<instanceId>]`), `api.setConfig(key, value, "instance" | "global")`
+- Persistence: `api.storage.get(key, fallback)`, `api.storage.set(key, value)` (stored in `$XDG_DATA_HOME/expd/plugins/<id>/storage.json`)
 - Styling & layout: `api.theme` (live `Theme` tokens — avoid hardcoded hex colors), `api.context` (`slotType`, `barPosition`, `barHeight`, `surfaceMode`, `pillRadius`, `width`, `height`)
-- Actions: `api.refresh()`, `api.run(args)`, `api.notify(title, body)`, `api.copyToClipboard(text)`
+- Actions: `api.refresh()`, `api.run(args, onDone?)`, `api.http.get/post/request(...)`, `api.notify(title, body)`, `api.copyToClipboard(text)`
 - Popover (bar slots): `api.popupOpen`, `api.openPopup()`, `api.closePopup()`
 - Tooltips (bar slots): `api.showTooltip(text)`, `api.hideTooltip(immediate?)` (rendered via `expd`'s floating M3E tooltip overlay)
 - IPC signal: `api.ipcCalled(name, args)`
+- PipeWire (`api.pipewire`): native in-process PipeWire bridge available in all slots (`bar`, `widgets`, `qsTiles`, `settings`):
+  - `api.pipewire.listNodes(mediaClass?, onDone)` — lists audio nodes (`id`, `name`, `description`, `mediaClass`, `channels`, `isDefault`, `isFilterChain`, `muted`, `volume`). `mediaClass` may be omitted/empty or filter by e.g. `"Audio/Source"`, `"Audio/Sink"`, `"Stream/Input/Audio"`, `"Stream/Output/Audio"`.
+  - `api.pipewire.getNodeParams(nodeRef, onDone)` — reads `SPA_PARAM_Props` (`id`, `name`, `muted`, `volume`, `params`) by numeric `nodeId` or `node.name` string (also accepts `"@DEFAULT_AUDIO_SOURCE@"` / `"@DEFAULT_AUDIO_SINK@"`).
+  - `api.pipewire.setNodeParams(nodeRef, paramsObj, onDone?)` — atomically writes `SPA_PROP_params` pairs (e.g. `{ "gate:gt": 0.007943, "gate:enabled": 1 }`) directly to a PipeWire node (for `module-filter-chain`, target the capture/input node).
+  - `api.pipewire.setDefaultNode(nodeRef, onDone?)` — updates WirePlumber default metadata (`default.configured.audio.source` / `.sink`).
+  - `api.pipewire.setMute(nodeRef, muted, onDone?)` and `api.pipewire.setVolume(nodeRef, volume, onDone?)` — live mute/volume control.
+  - `api.pipewire.subscribeMeter(subId, targetNode, rateHz?, onDone?)` / `api.pipewire.unsubscribeMeter(subId)` — attaches a passive (`node.passive = true`) VU meter stream emitting `api.pipewire.meterUpdated(subId, { peakDb, rmsDb, clipping })` throttled to `rateHz` (default `30`). All subscriptions opened by a `PluginHost` are automatically unsubscribed on `Component.onDestruction` (0% CPU at rest).
+
+## Slots & Capabilities
+
+In addition to `slots.bar` and `slots.widgets`, manifests may declare:
+- `slots.settings`: relative path to a QML file rendered as a dedicated tab in Settings (and reachable via the plugin card's **Settings** button). Lazily mounted only while open.
+- `slots.qsTiles`: array of Quick Settings tiles (`id`, `name`, `style`: `"toggle"` | `"menu"`, `icon`, `menuEntry`, `onToggle`). Menu tiles open their `menuEntry` inline inside Quick Settings with full `PluginApi`.
+- `capabilities`: optional informational string array (e.g. `["pipewire"]`) displayed as badges in Settings → Plugins.
 
 ## CLI commands
 

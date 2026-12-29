@@ -16,6 +16,7 @@ use expressive_core::mpris::{self, MediaCommand};
 use expressive_core::network::{self, NetworkHandle};
 use expressive_core::notifications::{self, NotificationEntry, NotificationEvent, NotificationHandle};
 use expressive_core::outputs::{self, DisplaysHandle, OutputPatch};
+use expressive_core::pipewire_bridge::{PipeWireBridgeHandle, PwNodeRef};
 use expressive_core::power_profiles::{self, PowerProfileHandle};
 use expressive_core::theme::{self, Palette};
 use expressive_core::tray::{self, TrayHandle, TrayMenuEntry};
@@ -98,6 +99,7 @@ pub struct EsCore {
     nightlight: Arc<expressive_core::nightlight::NightLightHandle>,
     sounds: Arc<expressive_core::sounds::SoundsHandle>,
     plugins: Arc<PluginManager>,
+    pw_bridge: Arc<PipeWireBridgeHandle>,
     session_locking: Arc<AtomicBool>,
     lock: Arc<expressive_core::lock::LockHandle>,
     mpris_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
@@ -682,6 +684,20 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     let plugins_mgr = {
         let s = sink;
         PluginManager::spawn(&h, &cfg, move |v| s.emit("plugins", v))
+    };
+    let pw_bridge = {
+        let s = sink;
+        PipeWireBridgeHandle::spawn(move |sub_id, reading| {
+            s.emit(
+                "pluginPwMeter",
+                &json!({
+                    "subId": sub_id,
+                    "peakDb": reading.peak_db,
+                    "rmsDb": reading.rms_db,
+                    "clipping": reading.clipping,
+                }),
+            );
+        })
     };
     let side_by_side = std::env::args().any(|a| a == "--side-by-side");
     let displays_handle = Arc::new(outputs::spawn_outputs(is_umbriel, side_by_side));
@@ -1783,6 +1799,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         nightlight: nightlight_handle,
         sounds: sounds_handle,
         plugins: plugins_mgr,
+        pw_bridge,
         session_locking,
         lock: lock_handle,
         mpris_cmd_tx: mpris_handle.cmd_tx,
@@ -3539,6 +3556,181 @@ pub extern "C" fn es_core_dispatch(
                 });
             }
         }
+        "plugin.pw.listNodes" => {
+            let req_id = payload.get("reqId").and_then(Value::as_str).unwrap_or("").to_string();
+            let pid = payload.get("pluginId").and_then(Value::as_str).unwrap_or("").to_string();
+            let media_class = payload
+                .get("mediaClass")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+            let pw = Arc::clone(&core.pw_bridge);
+            let sink = core.sink.clone();
+            h.spawn(async move {
+                let res = pw.list_nodes(media_class).await;
+                let (ok, data, error) = match res {
+                    Ok(nodes) => (true, json!(nodes), String::new()),
+                    Err(e) => (false, Value::Null, e),
+                };
+                if !req_id.is_empty() {
+                    sink.emit(
+                        "pluginPwResult",
+                        &json!({ "reqId": req_id, "pluginId": pid, "ok": ok, "data": data, "error": error }),
+                    );
+                }
+            });
+        }
+        "plugin.pw.getNodeParams" => {
+            let req_id = payload.get("reqId").and_then(Value::as_str).unwrap_or("").to_string();
+            let pid = payload.get("pluginId").and_then(Value::as_str).unwrap_or("").to_string();
+            let node_ref = payload.get("node").and_then(PwNodeRef::from_json);
+            let pw = Arc::clone(&core.pw_bridge);
+            let sink = core.sink.clone();
+            h.spawn(async move {
+                let (ok, data, error) = match node_ref {
+                    Some(nr) => match pw.get_node_params(nr).await {
+                        Ok(p) => (true, json!(p), String::new()),
+                        Err(e) => (false, Value::Null, e),
+                    },
+                    None => (false, Value::Null, "missing or invalid node reference".to_string()),
+                };
+                if !req_id.is_empty() {
+                    sink.emit(
+                        "pluginPwResult",
+                        &json!({ "reqId": req_id, "pluginId": pid, "ok": ok, "data": data, "error": error }),
+                    );
+                }
+            });
+        }
+        "plugin.pw.setNodeParams" => {
+            let req_id = payload.get("reqId").and_then(Value::as_str).unwrap_or("").to_string();
+            let pid = payload.get("pluginId").and_then(Value::as_str).unwrap_or("").to_string();
+            let node_ref = payload.get("node").and_then(PwNodeRef::from_json);
+            let params = payload
+                .get("params")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let pw = Arc::clone(&core.pw_bridge);
+            let sink = core.sink.clone();
+            h.spawn(async move {
+                let (ok, error) = match node_ref {
+                    Some(nr) => match pw.set_node_params(nr, params).await {
+                        Ok(()) => (true, String::new()),
+                        Err(e) => (false, e),
+                    },
+                    None => (false, "missing or invalid node reference".to_string()),
+                };
+                if !req_id.is_empty() {
+                    sink.emit(
+                        "pluginPwResult",
+                        &json!({ "reqId": req_id, "pluginId": pid, "ok": ok, "data": Value::Null, "error": error }),
+                    );
+                }
+            });
+        }
+        "plugin.pw.setDefaultNode" => {
+            let req_id = payload.get("reqId").and_then(Value::as_str).unwrap_or("").to_string();
+            let pid = payload.get("pluginId").and_then(Value::as_str).unwrap_or("").to_string();
+            let node_ref = payload.get("node").and_then(PwNodeRef::from_json);
+            let pw = Arc::clone(&core.pw_bridge);
+            let sink = core.sink.clone();
+            h.spawn(async move {
+                let (ok, error) = match node_ref {
+                    Some(nr) => match pw.set_default_node(nr).await {
+                        Ok(()) => (true, String::new()),
+                        Err(e) => (false, e),
+                    },
+                    None => (false, "missing or invalid node reference".to_string()),
+                };
+                if !req_id.is_empty() {
+                    sink.emit(
+                        "pluginPwResult",
+                        &json!({ "reqId": req_id, "pluginId": pid, "ok": ok, "data": Value::Null, "error": error }),
+                    );
+                }
+            });
+        }
+        "plugin.pw.setMute" => {
+            let req_id = payload.get("reqId").and_then(Value::as_str).unwrap_or("").to_string();
+            let pid = payload.get("pluginId").and_then(Value::as_str).unwrap_or("").to_string();
+            let node_ref = payload.get("node").and_then(PwNodeRef::from_json);
+            let muted = payload.get("muted").and_then(Value::as_bool).unwrap_or(false);
+            let pw = Arc::clone(&core.pw_bridge);
+            let sink = core.sink.clone();
+            h.spawn(async move {
+                let (ok, error) = match node_ref {
+                    Some(nr) => match pw.set_mute(nr, muted).await {
+                        Ok(()) => (true, String::new()),
+                        Err(e) => (false, e),
+                    },
+                    None => (false, "missing or invalid node reference".to_string()),
+                };
+                if !req_id.is_empty() {
+                    sink.emit(
+                        "pluginPwResult",
+                        &json!({ "reqId": req_id, "pluginId": pid, "ok": ok, "data": Value::Null, "error": error }),
+                    );
+                }
+            });
+        }
+        "plugin.pw.setVolume" => {
+            let req_id = payload.get("reqId").and_then(Value::as_str).unwrap_or("").to_string();
+            let pid = payload.get("pluginId").and_then(Value::as_str).unwrap_or("").to_string();
+            let node_ref = payload.get("node").and_then(PwNodeRef::from_json);
+            let volume = payload.get("volume").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+            let pw = Arc::clone(&core.pw_bridge);
+            let sink = core.sink.clone();
+            h.spawn(async move {
+                let (ok, error) = match node_ref {
+                    Some(nr) => match pw.set_volume(nr, volume).await {
+                        Ok(()) => (true, String::new()),
+                        Err(e) => (false, e),
+                    },
+                    None => (false, "missing or invalid node reference".to_string()),
+                };
+                if !req_id.is_empty() {
+                    sink.emit(
+                        "pluginPwResult",
+                        &json!({ "reqId": req_id, "pluginId": pid, "ok": ok, "data": Value::Null, "error": error }),
+                    );
+                }
+            });
+        }
+        "plugin.pw.subscribeMeter" => {
+            let req_id = payload.get("reqId").and_then(Value::as_str).unwrap_or("").to_string();
+            let pid = payload.get("pluginId").and_then(Value::as_str).unwrap_or("").to_string();
+            let sub_id = payload.get("subId").and_then(Value::as_str).unwrap_or("").to_string();
+            let target_node = payload.get("targetNode").and_then(PwNodeRef::from_json);
+            let rate_hz = payload.get("rateHz").and_then(Value::as_f64).unwrap_or(30.0) as f32;
+            let pw = Arc::clone(&core.pw_bridge);
+            let sink = core.sink.clone();
+            h.spawn(async move {
+                let (ok, data, error) = if sub_id.is_empty() {
+                    (false, Value::Null, "missing subId".to_string())
+                } else if let Some(nr) = target_node {
+                    match pw.subscribe_meter(sub_id.clone(), nr, rate_hz).await {
+                        Ok(()) => (true, json!({ "subId": sub_id }), String::new()),
+                        Err(e) => (false, Value::Null, e),
+                    }
+                } else {
+                    (false, Value::Null, "missing or invalid targetNode".to_string())
+                };
+                if !req_id.is_empty() {
+                    sink.emit(
+                        "pluginPwResult",
+                        &json!({ "reqId": req_id, "pluginId": pid, "ok": ok, "data": data, "error": error }),
+                    );
+                }
+            });
+        }
+        "plugin.pw.unsubscribeMeter" => {
+            if let Some(sub_id) = payload.get("subId").and_then(Value::as_str)
+                && !sub_id.is_empty()
+            {
+                core.pw_bridge.unsubscribe_meter(sub_id.to_string());
+            }
+        }
         "plugin.catalog.refresh" => {
             let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
             let extra = core
@@ -4496,7 +4688,7 @@ pub extern "C" fn es_core_dispatch(
                     let mut next = Vec::new();
                     for item in arr {
                         if let Some(id) = item.as_str()
-                            && KNOWN.contains(&id)
+                            && (KNOWN.contains(&id) || plugins::parse_slot_ref(id).is_some())
                             && !next.iter().any(|s: &String| s == id)
                         {
                             next.push(id.to_string());
@@ -4508,7 +4700,7 @@ pub extern "C" fn es_core_dispatch(
                 }
                 if let Some(obj) = payload.get("spans").and_then(Value::as_object) {
                     for (k, v) in obj {
-                        if KNOWN.contains(&k.as_str())
+                        if (KNOWN.contains(&k.as_str()) || plugins::parse_slot_ref(k).is_some())
                             && let Some(sp) = v.as_u64()
                         {
                             c.bar

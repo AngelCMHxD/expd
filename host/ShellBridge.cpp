@@ -305,6 +305,22 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
             obj.value(QStringLiteral("status")).toInt(0),
             obj.value(QStringLiteral("body")).toString(),
             obj.value(QStringLiteral("error")).toString());
+    } else if (topic == "pluginPwResult") {
+        const QJsonObject obj = doc.object();
+        emit pluginPwResult(
+            obj.value(QStringLiteral("reqId")).toString(),
+            obj.value(QStringLiteral("pluginId")).toString(),
+            obj.value(QStringLiteral("ok")).toBool(),
+            obj.value(QStringLiteral("data")).toVariant(),
+            obj.value(QStringLiteral("error")).toString());
+    } else if (topic == "pluginPwMeter") {
+        const QJsonObject obj = doc.object();
+        const QString subId = obj.value(QStringLiteral("subId")).toString();
+        QVariantMap data;
+        data.insert(QStringLiteral("peakDb"), obj.value(QStringLiteral("peakDb")).toDouble(-120.0));
+        data.insert(QStringLiteral("rmsDb"), obj.value(QStringLiteral("rmsDb")).toDouble(-120.0));
+        data.insert(QStringLiteral("clipping"), obj.value(QStringLiteral("clipping")).toBool(false));
+        emit pluginPwMeter(subId, data);
     } else if (topic == "clearQmlCache") {
         emit clearQmlCacheRequested();
     }

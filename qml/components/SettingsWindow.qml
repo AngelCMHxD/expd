@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import "../theme"
 import "settings"
+import "plugins"
 
 // Resizable in-process lazy Settings Window (created on demand by Shell.qml,
 // destroyed + Core.trimHeap() on close so idle RAM stays near baseline).
@@ -58,6 +59,19 @@ Window {
             });
         }
         list.push({ id: "plugins", label: "Plugins", icon: "plugin" });
+        const pItems = (Core.plugins && Core.plugins.items) ? Core.plugins.items : ({});
+        const pIds = Object.keys(pItems).sort();
+        for (let i = 0; i < pIds.length; i++) {
+            const p = pItems[pIds[i]];
+            if (p && p.status === "ok" && String(p.settingsUrl || "").length > 0) {
+                list.push({
+                    id: "plugin:" + p.id,
+                    label: String(p.name || p.id),
+                    icon: "plugin",
+                    pluginId: String(p.id)
+                });
+            }
+        }
         list.push({ id: "system", label: "System", icon: "sysmon" });
         return list;
     }
@@ -1105,6 +1119,13 @@ Window {
                                 id: tabPlugins
                                 visible: win.searching ? (win._matchedTabIds.indexOf("plugins") !== -1) : (win.activeTab === "plugins")
                                 Layout.fillWidth: true
+                                onOpenPluginSettings: pid => win.selectTab("plugin:" + pid)
+                            }
+
+                            PluginSettingsSlot {
+                                id: tabPluginSettings
+                                pluginId: win.activeTab.startsWith("plugin:") ? win.activeTab.slice(7) : ""
+                                active: !win.searching && win.activeTab.startsWith("plugin:")
                             }
 
                             CompositorTab {

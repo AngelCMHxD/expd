@@ -156,6 +156,8 @@ signals:
     void pluginIpcEvent(const QString &pluginId, const QString &command, const QStringList &args);
     void pluginRunResult(const QString &runId, const QString &pluginId, bool ok, int exitCode, const QString &stdoutText, const QString &stderrText);
     void pluginHttpResult(const QString &reqId, const QString &pluginId, bool ok, int status, const QString &body, const QString &error);
+    void pluginPwResult(const QString &reqId, const QString &pluginId, bool ok, const QVariant &data, const QString &error);
+    void pluginPwMeter(const QString &subId, const QVariantMap &data);
     void clearQmlCacheRequested();
     void toastEvent(const QVariantMap &event);
     void trayMenuReady(const QVariantMap &menu);
