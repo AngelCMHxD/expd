@@ -8,8 +8,12 @@ ColumnLayout {
 
     readonly property var cfg: Core.config || ({})
     readonly property var pwr: Core.power || ({})
+    readonly property bool hasBattery: Boolean(Core.battery && Core.battery.hasBattery)
     readonly property bool hasProfiles: Boolean(pwr.available)
     readonly property string activeProfile: String(pwr.active || "balanced")
+    readonly property var availableProfiles: (pwr.profiles && pwr.profiles.length > 0)
+        ? pwr.profiles
+        : ["power-saver", "balanced", "performance"]
     readonly property int warnPct: Number(cfg.batteryWarnThreshold || 20)
     readonly property int lockSec: Number(cfg.idleLockSec !== undefined ? cfg.idleLockSec : 300)
     readonly property int suspendSec: Number(cfg.idleSuspendSec !== undefined ? cfg.idleSuspendSec : 900)
@@ -69,37 +73,75 @@ ColumnLayout {
     SettingCard {
         RowLayout {
             Layout.fillWidth: true
+            spacing: 8
             ColumnLayout {
+                Layout.fillWidth: true
                 spacing: 1
                 Text { text: "Power profile"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
                 Text { text: root.hasProfiles ? ("Current: " + root.activeProfile) : "power-profiles-daemon unavailable"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
             }
-            Item { Layout.fillWidth: true }
-            Rectangle {
-                Layout.preferredHeight: 30; Layout.preferredWidth: cycTxt.implicitWidth + 20; radius: 15
-                color: cycM.containsMouse ? Theme.primary : Theme.primaryContainer
-                opacity: root.hasProfiles ? 1.0 : 0.45
-                Text { id: cycTxt; anchors.centerIn: parent; text: "Cycle profile"; color: cycM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.DemiBold }
-                MouseArea { id: cycM; anchors.fill: parent; enabled: root.hasProfiles; hoverEnabled: true; cursorShape: root.hasProfiles ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: Core.dispatch("power.cycle", {}) }
+            RowLayout {
+                visible: root.hasProfiles
+                spacing: 4
+                Repeater {
+                    model: root.availableProfiles
+                    delegate: Rectangle {
+                        required property string modelData
+                        readonly property bool sel: root.activeProfile === modelData
+                        readonly property string label: modelData === "power-saver" ? "Power Saver"
+                            : (modelData === "performance" ? "Performance"
+                                : (modelData === "balanced" ? "Balanced" : modelData))
+                        Layout.preferredHeight: 28
+                        Layout.preferredWidth: ppTxt.implicitWidth + 18
+                        radius: 14
+                        color: sel ? Theme.primary : (ppBtnM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Text {
+                            id: ppTxt
+                            anchors.centerIn: parent
+                            text: parent.label
+                            color: parent.sel ? Theme.fgPrimary : Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: parent.sel ? Font.DemiBold : Font.Medium
+                        }
+                        MouseArea {
+                            id: ppBtnM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                Core.playSound("tileClick", 0);
+                                Core.dispatch("power.setProfile", { profile: modelData });
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     SettingCard {
-        RowLayout {
+        ColumnLayout {
+            visible: root.hasBattery
             Layout.fillWidth: true
-            Text { text: "Low battery warning threshold"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium }
-            Item { Layout.fillWidth: true }
-            Text { text: root.warnPct + "%"; color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 12; font.weight: Font.DemiBold }
-        }
-        M3ESlider {
-            Layout.fillWidth: true
-            from: 5; to: 40; stepSize: 1
-            value: root.warnPct
-            onMoved: Core.dispatch("config.set", { batteryWarnThreshold: Math.round(value) })
-        }
+            spacing: 12
 
-        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "Low battery warning threshold"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium }
+                Item { Layout.fillWidth: true }
+                Text { text: root.warnPct + "%"; color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 12; font.weight: Font.DemiBold }
+            }
+            M3ESlider {
+                Layout.fillWidth: true
+                from: 5; to: 40; stepSize: 1
+                value: root.warnPct
+                onMoved: Core.dispatch("config.set", { batteryWarnThreshold: Math.round(value) })
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+        }
 
         RowLayout {
             id: lockRow
