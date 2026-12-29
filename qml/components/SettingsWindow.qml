@@ -52,7 +52,7 @@ Window {
             { id: "power", label: "Power", icon: "bolt" }
         ];
         if (hasDisplays) {
-            list.push({ id: "displays", label: "Displays", icon: "sysmon" });
+            list.push({ id: "displays", label: "Displays", icon: "display" });
         }
         if (hasCompositor) {
             list.push({

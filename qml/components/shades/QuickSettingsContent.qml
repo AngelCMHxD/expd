@@ -623,21 +623,26 @@ Item {
         spacing: 11
         transform: Translate { id: mainPageSlide; x: 0 }
 
-        // Top action header (exact GTK4 icon row: Wallpapers, Settings, Customize/Taskbar, SysMon, Lock | Power)
+        // Top action header: Tools & customization (Settings, SysMon, Wallpapers, Edit tiles) | Session (Lock, Power)
         RowLayout {
             Layout.fillWidth: true
             spacing: 6
             z: 20
 
             HeaderIconBtn {
-                iconName: "wallpaper"
-                tip: "Wallpapers"
-                onTriggered: qsRoot.openOverlay("wallpapers")
-            }
-            HeaderIconBtn {
                 iconName: "settings"
                 tip: "Settings"
                 onTriggered: qsRoot.openSettings("")
+            }
+            HeaderIconBtn {
+                iconName: "sysmon"
+                tip: "System monitor"
+                onTriggered: qsRoot.openSubPage("sysmon")
+            }
+            HeaderIconBtn {
+                iconName: "wallpaper"
+                tip: "Wallpapers"
+                onTriggered: qsRoot.openOverlay("wallpapers")
             }
             HeaderIconBtn {
                 iconName: "customize"
@@ -647,11 +652,9 @@ Item {
                     qsRoot.openSubPage("edit");
                 }
             }
-            HeaderIconBtn {
-                iconName: "sysmon"
-                tip: "System monitor"
-                onTriggered: qsRoot.openSubPage("sysmon")
-            }
+
+            Item { Layout.fillWidth: true }
+
             HeaderIconBtn {
                 iconName: "lock"
                 tip: "Lock screen"
@@ -660,8 +663,6 @@ Item {
                     Core.dispatch("session.lock", {});
                 }
             }
-
-            Item { Layout.fillWidth: true }
 
             Rectangle {
                 id: pwrHdrBtn

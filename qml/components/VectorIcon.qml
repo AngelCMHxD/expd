@@ -670,28 +670,48 @@ Item {
     }
 
     function drawSysmon(ctx, fg) {
+        // Activity / pulse waveform — distinct at 16px from gear (settings),
+        // framed landscape (wallpaper), bento grid (customize), and vertical bars (visualizer).
         ctx.lineCap = "round";
-        ctx.lineWidth = 1.28;
-        ctx.fillStyle = rgba(fg, 0.22);
-        roundedRect(ctx, -3.5, -3.5, 7.0, 7.0, 1.6);
-        ctx.fill();
-        ctx.strokeStyle = rgba(fg, 0.90);
-        roundedRect(ctx, -3.5, -3.5, 7.0, 7.0, 1.6);
+        ctx.lineJoin = "round";
+
+        ctx.lineWidth = 1.0;
+        ctx.strokeStyle = rgba(fg, 0.22);
+        ctx.beginPath();
+        ctx.moveTo(-5.6, 0.0);
+        ctx.lineTo(5.6, 0.0);
         ctx.stroke();
 
-        ctx.fillStyle = rgba(fg, 0.90);
-        roundedRect(ctx, -1.3, -1.3, 2.6, 2.6, 0.6);
+        ctx.lineWidth = 1.55;
+        ctx.strokeStyle = rgba(fg, 0.94);
+        ctx.beginPath();
+        ctx.moveTo(-5.6, 0.0);
+        ctx.lineTo(-3.1, 0.0);
+        ctx.lineTo(-1.4, -4.7);
+        ctx.lineTo(1.4, 4.7);
+        ctx.lineTo(3.1, 0.0);
+        ctx.lineTo(5.6, 0.0);
+        ctx.stroke();
+    }
+
+    function drawDisplay(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.32;
+
+        ctx.fillStyle = rgba(fg, 0.18);
+        roundedRect(ctx, -5.4, -4.4, 10.8, 7.2, 1.4);
         ctx.fill();
 
-        const offsets = [-1.5, 1.5];
+        ctx.strokeStyle = rgba(fg, 0.90);
+        roundedRect(ctx, -5.4, -4.4, 10.8, 7.2, 1.4);
+        ctx.stroke();
+
         ctx.beginPath();
-        for (let i = 0; i < offsets.length; i++) {
-            const o = offsets[i];
-            ctx.moveTo(o, -5.4); ctx.lineTo(o, -3.9);
-            ctx.moveTo(o, 3.9); ctx.lineTo(o, 5.4);
-            ctx.moveTo(-5.4, o); ctx.lineTo(-3.9, o);
-            ctx.moveTo(3.9, o); ctx.lineTo(5.4, o);
-        }
+        ctx.moveTo(0.0, 2.8);
+        ctx.lineTo(0.0, 4.6);
+        ctx.moveTo(-2.6, 4.6);
+        ctx.lineTo(2.6, 4.6);
         ctx.stroke();
     }
 
@@ -1232,6 +1252,7 @@ Item {
             else if (n === "wallpaper") iconRoot.drawWallpaper(ctx, iconRoot.color);
             else if (n === "customize") iconRoot.drawCustomize(ctx, iconRoot.color);
             else if (n === "sysmon") iconRoot.drawSysmon(ctx, iconRoot.color);
+            else if (n === "display") iconRoot.drawDisplay(ctx, iconRoot.color);
             else if (n === "lock") iconRoot.drawLock(ctx, iconRoot.color);
             else if (n === "power") iconRoot.drawPower(ctx, iconRoot.color);
             else if (n === "arrowLeft") iconRoot.drawArrowLeft(ctx, iconRoot.color);
