@@ -56,6 +56,7 @@ QtObject {
     property string _lastFocusKey: ""
     property var extraDocks: []
     property var settingsWin: null
+    property string lastSettingsTab: Core.lastSettingsTab() || "general"
     property var captureWins: []
     property QtObject captureSession: QtObject {
         property string mode: "screenshot"
@@ -286,6 +287,10 @@ QtObject {
         }
         shellRoot.syncBottomDock("");
         Qt.callLater(shellRoot.syncExtraDocks);
+        const reopenTab = String(Core.reopenSettingsTab || "");
+        if (reopenTab.length > 0 && !(Core.lockState && Core.lockState.locked)) {
+            Qt.callLater(() => shellRoot.openSettings(reopenTab));
+        }
     }
 
     property Connections _dockMonitorConn: Connections {
@@ -507,7 +512,8 @@ QtObject {
     function openSettings(tab) {
         closeOverlay();
         if (menuWin) menuWin.closeMenu();
-        let t = (tab && tab.length > 0) ? String(tab) : "general";
+        const rawTab = (tab !== undefined && tab !== null) ? String(tab).trim() : "";
+        let t = rawTab.length > 0 ? rawTab : (shellRoot.lastSettingsTab || Core.lastSettingsTab() || "general");
         const low = t.toLowerCase();
         if (low === "bardock" || low === "bar" || low === "topbar") t = "bar";
         else if (low === "dock" || low === "taskbar") t = "dock";
@@ -517,6 +523,9 @@ QtObject {
         else if (low === "template" || low === "templates") t = "templates";
         else if (low === "display" || low === "displays" || low === "monitor" || low === "monitors" || low === "outputs") t = "displays";
         else if (low === "umbriel" || low === "compositor") t = "compositor";
+
+        shellRoot.lastSettingsTab = t;
+        Core.saveLastSettingsTab(t);
 
         // If Settings is already open on a different workspace (or its compositor window vanished),
         // recreate it on the currently focused workspace instead of yanking the user away.
@@ -539,6 +548,13 @@ QtObject {
                 obj.requestOpenOverlay.connect(name => shellRoot.openOverlay(name));
                 obj.requestOpenQsPage.connect(page => shellRoot.openQsPage(page));
                 obj.requestCapture.connect(mode => shellRoot.openCapture(mode));
+                obj.activeTabChanged.connect(() => {
+                    const next = String(obj.activeTab || "").trim();
+                    if (next.length > 0) {
+                        shellRoot.lastSettingsTab = next;
+                        Core.saveLastSettingsTab(next);
+                    }
+                });
                 obj.closedDone.connect(() => {
                     if (shellRoot.settingsWin === obj) shellRoot.settingsWin = null;
                     obj.destroy();
@@ -839,7 +855,7 @@ QtObject {
                     } else if (entry.id === "wallpapers") {
                         shellRoot.openOverlay("wallpapers");
                     } else if (entry.id === "settings") {
-                        shellRoot.openSettings("general");
+                        shellRoot.openSettings("");
                     }
                 });
                 obj.itemHoldTriggered.connect(entry => {
@@ -1170,6 +1186,19 @@ QtObject {
             }
         }
 
+        function onAboutToQuit() {
+            if (!shellRoot.settingsWin) return;
+            const w = shellRoot.findSettingsCompositorWindow();
+            const focusedWs = String((Core.umbriel && Core.umbriel.focusedWorkspaceId) || "");
+            const onSameWorkspace = !w || !focusedWs || !w.workspace || String(w.workspace) === focusedWs;
+            const isVisibleOnScreen = w ? Boolean(w.visible && !w.minimized) : Boolean(shellRoot.settingsWin.visible);
+            const isFocused = Boolean((w && w.active) || shellRoot.settingsWin.active);
+            if (isFocused && onSameWorkspace && isVisibleOnScreen) {
+                const tab = String(shellRoot.settingsWin.activeTab || shellRoot.lastSettingsTab || "general");
+                Core.markReopenSettingsOnReplace(tab);
+            }
+        }
+
         function onIpcCommand(cmd) {
             if (cmd === "close") {
                 shellRoot.closeOverlay();
@@ -1199,7 +1228,7 @@ QtObject {
             } else if (cmd === "toggle session" || cmd === "session") {
                 shellRoot.toggleOverlay("session");
             } else if (cmd === "toggle settings" || cmd === "settings") {
-                shellRoot.toggleSettings("general");
+                shellRoot.toggleSettings("");
             } else if (cmd.startsWith("toggle settings ")) {
                 shellRoot.toggleSettings(cmd.slice("toggle settings ".length).trim());
             } else if (cmd.startsWith("settings ")) {

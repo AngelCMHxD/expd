@@ -172,7 +172,7 @@ int main(int argc, char *argv[])
     qmlRegisterType<LayerWindow>("Expressive", 1, 0, "LayerWindow");
     qmlRegisterType<WallpaperSurface>("Expressive", 1, 0, "WallpaperSurface");
 
-    ShellBridge bridge(sideBySide);
+    ShellBridge bridge(sideBySide, replace);
     LayerWindow::setPointerBridge(&bridge);
     bridge.start();
 

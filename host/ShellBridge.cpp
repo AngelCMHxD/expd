@@ -5,6 +5,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QScreen>
@@ -26,7 +27,22 @@
 #include <algorithm>
 #include <cmath>
 
-ShellBridge::ShellBridge(bool sideBySide, QObject *parent)
+static QString settingsLastTabPath()
+{
+    const QString cacheBase = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
+    const QString dir = (cacheBase.isEmpty() ? QDir::homePath() + QStringLiteral("/.cache") : cacheBase)
+        + QStringLiteral("/expd");
+    return dir + QStringLiteral("/settings_last_tab");
+}
+
+static QString settingsReopenMarkerPath()
+{
+    const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    return (runtime.isEmpty() ? QStringLiteral("/tmp") : runtime)
+        + QStringLiteral("/expd-reopen-settings");
+}
+
+ShellBridge::ShellBridge(bool sideBySide, bool replace, QObject *parent)
     : QObject(parent)
     , m_sideBySide(sideBySide)
 {
@@ -34,6 +50,62 @@ ShellBridge::ShellBridge(bool sideBySide, QObject *parent)
     m_systemFallbackIconTheme = QIcon::fallbackThemeName();
     m_appliedIconTheme = m_systemIconTheme;
     ExpressiveImageProvider::setActiveIconTheme(m_appliedIconTheme);
+
+    QFile tabFile(settingsLastTabPath());
+    if (tabFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        const QString saved = QString::fromUtf8(tabFile.readAll()).trimmed();
+        if (!saved.isEmpty()) {
+            m_lastSettingsTab = saved;
+        }
+    }
+
+    const QString markerPath = settingsReopenMarkerPath();
+    QFileInfo markerInfo(markerPath);
+    if (markerInfo.exists()) {
+        if (replace) {
+            const qint64 ageSecs = markerInfo.lastModified().secsTo(QDateTime::currentDateTimeUtc());
+            if (ageSecs >= -2 && ageSecs <= 15) {
+                QFile marker(markerPath);
+                if (marker.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    const QString tab = QString::fromUtf8(marker.readAll()).trimmed();
+                    if (!tab.isEmpty()) {
+                        m_reopenSettingsTab = tab;
+                    }
+                }
+            }
+        }
+        QFile::remove(markerPath);
+    }
+}
+
+QString ShellBridge::lastSettingsTab() const
+{
+    return m_lastSettingsTab.isEmpty() ? QStringLiteral("general") : m_lastSettingsTab;
+}
+
+void ShellBridge::saveLastSettingsTab(const QString &tab)
+{
+    const QString trimmed = tab.trimmed();
+    if (trimmed.isEmpty() || trimmed == m_lastSettingsTab) {
+        return;
+    }
+    m_lastSettingsTab = trimmed;
+    const QString path = settingsLastTabPath();
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        f.write(trimmed.toUtf8());
+    }
+}
+
+void ShellBridge::markReopenSettingsOnReplace(const QString &tab) const
+{
+    const QString trimmed = tab.trimmed();
+    const QString value = trimmed.isEmpty() ? lastSettingsTab() : trimmed;
+    QFile f(settingsReopenMarkerPath());
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        f.write(value.toUtf8());
+    }
 }
 
 ShellBridge::~ShellBridge()
@@ -274,6 +346,7 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "ipc") {
         const QString cmd = doc.object().value(QStringLiteral("command")).toString();
         if (cmd == QLatin1String("quit")) {
+            emit aboutToQuit();
             QCoreApplication::exit(0);
         } else {
             emit ipcCommand(cmd);

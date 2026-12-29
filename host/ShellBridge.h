@@ -47,9 +47,10 @@ class ShellBridge : public QObject
     Q_PROPERTY(QVariantMap sounds READ sounds NOTIFY soundsChanged)
     Q_PROPERTY(int iconThemeRev READ iconThemeRev NOTIFY iconThemeRevChanged)
     Q_PROPERTY(QString systemIconTheme READ systemIconTheme CONSTANT)
+    Q_PROPERTY(QString reopenSettingsTab READ reopenSettingsTab CONSTANT)
 
 public:
-    explicit ShellBridge(bool sideBySide, QObject *parent = nullptr);
+    explicit ShellBridge(bool sideBySide, bool replace = false, QObject *parent = nullptr);
     ~ShellBridge() override;
 
     void start();
@@ -96,7 +97,11 @@ public:
     QVariantMap sounds() const { return m_sounds; }
     int iconThemeRev() const { return m_iconThemeRev; }
     QString systemIconTheme() const { return m_systemIconTheme; }
+    QString reopenSettingsTab() const { return m_reopenSettingsTab; }
 
+    Q_INVOKABLE QString lastSettingsTab() const;
+    Q_INVOKABLE void saveLastSettingsTab(const QString &tab);
+    Q_INVOKABLE void markReopenSettingsOnReplace(const QString &tab) const;
     Q_INVOKABLE void dispatch(const QString &action, const QVariantMap &payload = {});
     Q_INVOKABLE void playSound(const QString &event, double value = 0.0) const;
     Q_INVOKABLE QString resolveIcon(const QString &appId) const;
@@ -165,6 +170,7 @@ signals:
     void fileSearchReady(const QVariantMap &payload);
     void filePreviewReady(const QVariantMap &payload);
     void pointerScreenActivated(const QString &screenName);
+    void aboutToQuit();
 
 private:
     static void rustCallback(
@@ -183,6 +189,8 @@ private:
     QString m_systemIconTheme;
     QString m_systemFallbackIconTheme;
     QString m_appliedIconTheme;
+    QString m_lastSettingsTab;
+    QString m_reopenSettingsTab;
     int m_iconThemeRev = 0;
 
     QVariantMap m_palette;

@@ -637,7 +637,7 @@ Item {
             HeaderIconBtn {
                 iconName: "settings"
                 tip: "Settings"
-                onTriggered: qsRoot.openSettings("general")
+                onTriggered: qsRoot.openSettings("")
             }
             HeaderIconBtn {
                 iconName: "customize"

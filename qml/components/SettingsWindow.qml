@@ -31,6 +31,9 @@ Window {
         win.closedDone();
     }
 
+    Component.onCompleted: Qt.callLater(win.ensureActiveTabVisible)
+    onTabsChanged: Qt.callLater(win.ensureActiveTabVisible)
+
     readonly property bool hasCompositor: Boolean(Core.compositor && Core.compositor.available)
     readonly property bool hasDisplays: Boolean(Core.displays && Core.displays.available) || hasCompositor
     readonly property string compositorLabel: (Core.compositor && Core.compositor.compositorName) ? String(Core.compositor.compositorName) : "Compositor"
