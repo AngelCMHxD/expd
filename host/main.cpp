@@ -3,6 +3,7 @@
 #include "InstanceLock.h"
 #include "LayerWindow.h"
 #include "ShellBridge.h"
+#include "VideoDecode.h"
 #include "WallpaperSurface.h"
 #include "expressive_ffi.h"
 
@@ -182,6 +183,13 @@ int main(int argc, char *argv[])
 
     ShellBridge bridge(sideBySide);
     LayerWindow::setPointerBridge(&bridge);
+#ifdef EXPD_HAVE_FFMPEG
+    es_core_set_video_wallpapers_enabled(1);
+    es_core_set_video_poster_fn(&expdExtractVideoPoster);
+#else
+    es_core_set_video_wallpapers_enabled(0);
+    es_core_set_video_poster_fn(nullptr);
+#endif
     bridge.start();
 
     QQmlApplicationEngine engine;

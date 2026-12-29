@@ -1,13 +1,17 @@
 #include "VideoDecode.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <vector>
 
 #ifdef EXPD_HAVE_FFMPEG
 extern "C" {
@@ -34,6 +38,31 @@ QSize videoCoverScaledSize(const QSize &orig, const QSize &maxBox)
         return orig;
     }
     return orig.scaled(maxBox, Qt::KeepAspectRatioByExpanding);
+}
+
+static std::atomic<quint64> g_thumbTmpSeq{1};
+static constexpr int kMaxPosterCacheEntries = 200;
+static constexpr qint64 kMaxPosterCacheBytes = 64LL * 1024 * 1024;
+static constexpr int kMaxConsecutiveDecodeErrors = 32;
+
+void pruneVideoThumbCache(const QString &dirPath)
+{
+    QDir dir(dirPath);
+    QFileInfoList list = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Time | QDir::Reversed);
+    qint64 totalBytes = 0;
+    for (const QFileInfo &fi : list) {
+        totalBytes += fi.size();
+    }
+    int count = list.size();
+    for (const QFileInfo &fi : list) {
+        if (count <= kMaxPosterCacheEntries && totalBytes <= kMaxPosterCacheBytes) {
+            break;
+        }
+        if (QFile::remove(fi.absoluteFilePath())) {
+            --count;
+            totalBytes -= fi.size();
+        }
+    }
 }
 
 QString videoThumbCachePath(const QString &path, const QSize &requestedSize)
@@ -89,9 +118,12 @@ struct VideoDecoder::Impl {
     int swsSrcW = 0;
     int swsSrcH = 0;
     AVPixelFormat swsSrcFmt = AV_PIX_FMT_NONE;
+    AVColorSpace swsSrcCs = AVCOL_SPC_UNSPECIFIED;
+    AVColorRange swsSrcRange = AVCOL_RANGE_UNSPECIFIED;
     int outW = 0;
     int outH = 0;
     bool eofReached = false;
+    std::vector<uint8_t> rgbaBuf;
 
     ~Impl() { close(); }
 
@@ -118,6 +150,8 @@ struct VideoDecoder::Impl {
         swsSrcW = 0;
         swsSrcH = 0;
         swsSrcFmt = AV_PIX_FMT_NONE;
+        swsSrcCs = AVCOL_SPC_UNSPECIFIED;
+        swsSrcRange = AVCOL_RANGE_UNSPECIFIED;
         outW = 0;
         outH = 0;
         eofReached = false;
@@ -184,12 +218,35 @@ struct VideoDecoder::Impl {
         return true;
     }
 
-    bool ensureScaler(int srcW, int srcH, AVPixelFormat srcFmt)
+    static int swsColorspaceFor(AVColorSpace cs)
+    {
+        switch (cs) {
+        case AVCOL_SPC_BT709:
+            return SWS_CS_ITU709;
+        case AVCOL_SPC_FCC:
+            return SWS_CS_FCC;
+        case AVCOL_SPC_BT470BG:
+        case AVCOL_SPC_SMPTE170M:
+            return SWS_CS_ITU601;
+        case AVCOL_SPC_SMPTE240M:
+            return SWS_CS_SMPTE240M;
+#ifdef SWS_CS_BT2020
+        case AVCOL_SPC_BT2020_NCL:
+        case AVCOL_SPC_BT2020_CL:
+            return SWS_CS_BT2020;
+#endif
+        default:
+            return SWS_CS_ITU601;
+        }
+    }
+
+    bool ensureScaler(int srcW, int srcH, AVPixelFormat srcFmt, AVColorSpace srcCs, AVColorRange srcRange)
     {
         if (srcW <= 0 || srcH <= 0 || srcFmt == AV_PIX_FMT_NONE) {
             return false;
         }
-        if (sws && swsSrcW == srcW && swsSrcH == srcH && swsSrcFmt == srcFmt) {
+        if (sws && swsSrcW == srcW && swsSrcH == srcH && swsSrcFmt == srcFmt
+            && swsSrcCs == srcCs && swsSrcRange == srcRange) {
             return true;
         }
         if (sws) {
@@ -214,33 +271,55 @@ struct VideoDecoder::Impl {
         if (!sws) {
             return false;
         }
+        const int csId = (srcCs == AVCOL_SPC_UNSPECIFIED && srcH >= 720)
+            ? SWS_CS_ITU709
+            : swsColorspaceFor(srcCs);
+        const int fullRange = (srcRange == AVCOL_RANGE_JPEG) ? 1 : 0;
+        const int *srcCoeffs = sws_getCoefficients(csId);
+        const int *dstCoeffs = sws_getCoefficients(SWS_CS_DEFAULT);
+        sws_setColorspaceDetails(
+            sws,
+            srcCoeffs,
+            fullRange,
+            dstCoeffs,
+            1, // full-range RGB output
+            0,
+            1 << 16,
+            1 << 16
+        );
         swsSrcW = srcW;
         swsSrcH = srcH;
         swsSrcFmt = srcFmt;
+        swsSrcCs = srcCs;
+        swsSrcRange = srcRange;
         return true;
     }
 
     int computeDelayMs()
     {
         int delay = fallbackDelayMs;
-        if (frame->duration > 0) {
-            const double sec = frame->duration * av_q2d(timeBase);
+        const int64_t pts = (frame->best_effort_timestamp != AV_NOPTS_VALUE)
+            ? frame->best_effort_timestamp
+            : frame->pts;
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 28, 100)
+        const int64_t frameDur = frame->duration;
+#else
+        const int64_t frameDur = frame->pkt_duration;
+#endif
+        if (frameDur > 0) {
+            const double sec = frameDur * av_q2d(timeBase);
             if (sec > 0.004 && sec < 5.0) {
                 delay = std::clamp(static_cast<int>(std::lround(sec * 1000.0)), 12, 1000);
             }
-        } else {
-            const int64_t pts = (frame->best_effort_timestamp != AV_NOPTS_VALUE)
-                ? frame->best_effort_timestamp
-                : frame->pts;
-            if (pts != AV_NOPTS_VALUE && lastPts != AV_NOPTS_VALUE && pts > lastPts) {
-                const double sec = (pts - lastPts) * av_q2d(timeBase);
-                if (sec > 0.004 && sec < 5.0) {
-                    delay = std::clamp(static_cast<int>(std::lround(sec * 1000.0)), 12, 1000);
-                }
+        } else if (pts != AV_NOPTS_VALUE && lastPts != AV_NOPTS_VALUE && pts > lastPts) {
+            const double sec = (pts - lastPts) * av_q2d(timeBase);
+            if (sec > 0.004 && sec < 5.0) {
+                delay = std::clamp(static_cast<int>(std::lround(sec * 1000.0)), 12, 1000);
             }
-            if (pts != AV_NOPTS_VALUE) {
-                lastPts = pts;
-            }
+        }
+        // Always update lastPts so a subsequent frame without duration doesn't compute a stale delta.
+        if (pts != AV_NOPTS_VALUE) {
+            lastPts = pts;
         }
         return delay;
     }
@@ -248,18 +327,28 @@ struct VideoDecoder::Impl {
     bool convertCurrentFrame(QImage &outImage, int &outDelayMs)
     {
         const auto pixFmt = static_cast<AVPixelFormat>(frame->format);
-        if (!ensureScaler(frame->width, frame->height, pixFmt)) {
+        if (!ensureScaler(frame->width, frame->height, pixFmt, frame->colorspace, frame->color_range)) {
             return false;
         }
-        QImage img(outW, outH, QImage::Format_RGB32);
-        if (img.isNull()) {
-            return false;
+        const int stride = outW * 4;
+        const size_t needed = static_cast<size_t>(stride) * static_cast<size_t>(outH);
+        if (rgbaBuf.size() < needed) {
+            rgbaBuf.resize(needed);
         }
-        uint8_t *dstData[4] = {img.bits(), nullptr, nullptr, nullptr};
-        int dstLinesize[4] = {static_cast<int>(img.bytesPerLine()), 0, 0, 0};
+        uint8_t *dstData[4] = {rgbaBuf.data(), nullptr, nullptr, nullptr};
+        int dstLinesize[4] = {stride, 0, 0, 0};
         sws_scale(sws, frame->data, frame->linesize, 0, frame->height, dstData, dstLinesize);
+
+        if (outImage.size() != QSize(outW, outH) || outImage.format() != QImage::Format_RGB32 || !outImage.isDetached()) {
+            outImage = QImage(outW, outH, QImage::Format_RGB32);
+            if (outImage.isNull()) {
+                return false;
+            }
+        }
+        for (int y = 0; y < outH; ++y) {
+            std::copy_n(rgbaBuf.data() + static_cast<size_t>(y) * stride, stride, outImage.scanLine(y));
+        }
         outDelayMs = computeDelayMs();
-        outImage = std::move(img);
         return true;
     }
 
@@ -267,9 +356,15 @@ struct VideoDecoder::Impl {
     {
         lastPts = AV_NOPTS_VALUE;
         eofReached = false;
-        if (fmt && streamIdx >= 0 && av_seek_frame(fmt, streamIdx, 0, AVSEEK_FLAG_BACKWARD) >= 0) {
-            avcodec_flush_buffers(codec);
-            return true;
+        if (fmt && streamIdx >= 0) {
+            const AVStream *stream = fmt->streams[streamIdx];
+            const int64_t targetTs = (stream && stream->start_time != AV_NOPTS_VALUE)
+                ? stream->start_time
+                : 0;
+            if (av_seek_frame(fmt, streamIdx, targetTs, AVSEEK_FLAG_BACKWARD) >= 0) {
+                avcodec_flush_buffers(codec);
+                return true;
+            }
         }
         const QString savedPath = path;
         const QSize savedMax = maxSize;
@@ -282,6 +377,7 @@ struct VideoDecoder::Impl {
             return false;
         }
 
+        int consecutiveErrors = 0;
         for (int attempt = 0; attempt < 2; ++attempt) {
             while (true) {
                 int ret = avcodec_receive_frame(codec, frame);
@@ -300,6 +396,9 @@ struct VideoDecoder::Impl {
                     break;
                 }
                 if (ret != AVERROR(EAGAIN)) {
+                    if (ret == AVERROR_INVALIDDATA && ++consecutiveErrors <= kMaxConsecutiveDecodeErrors) {
+                        continue;
+                    }
                     return false;
                 }
 
@@ -318,9 +417,16 @@ struct VideoDecoder::Impl {
                     if (pkt->stream_index == streamIdx) {
                         const int sret = avcodec_send_packet(codec, pkt);
                         av_packet_unref(pkt);
+                        if (sret == AVERROR_INVALIDDATA) {
+                            if (++consecutiveErrors <= kMaxConsecutiveDecodeErrors) {
+                                continue;
+                            }
+                            return false;
+                        }
                         if (sret < 0 && sret != AVERROR(EAGAIN)) {
                             return false;
                         }
+                        consecutiveErrors = 0;
                         sent = true;
                         break;
                     }
@@ -400,13 +506,58 @@ QImage decodeVideoThumbnail(const QString &path, const QSize &requestedSize)
     }
 
     if (!img.isNull()) {
-        const QString tmpFile = cacheFile + QLatin1String(".tmp.jpg");
+        const quint64 seq = g_thumbTmpSeq.fetch_add(1, std::memory_order_relaxed);
+        const QString tmpFile = QStringLiteral("%1.%2.%3.tmp.jpg")
+            .arg(cacheFile)
+            .arg(QCoreApplication::applicationPid())
+            .arg(seq);
         if (img.save(tmpFile, "JPEG", 88)) {
             QFile::remove(cacheFile);
-            QFile::rename(tmpFile, cacheFile);
+            if (QFile::rename(tmpFile, cacheFile)) {
+                pruneVideoThumbCache(QFileInfo(cacheFile).absolutePath());
+            } else {
+                QFile::remove(tmpFile);
+            }
+        } else {
+            QFile::remove(tmpFile);
         }
     }
     return img;
+}
+
+extern "C" int expdExtractVideoPoster(const char *videoPath, const char *outPath)
+{
+    if (!videoPath || !outPath) {
+        return 0;
+    }
+    const QString path = QString::fromUtf8(videoPath);
+    const QString dest = QString::fromUtf8(outPath);
+    if (path.isEmpty() || dest.isEmpty() || !QFileInfo::exists(path)) {
+        return 0;
+    }
+
+    VideoDecoder::Impl dec;
+    if (!dec.open(path, QSize(1280, 720))) {
+        return 0;
+    }
+    if (dec.fmt && dec.fmt->duration > AV_TIME_BASE) {
+        const int64_t seekTs = std::min<int64_t>(dec.fmt->duration / 10, AV_TIME_BASE / 2);
+        if (av_seek_frame(dec.fmt, -1, seekTs, AVSEEK_FLAG_BACKWARD) >= 0) {
+            avcodec_flush_buffers(dec.codec);
+        }
+    }
+
+    QImage img;
+    int delayMs = 0;
+    if (!dec.readNextFrame(img, delayMs, false)) {
+        if (dec.rewind()) {
+            dec.readNextFrame(img, delayMs, false);
+        }
+    }
+    if (img.isNull()) {
+        return 0;
+    }
+    return img.save(dest, "JPEG", 88) ? 1 : 0;
 }
 
 #else
@@ -421,5 +572,6 @@ void VideoDecoder::close() {}
 bool VideoDecoder::readNextFrame(QImage &, int &) { return false; }
 
 QImage decodeVideoThumbnail(const QString &, const QSize &) { return {}; }
+extern "C" int expdExtractVideoPoster(const char *, const char *) { return 0; }
 
 #endif

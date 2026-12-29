@@ -46,6 +46,7 @@ cmake --install build
 ### Optional dependencies
 
 - `awww`: optional low-RAM animated wallpaper backend
+- `ffmpeg` (`libavformat`, `libavcodec`, `libswscale`, `libavutil`): optional native video wallpaper support (`-DEXPD_ENABLE_FFMPEG=OFF` to disable at build time)
 - `fprintd`: fingerprint unlock support
 - `gnome-online-accounts` + `gnome-online-accounts-gtk`: Google Calendar sync
 - `polkit`: authentication agent support

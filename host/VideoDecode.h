@@ -13,6 +13,10 @@ bool isVideoWallpaperPath(const QString &path);
 // and cached on disk under ~/.cache/expd/video-thumbs/ for instant subsequent picker opens.
 QImage decodeVideoThumbnail(const QString &path, const QSize &requestedSize);
 
+// C-ABI callback registered with the Rust backend so palette/lock-screen poster extraction
+// reuses the linked libav* decoder instead of shelling out to an external `ffmpeg` CLI binary.
+extern "C" int expdExtractVideoPoster(const char *videoPath, const char *outPath);
+
 // Streaming off-thread video frame decoder backed by FFmpeg (libavformat/libavcodec/libswscale).
 // Keeps only one decoded RGB32 frame in flight at a time and loops seamlessly at EOF.
 class VideoDecoder
@@ -34,6 +38,7 @@ public:
 
 private:
     friend QImage decodeVideoThumbnail(const QString &path, const QSize &requestedSize);
+    friend int expdExtractVideoPoster(const char *videoPath, const char *outPath);
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };

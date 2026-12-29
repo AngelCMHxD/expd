@@ -4719,6 +4719,44 @@ pub extern "C" fn es_core_play_sound(core: *mut EsCore, event: *const c_char, va
     }));
 }
 
+type EsVideoPosterFn = extern "C" fn(*const c_char, *const c_char) -> i32;
+static HOST_VIDEO_POSTER_FN: std::sync::RwLock<Option<EsVideoPosterFn>> =
+    std::sync::RwLock::new(None);
+
+fn host_poster_adapter(video_path: &std::path::Path, out_path: &std::path::Path) -> bool {
+    let Some(cb) = HOST_VIDEO_POSTER_FN.read().ok().and_then(|g| *g) else {
+        return false;
+    };
+    let (Ok(vc), Ok(oc)) = (
+        std::ffi::CString::new(video_path.to_string_lossy().as_bytes()),
+        std::ffi::CString::new(out_path.to_string_lossy().as_bytes()),
+    ) else {
+        return false;
+    };
+    cb(vc.as_ptr(), oc.as_ptr()) != 0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_core_set_video_wallpapers_enabled(enabled: i32) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        expressive_core::wallpaper::set_video_wallpapers_enabled(enabled != 0);
+    }));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn es_core_set_video_poster_fn(cb: Option<EsVideoPosterFn>) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Ok(mut g) = HOST_VIDEO_POSTER_FN.write() {
+            *g = cb;
+        }
+        if cb.is_some() {
+            expressive_core::wallpaper::set_video_poster_extractor(Some(host_poster_adapter));
+        } else {
+            expressive_core::wallpaper::set_video_poster_extractor(None);
+        }
+    }));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn es_core_stop(core: *mut EsCore) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -18,6 +18,7 @@ depends=(
 )
 optdepends=(
     'awww: animated wallpaper daemon support'
+    'ffmpeg: animated video wallpaper support'
     'fprintd: fingerprint unlock support'
     'gnome-online-accounts: Google Calendar sync'
     'gnome-online-accounts-gtk: account login UI for Calendar sync'

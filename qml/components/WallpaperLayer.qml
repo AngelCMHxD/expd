@@ -198,7 +198,7 @@ QtObject {
                     anchors.fill: parent
                     source: mediaItem.sourceUrl
                     smooth: !mediaItem.sourceUrl.toLowerCase().endsWith(".gif")
-                    playing: mediaItem.isSlotActive && wpMgr.animate && !wpWin.monitorFullscreen
+                    playing: mediaItem.isSlotActive && wpMgr.animate && !wpWin.monitorFullscreen && !(Core.lockState && Core.lockState.locked)
                     onFrameReady: mediaItem.mediaReady()
                 }
             }

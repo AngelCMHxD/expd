@@ -10,7 +10,10 @@ find_package(LayerShellQt REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PIPEWIRE REQUIRED libpipewire-0.3)
 pkg_check_modules(PULSE REQUIRED libpulse)
-pkg_check_modules(FFMPEG libavformat libavcodec libswscale libavutil)
+option(EXPD_ENABLE_FFMPEG "Enable optional FFmpeg video wallpaper support" ON)
+if(EXPD_ENABLE_FFMPEG)
+    pkg_check_modules(FFMPEG IMPORTED_TARGET libavformat libavcodec libswscale libavutil)
+endif()
 
 set(RUST_FFI_LIB "${CMAKE_SOURCE_DIR}/target/release/libexpressive_ffi.a")
 
@@ -46,7 +49,6 @@ target_include_directories(expd PRIVATE
 
 if(FFMPEG_FOUND)
     target_compile_definitions(expd PRIVATE EXPD_HAVE_FFMPEG=1)
-    target_include_directories(expd PRIVATE ${FFMPEG_INCLUDE_DIRS})
 endif()
 
 target_link_libraries(expd PRIVATE
@@ -59,7 +61,7 @@ target_link_libraries(expd PRIVATE
     "${RUST_FFI_LIB}"
     ${PIPEWIRE_LIBRARIES}
     ${PULSE_LIBRARIES}
-    $<$<BOOL:${FFMPEG_FOUND}>:${FFMPEG_LIBRARIES}>
+    $<$<BOOL:${FFMPEG_FOUND}>:PkgConfig::FFMPEG>
     pam
     xkbcommon
     bz2
