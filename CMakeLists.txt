@@ -53,6 +53,8 @@ target_link_libraries(expd PRIVATE
     ${PULSE_LIBRARIES}
     pam
     xkbcommon
+    bz2
+    lzma
     pthread
     dl
     m

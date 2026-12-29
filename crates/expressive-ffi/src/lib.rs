@@ -115,6 +115,7 @@ pub struct EsCore {
     mpris_state_rx: tokio::sync::watch::Receiver<mpris::MediaState>,
     umbriel_rx: tokio::sync::watch::Receiver<UmbrielState>,
     cursor_catalog: Arc<expressive_core::cursor_catalog::CursorCatalogHandle>,
+    cursor_apply_tx: tokio::sync::watch::Sender<Option<(String, u32)>>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
 }
 
@@ -703,7 +704,7 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
     };
 
     let cursor_catalog_handle = {
-        let s = sink;
+        let s = sink.clone();
         expressive_core::cursor_catalog::CursorCatalogHandle::new(move |v| {
             s.emit("cursorCatalog", &v);
         })
@@ -1635,6 +1636,31 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
         });
     }
 
+    let (cursor_apply_tx, mut cursor_apply_rx) =
+        tokio::sync::watch::channel::<Option<(String, u32)>>(None);
+    {
+        let sink = sink.clone();
+        h.spawn(async move {
+            while cursor_apply_rx.changed().await.is_ok() {
+                let req = cursor_apply_rx.borrow_and_update().clone();
+                if let Some((ct, cs)) = req {
+                    let s = sink.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        expressive_core::system_theme::sync_cursor_theme(&ct, cs);
+                        if let Err(err) =
+                            expressive_core::compositor_config::apply_compositor_cursor(&ct, cs)
+                        {
+                            tracing::warn!("compositor_config: cursor sync failed: {err}");
+                        }
+                        let st = expressive_core::compositor_config::read_compositor_state();
+                        s.emit("compositor", &st);
+                    })
+                    .await;
+                }
+            }
+        });
+    }
+
     let core = Box::new(EsCore {
         rt,
         sink,
@@ -1667,6 +1693,7 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
         mpris_state_rx,
         umbriel_rx,
         cursor_catalog: cursor_catalog_handle,
+        cursor_apply_tx,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
     });
 
@@ -2659,9 +2686,11 @@ fn es_core_dispatch_inner(
                     c.appearance.icon_theme = v.trim().to_string();
                 }
                 if let Some(v) = payload.get("cursorTheme").and_then(Value::as_str) {
-                    let next = v.trim().to_string();
-                    if c.appearance.cursor_theme != next {
-                        c.appearance.cursor_theme = next;
+                    let next = v.trim();
+                    if expressive_core::system_theme::is_valid_cursor_theme_name(next)
+                        && c.appearance.cursor_theme != next
+                    {
+                        c.appearance.cursor_theme = next.to_string();
                         cursor_dirty = true;
                     }
                 }
@@ -3095,20 +3124,7 @@ fn es_core_dispatch_inner(
                 core.sink.emit("config", &ev);
                 core.plugins.sync_runners(&snap);
                 if let Some((ct, cs)) = cursor_sync {
-                    let sink = core.sink.clone();
-                    core.rt.spawn(async move {
-                        let _ = tokio::task::spawn_blocking(move || {
-                            expressive_core::system_theme::sync_cursor_theme(&ct, cs);
-                            if let Err(err) =
-                                expressive_core::compositor_config::apply_compositor_cursor(&ct, cs)
-                            {
-                                tracing::warn!("compositor_config: cursor sync failed: {err}");
-                            }
-                            let st = expressive_core::compositor_config::read_compositor_state();
-                            sink.emit("compositor", &st);
-                        })
-                        .await;
-                    });
+                    let _ = core.cursor_apply_tx.send(Some((ct, cs)));
                 }
             }
         }
