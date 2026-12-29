@@ -771,7 +771,7 @@ Item {
 
             Rectangle {
                 id: darkCircleBtnDesktop
-                visible: !qsRoot.hasBrightness && (Core.config && Core.config.qsThemeButton !== undefined ? Boolean(Core.config.qsThemeButton) : true)
+                visible: !qsRoot.hasBrightness
                 Layout.preferredWidth: 34
                 Layout.preferredHeight: 34
                 radius: 17

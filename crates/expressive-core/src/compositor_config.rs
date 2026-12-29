@@ -81,6 +81,9 @@ pub fn apply_compositor_patch(payload: &Value) -> Value {
 }
 
 pub fn apply_compositor_cursor(theme: &str, size: u32) -> Result<(), String> {
+    if !crate::system_theme::is_valid_cursor_theme_name(theme) {
+        return Err("Invalid cursor theme name".to_string());
+    }
     match active_adapter() {
         Some(adapter) => adapter.apply_cursor(theme, size),
         None => Ok(()),
@@ -896,9 +899,19 @@ impl UmbrielConfigAdapter {
 }
 
 fn write_atomic_file(path: &Path, content: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, content.as_bytes())?;
-    std::fs::rename(&tmp, path)
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    let tmp = path.with_file_name(format!(".{fname}.{pid}.{seq}.tmp"));
+    let res = std::fs::write(&tmp, content.as_bytes()).and_then(|()| std::fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 fn get_toml<'a>(root: &'a toml::Value, path: &str) -> Option<&'a toml::Value> {

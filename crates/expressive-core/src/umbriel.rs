@@ -350,6 +350,7 @@ pub fn spawn_umbriel_watcher(rt: &tokio::runtime::Handle) -> watch::Receiver<Umb
                                 "windows" => {
                                     if let Ok(wins) =
                                         serde_json::from_value::<Vec<WindowInfo>>(env.data)
+                                        && wins != state.windows
                                     {
                                         let first = !got_windows;
                                         got_windows = true;
@@ -477,6 +478,94 @@ pub async fn toggle_window_floating(window_id: &str) -> anyhow::Result<()> {
 
 pub async fn center_window() -> anyhow::Result<()> {
     send_action("window-center").await
+}
+
+pub async fn move_focused_window_to_workspace(workspace: &str) -> anyhow::Result<()> {
+    send_action_payload(serde_json::json!({
+        "cmd": "action",
+        "action": "window-move-to-workspace",
+        "workspace": workspace,
+    }))
+    .await
+}
+
+async fn wait_for_window_focus(
+    rx: &mut watch::Receiver<UmbrielState>,
+    window_id: &str,
+    timeout: std::time::Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if rx.borrow().focused_window_id() == window_id {
+            return true;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        match tokio::time::timeout(deadline - now, rx.changed()).await {
+            Ok(Ok(())) => continue,
+            _ => return false,
+        }
+    }
+}
+
+pub fn find_settings_window<'a>(
+    st: &'a UmbrielState,
+    exclude_id: Option<&str>,
+) -> Option<&'a WindowInfo> {
+    st.windows.iter().find(|w| {
+        !w.id.is_empty()
+            && exclude_id.is_none_or(|ex| w.id != ex)
+            && (w.title == "expd Settings" || w.app_id.eq_ignore_ascii_case("expd"))
+    })
+}
+
+/// Ensures the `expd Settings` window is focused and optionally moved to the target workspace.
+/// Only floats and centers on `initial_present` (creation) so user tiling/placement is preserved
+/// on re-focus. Verifies snapshot focus before sending unscoped Umbriel actions.
+pub async fn present_settings_window(
+    mut rx: watch::Receiver<UmbrielState>,
+    exclude_id: Option<String>,
+    initial_present: bool,
+    move_to_workspace: Option<String>,
+) {
+    let exclude = exclude_id.filter(|s| !s.is_empty());
+    let target_ws = move_to_workspace.filter(|s| !s.is_empty());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
+    let target = loop {
+        if let Some(w) = find_settings_window(&rx.borrow(), exclude.as_deref()) {
+            break Some((w.id.clone(), w.floating, w.workspace.clone()));
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break None;
+        }
+        match tokio::time::timeout(deadline - now, rx.changed()).await {
+            Ok(Ok(())) => continue,
+            _ => break None,
+        }
+    };
+    if let Some((id, was_floating, cur_ws)) = target {
+        if let Some(ws) = target_ws.as_deref()
+            && cur_ws != ws
+        {
+            let _ = focus_window(&id).await;
+            if wait_for_window_focus(&mut rx, &id, std::time::Duration::from_millis(200)).await {
+                let _ = move_focused_window_to_workspace(ws).await;
+            }
+        }
+        if initial_present && !was_floating {
+            let _ = toggle_window_floating(&id).await;
+        }
+        let _ = focus_window(&id).await;
+        if initial_present
+            && !was_floating
+            && wait_for_window_focus(&mut rx, &id, std::time::Duration::from_millis(200)).await
+        {
+            let _ = center_window().await;
+        }
+    }
 }
 
 pub async fn close_window(window_id: &str) -> anyhow::Result<()> {
@@ -767,6 +856,31 @@ pub fn spawn_auto_new_workspace_task(
     });
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloseOrHideAction {
+    ToggleScratchpad(String),
+    CloseWindow(String),
+    CloseFocusedFallback,
+}
+
+pub fn decide_close_or_hide(state: &UmbrielState) -> CloseOrHideAction {
+    if let Some(w) = state.windows.iter().find(|w| w.active && w.focused) {
+        if !w.scratchpad.is_empty() {
+            return CloseOrHideAction::ToggleScratchpad(w.scratchpad.clone());
+        }
+        return CloseOrHideAction::CloseWindow(w.id.clone());
+    }
+    CloseOrHideAction::CloseFocusedFallback
+}
+
+pub async fn close_or_hide_focused(state: &UmbrielState) -> anyhow::Result<()> {
+    match decide_close_or_hide(state) {
+        CloseOrHideAction::ToggleScratchpad(name) => toggle_scratchpad(&name).await,
+        CloseOrHideAction::CloseWindow(id) => close_window(&id).await,
+        CloseOrHideAction::CloseFocusedFallback => send_action("window-close").await,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -815,6 +929,39 @@ mod tests {
             w: 1200.0,
             h: 800.0,
             scratchpad: String::new(),
+        }
+    }
+
+    fn make_test_window(id: &str, active: bool, focused: bool, scratchpad: &str) -> WindowInfo {
+        WindowInfo {
+            id: id.to_string(),
+            app_id: "test-app".to_string(),
+            title: "Test".to_string(),
+            pid: 1000,
+            output: "DP-1".to_string(),
+            workspace: "ws-1".to_string(),
+            column: 0,
+            row: 0,
+            active,
+            focused,
+            visible: true,
+            maximized: false,
+            maximized_to_edges: false,
+            fullscreen: false,
+            windowed_fullscreen: false,
+            floating: false,
+            pinned: false,
+            minimized: false,
+            tab_hidden: false,
+            xwayland: false,
+            content_type: String::new(),
+            parent: String::new(),
+            xdg_tag: String::new(),
+            x: 0.0,
+            y: 0.0,
+            w: 800.0,
+            h: 600.0,
+            scratchpad: scratchpad.to_string(),
         }
     }
 
@@ -960,5 +1107,65 @@ mod tests {
         assert_eq!(moves.len(), 1);
         assert_eq!(moves[0].window_id, "w3");
         assert_eq!(moves[0].target_index, 2);
+    }
+
+    #[test]
+    fn find_settings_window_matches_and_respects_exclude_id() {
+        let mut st = UmbrielState::default();
+        let mut w1 = make_test_window("w-old", false, false, "");
+        w1.app_id = "expd".to_string();
+        w1.title = "expd Settings".to_string();
+        let mut w2 = make_test_window("w-new", false, false, "");
+        w2.app_id = "expd".to_string();
+        w2.title = "expd Settings".to_string();
+        st.windows = vec![make_test_window("w-other", true, true, ""), w1, w2];
+
+        assert_eq!(find_settings_window(&st, None).map(|w| w.id.as_str()), Some("w-old"));
+        assert_eq!(
+            find_settings_window(&st, Some("w-old")).map(|w| w.id.as_str()),
+            Some("w-new")
+        );
+    }
+
+    #[test]
+    fn close_or_hide_toggles_scratchpad_for_focused_scratchpad_window() {
+        let st = UmbrielState {
+            windows: vec![
+                make_test_window("w1", false, true, ""),
+                make_test_window("w2", true, true, "term"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_close_or_hide(&st),
+            CloseOrHideAction::ToggleScratchpad("term".to_string())
+        );
+    }
+
+    #[test]
+    fn close_or_hide_closes_normal_focused_window() {
+        let st = UmbrielState {
+            windows: vec![
+                make_test_window("w1", false, true, "term"),
+                make_test_window("w2", true, true, ""),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_close_or_hide(&st),
+            CloseOrHideAction::CloseWindow("w2".to_string())
+        );
+    }
+
+    #[test]
+    fn close_or_hide_falls_back_when_no_focused_window() {
+        let st = UmbrielState {
+            windows: vec![make_test_window("w1", false, true, "")],
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_close_or_hide(&st),
+            CloseOrHideAction::CloseFocusedFallback
+        );
     }
 }

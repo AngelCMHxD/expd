@@ -15,10 +15,13 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QProcess>
+#include <QProcessEnvironment>
+#include <QStandardPaths>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QPointer>
 #include <QThread>
 
 #ifdef __linux__
@@ -139,24 +142,22 @@ void ShellBridge::resetPointerMotionBudget()
     m_motionSinceReset = 0.0;
 }
 
-void ShellBridge::noteLayerPointerEnter(const void *win, const QString &screenName)
+void ShellBridge::noteLayerPointerEnter(const void * /*win*/, const QString &screenName)
 {
     if (screenName.isEmpty()) {
         return;
     }
-    m_hoveredLayerWin = win;
     m_needMotionToReclaim = false;
     m_motionSinceReset = 0.0;
     m_lastPointerScreen = screenName;
     emit pointerScreenActivated(screenName);
 }
 
-void ShellBridge::noteLayerPointerMotion(const void *win, const QString &screenName, double movedPx)
+void ShellBridge::noteLayerPointerMotion(const void * /*win*/, const QString &screenName, double movedPx)
 {
     if (screenName.isEmpty()) {
         return;
     }
-    m_hoveredLayerWin = win;
     if (screenName != m_lastPointerScreen) {
         m_needMotionToReclaim = false;
         m_motionSinceReset = 0.0;
@@ -174,23 +175,19 @@ void ShellBridge::noteLayerPointerMotion(const void *win, const QString &screenN
     }
 }
 
-void ShellBridge::noteLayerPointerClick(const void *win, const QString &screenName)
+void ShellBridge::noteLayerPointerClick(const void * /*win*/, const QString &screenName)
 {
     if (screenName.isEmpty()) {
         return;
     }
-    m_hoveredLayerWin = win;
     m_needMotionToReclaim = false;
     m_motionSinceReset = 0.0;
     m_lastPointerScreen = screenName;
     emit pointerScreenActivated(screenName);
 }
 
-void ShellBridge::noteLayerPointerLeave(const void *win, const QString &predictedScreenName)
+void ShellBridge::noteLayerPointerLeave(const void * /*win*/, const QString &predictedScreenName)
 {
-    if (m_hoveredLayerWin == win) {
-        m_hoveredLayerWin = nullptr;
-    }
     if (!predictedScreenName.isEmpty()
         && (predictedScreenName != m_lastPointerScreen || m_needMotionToReclaim)) {
         m_needMotionToReclaim = false;
@@ -200,11 +197,8 @@ void ShellBridge::noteLayerPointerLeave(const void *win, const QString &predicte
     }
 }
 
-void ShellBridge::noteLayerDestroyed(const void *win)
+void ShellBridge::noteLayerDestroyed(const void * /*win*/)
 {
-    if (m_hoveredLayerWin == win) {
-        m_hoveredLayerWin = nullptr;
-    }
 }
 
 void ShellBridge::rustCallback(
@@ -225,9 +219,14 @@ void ShellBridge::rustCallback(
     if (QThread::currentThread() == self->thread()) {
         self->handleEventOnMain(topic, payload);
     } else {
+        QPointer<ShellBridge> guard(self);
         QMetaObject::invokeMethod(
             self,
-            [self, topic, payload]() { self->handleEventOnMain(topic, payload); },
+            [guard, topic, payload]() {
+                if (guard) {
+                    guard->handleEventOnMain(topic, payload);
+                }
+            },
             Qt::QueuedConnection
         );
     }
@@ -1036,27 +1035,19 @@ void ShellBridge::restartShell() const
         runArgs << QStringLiteral("--user")
                 << QStringLiteral("--collect")
                 << QStringLiteral("--quiet");
-        static const char *kForwardEnv[] = {
-            "WAYLAND_DISPLAY",
-            "DISPLAY",
-            "XDG_RUNTIME_DIR",
-            "DBUS_SESSION_BUS_ADDRESS",
-            "XDG_CURRENT_DESKTOP",
-            "XDG_SESSION_DESKTOP",
-            "UMBRIEL_SOCKET",
-            "LABWC_PID",
-            "SWAYSOCK",
-            "HYPRLAND_INSTANCE_SIGNATURE",
-            "EXPRESSIVE_QML_DIR",
-        };
-        for (const char *key : kForwardEnv) {
-            const QString val = qEnvironmentVariable(key);
-            if (!val.isEmpty()) {
-                runArgs << QStringLiteral("--setenv=%1=%2").arg(QString::fromLatin1(key), val);
+        const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        const QStringList keys = env.keys();
+        for (const QString &key : keys) {
+            if (key.isEmpty() ||
+                key == QLatin1String("NOTIFY_SOCKET") ||
+                key == QLatin1String("INVOCATION_ID") ||
+                key == QLatin1String("JOURNAL_STREAM")) {
+                continue;
             }
+            runArgs << QStringLiteral("--setenv=%1=%2").arg(key, env.value(key));
         }
         runArgs << QStringLiteral("--") << appPath << appArgs;
-        if (QProcess::execute(systemdRun, runArgs) == 0) {
+        if (QProcess::startDetached(systemdRun, runArgs)) {
             return;
         }
     }

@@ -118,9 +118,11 @@ QImage ExpressiveImageProvider::requestImage(
 )
 {
     QImage img;
-    const qsizetype qIdx = id.indexOf(QLatin1Char('?'));
+    const QString fullDecoded = QUrl::fromPercentEncoding(id.toUtf8());
+    const bool isFileUri = fullDecoded.startsWith(QLatin1String("file/"));
+    const qsizetype qIdx = isFileUri ? -1 : id.indexOf(QLatin1Char('?'));
     const QString rawId = (qIdx >= 0) ? id.left(qIdx) : id;
-    const QString decoded = QUrl::fromPercentEncoding(rawId.toUtf8());
+    const QString decoded = (qIdx >= 0) ? QUrl::fromPercentEncoding(rawId.toUtf8()) : fullDecoded;
 
     if (decoded.startsWith(QLatin1String("tray/")) || decoded.startsWith(QLatin1String("notif/"))) {
         if (m_bridge && m_bridge->rawCore()) {

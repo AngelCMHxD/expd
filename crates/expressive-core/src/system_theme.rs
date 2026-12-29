@@ -1,6 +1,24 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use tracing::info;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tracing::{info, warn};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Validate a cursor theme identifier before persisting or writing to INI / environment.d.
+/// Empty string `""` is allowed and means "System default".
+pub fn is_valid_cursor_theme_name(theme: &str) -> bool {
+    let t = theme.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t.len() > 128 || t == "." || t == ".." || t.contains("..") {
+        return false;
+    }
+    !t.chars().any(|c| {
+        c.is_control() || matches!(c, '\r' | '\n' | '=' | '/' | '\\' | '\'' | '"')
+    })
+}
 
 fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
@@ -22,9 +40,62 @@ fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, content.as_bytes())?;
-    std::fs::rename(&tmp, path)
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp = path.with_file_name(format!(".{fname}.{pid}.{seq}.tmp"));
+    let res = std::fs::write(&tmp, content.as_bytes()).and_then(|()| std::fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+fn remove_ini_key(path: &Path, section: &str, key_to_remove: &str, delete_if_empty: bool) {
+    let Ok(original) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut in_section = false;
+    let mut removed = false;
+    let mut remaining_kv_count = 0usize;
+
+    for line in original.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            let sec_name = trimmed[1..trimmed.len() - 1].trim();
+            in_section = sec_name == section;
+            out.push(line.to_string());
+            continue;
+        }
+        if in_section
+            && !trimmed.starts_with('#')
+            && !trimmed.starts_with(';')
+            && let Some((raw_k, _)) = line.split_once('=')
+        {
+            if raw_k.trim() == key_to_remove {
+                removed = true;
+                continue;
+            }
+            remaining_kv_count += 1;
+        } else if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with(';') {
+            remaining_kv_count += 1;
+        }
+        out.push(line.to_string());
+    }
+
+    if !removed {
+        return;
+    }
+    if delete_if_empty && remaining_kv_count == 0 {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let rendered = out.join("\n") + "\n";
+    let _ = atomic_write(path, &rendered);
 }
 
 fn theme_exists(name: &str) -> bool {
@@ -403,11 +474,16 @@ fn sync_cursor_gsettings(theme: &str, size: u32) {
         return;
     }
 
-    if !theme.is_empty()
-        && let Ok(out) = Command::new("gsettings")
-            .args(["get", "org.gnome.desktop.interface", "cursor-theme"])
+    if theme.is_empty() {
+        let _ = Command::new("gsettings")
+            .args(["reset", "org.gnome.desktop.interface", "cursor-theme"])
+            .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .output()
+            .status();
+    } else if let Ok(out) = Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "cursor-theme"])
+        .stderr(Stdio::null())
+        .output()
         && out.status.success()
     {
         let cur = String::from_utf8_lossy(&out.stdout)
@@ -448,6 +524,10 @@ fn sync_cursor_gsettings(theme: &str, size: u32) {
 
 fn sync_cursor_files(home: &Path, cfg: &Path, theme: &str, size: u32) {
     let theme = theme.trim();
+    if !is_valid_cursor_theme_name(theme) {
+        warn!("system_theme: rejecting invalid cursor theme name");
+        return;
+    }
     let size = size.clamp(16, 64);
     let size_str = size.to_string();
 
@@ -458,16 +538,21 @@ fn sync_cursor_files(home: &Path, cfg: &Path, theme: &str, size: u32) {
     for gtk_dir in ["gtk-3.0", "gtk-4.0"] {
         let ini_path = cfg.join(gtk_dir).join("settings.ini");
         update_ini_section(&ini_path, "Settings", &gtk_updates, true);
+        if theme.is_empty() {
+            remove_ini_key(&ini_path, "Settings", "gtk-cursor-theme-name", false);
+        }
     }
 
+    let default_index = home.join(".icons/default/index.theme");
     if !theme.is_empty() {
-        let default_index = home.join(".icons/default/index.theme");
         update_ini_section(
             &default_index,
             "Icon Theme",
             &[("Inherits", theme.to_string())],
             true,
         );
+    } else {
+        remove_ini_key(&default_index, "Icon Theme", "Inherits", true);
     }
 
     let env_path = cfg.join("environment.d/90-cursor.conf");
@@ -480,10 +565,14 @@ fn sync_cursor_files(home: &Path, cfg: &Path, theme: &str, size: u32) {
 
 /// Propagate cursor theme and size across gsettings, GTK 3/4 settings.ini,
 /// `~/.icons/default/index.theme`, and `~/.config/environment.d/90-cursor.conf`.
-/// When `theme` is empty ("System default"), existing theme keys are preserved
-/// instead of writing invalid empty values.
+/// When `theme` is empty ("System default"), custom theme keys are removed/reset.
+/// Does not modify `~/.Xresources`.
 pub fn sync_cursor_theme(theme: &str, size: u32) {
     let theme = theme.trim();
+    if !is_valid_cursor_theme_name(theme) {
+        warn!("system_theme: refusing to sync invalid cursor theme name");
+        return;
+    }
     let size = size.clamp(16, 64);
     sync_cursor_gsettings(theme, size);
     sync_cursor_files(&home_dir(), &config_dir(), theme, size);
@@ -516,7 +605,22 @@ mod tests {
     }
 
     #[test]
-    fn sync_cursor_files_writes_safely_and_skips_empty_theme() {
+    fn cursor_theme_name_sanitization_rejects_injection() {
+        assert!(is_valid_cursor_theme_name(""));
+        assert!(is_valid_cursor_theme_name("Bibata-Modern-Classic"));
+        assert!(is_valid_cursor_theme_name("macOS"));
+        assert!(!is_valid_cursor_theme_name("foo\nLD_PRELOAD=/evil.so"));
+        assert!(!is_valid_cursor_theme_name("foo\rbar"));
+        assert!(!is_valid_cursor_theme_name("foo=bar"));
+        assert!(!is_valid_cursor_theme_name("foo/bar"));
+        assert!(!is_valid_cursor_theme_name("foo\\bar"));
+        assert!(!is_valid_cursor_theme_name(".."));
+        assert!(!is_valid_cursor_theme_name("a..b"));
+        assert!(!is_valid_cursor_theme_name("bad\0name"));
+    }
+
+    #[test]
+    fn sync_cursor_files_writes_safely_and_resets_empty_theme() {
         let uniq = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -544,14 +648,14 @@ mod tests {
         assert!(env_conf.contains("XCURSOR_THEME=breeze"));
         assert!(env_conf.contains("XCURSOR_SIZE=32"));
 
-        // Switching to empty theme updates size without clobbering theme with empty values
+        // Switching to empty theme ("System default") removes custom theme keys
         sync_cursor_files(&home, &cfg, "", 24);
         let gtk3_after = std::fs::read_to_string(cfg.join("gtk-3.0/settings.ini")).unwrap();
-        assert!(gtk3_after.contains("gtk-cursor-theme-name=breeze"));
+        assert!(!gtk3_after.contains("gtk-cursor-theme-name="));
         assert!(gtk3_after.contains("gtk-cursor-theme-size=24"));
-        let default_after =
-            std::fs::read_to_string(home.join(".icons/default/index.theme")).unwrap();
-        assert!(default_after.contains("Inherits=breeze"));
+        let gtk4_after = std::fs::read_to_string(cfg.join("gtk-4.0/settings.ini")).unwrap();
+        assert!(!gtk4_after.contains("gtk-cursor-theme-name="));
+        assert!(!home.join(".icons/default/index.theme").exists());
         let env_after = std::fs::read_to_string(cfg.join("environment.d/90-cursor.conf")).unwrap();
         assert!(!env_after.contains("XCURSOR_THEME="));
         assert!(env_after.contains("XCURSOR_SIZE=24"));

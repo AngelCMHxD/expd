@@ -42,15 +42,26 @@ LayerWindow {
         return String(w.output) === myScreenName;
     }
 
+    function isOnMonitorViewport(w, outX, outY, outW, outH) {
+        if (outW <= 0 || outH <= 0) return true;
+        const ww = Number(w.w || 0);
+        const wh = Number(w.h || 0);
+        // Backends like wlroots foreign-toplevel don't report geometry (w=0, h=0): treat as on-viewport.
+        if (ww <= 0 || wh <= 0) return true;
+        const wx = Number(w.x || 0);
+        const wy = Number(w.y || 0);
+        return wx < outX + outW && wx + ww > outX && wy < outY + outH && wy + wh > outY;
+    }
+
     function isWindowExcluded(w) {
         const patterns = suppressApps;
         if (!patterns || patterns.length === 0) return false;
-        const appLo = String(w.appId || "").toLowerCase();
-        const titleLo = String(w.title || "").toLowerCase();
+        const appLo = String(w.appId || "").trim().toLowerCase();
+        if (!appLo) return false;
         for (let i = 0; i < patterns.length; i++) {
             const pat = String(patterns[i] || "").trim().toLowerCase();
             if (!pat) continue;
-            if ((appLo && appLo.indexOf(pat) !== -1) || (titleLo && titleLo.indexOf(pat) !== -1)) {
+            if (appLo === pat) {
                 return true;
             }
         }
@@ -66,8 +77,9 @@ LayerWindow {
         const outH = scr ? Number(scr.height || 0) : 0;
         for (let i = 0; i < wins.length; i++) {
             const w = wins[i];
-            if (!w || !w.visible || w.minimized || w.scratchpad) continue;
+            if (!w || !w.visible || w.minimized || w.scratchpad || w.tab_hidden === true) continue;
             if (!matchesOutput(w)) continue;
+            if (!isOnMonitorViewport(w, outX, outY, outW, outH)) continue;
             if (w.fullscreen || w.windowedFullscreen) {
                 return true;
             }
@@ -85,18 +97,6 @@ LayerWindow {
         return false;
     }
 
-    function isOnMonitorViewport(w, outX, outY, outW, outH) {
-        if (outW <= 0 || outH <= 0) return true;
-        const ww = Number(w.w || 0);
-        const wh = Number(w.h || 0);
-        // Backends like wlroots foreign-toplevel don't report geometry (w=0, h=0): treat as on-viewport.
-        if (ww <= 0 || wh <= 0) return true;
-        const wx = Number(w.x || 0);
-        const wy = Number(w.y || 0);
-        return (wx + ww) > (outX + 4) && wx < (outX + outW - 4)
-            && (wy + wh) > (outY + 4) && wy < (outY + outH - 4);
-    }
-
     readonly property bool isSuppressed: {
         if (gameMode || isFullscreen) return true;
         const wins = allWindows;
@@ -107,10 +107,9 @@ LayerWindow {
         const outH = scr ? Number(scr.height || 0) : 0;
         for (let i = 0; i < wins.length; i++) {
             const w = wins[i];
-            if (!w || !w.visible || w.minimized || w.scratchpad) continue;
+            if (!w || !w.visible || w.minimized || w.scratchpad || w.tab_hidden === true) continue;
             if (!matchesOutput(w)) continue;
-            const onViewport = isOnMonitorViewport(w, outX, outY, outW, outH);
-            if (!onViewport) continue;
+            if (!isOnMonitorViewport(w, outX, outY, outW, outH)) continue;
             if (String(w.contentType || "").toLowerCase() === "game") {
                 return true;
             }
@@ -123,6 +122,9 @@ LayerWindow {
 
     onIsSuppressedChanged: {
         if (isSuppressed) {
+            if (dragActive) {
+                finishDrag(true);
+            }
             hovered = false;
         }
     }
@@ -191,6 +193,181 @@ LayerWindow {
     ListModel { id: pinnedModel }
     ListModel { id: unpinnedModel }
 
+    // Shared dock icon slot component for both pinned and unpinned sections
+    component DockSlot: Item {
+        id: slot
+        required property int index
+        required property string appId
+        required property string section
+        required property bool pinned
+        required property Item sectionContainer
+        required property int sectionCount
+
+        readonly property var wins: dock.appWindows(appId)
+        readonly property int winCount: wins.length
+        readonly property bool focused: dock.isAppFocused(appId)
+        readonly property int activeDot: dock.activeDotIdx(appId)
+        readonly property bool isDragging: dock.dragActive && dock.dragSection === section && index === dock.dragFromIdx
+        readonly property int visualIdx: dock.visualIndexFor(section, index)
+        readonly property real targetX: visualIdx * dock.slotStep
+        readonly property real maxDragX: Math.max(0, (sectionCount - 1) * dock.slotStep)
+
+        width: dock.slotWidth
+        height: dock.slotHeight
+        x: isDragging
+            ? Math.max(-8, Math.min(maxDragX + 8, dock.dragPointerX - dock.dragGrabOffsetX))
+            : targetX
+        y: isDragging ? -3 : 0
+        z: isDragging ? 20 : 1
+
+        Behavior on x {
+            enabled: !slot.isDragging
+            SpringAnimation { spring: Motion.spatialSpring; damping: 0.72; epsilon: 0.4 }
+        }
+        Behavior on y {
+            SpringAnimation { spring: Motion.spatialSpring; damping: 0.72; epsilon: 0.4 }
+        }
+
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.topMargin: 2
+            width: 34
+            height: 34
+            radius: (slot.isDragging || slotMouse.containsMouse) ? 12 : 17
+            color: slot.focused
+                ? Theme.primaryContainer
+                : ((slot.isDragging || slotMouse.containsMouse) ? Theme.surfaceContainerHigh : Theme.alpha(Theme.surfaceContainerHigh, 0.0))
+            scale: slot.isDragging ? 1.16 : (slotMouse.pressed ? 0.88 : (slotMouse.containsMouse ? 1.14 : 1.0))
+            Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+            Behavior on radius { NumberAnimation { duration: Motion.fast } }
+            Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+            AppIcon {
+                anchors.centerIn: parent
+                width: 24
+                height: 24
+                appId: slot.appId
+                selected: slot.focused
+                badgeRadius: 7
+                fontPixelSize: 11
+            }
+
+            Rectangle {
+                visible: slot.winCount > 1
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.topMargin: -3
+                anchors.rightMargin: -4
+                height: 15
+                width: Math.max(15, badgeTxt.implicitWidth + 7)
+                radius: 7.5
+                color: slot.focused ? Theme.primary : Theme.surfaceContainerHighest
+                border.width: 1
+                border.color: Theme.glassBorder
+
+                Text {
+                    id: badgeTxt
+                    anchors.centerIn: parent
+                    text: slot.winCount > 9 ? "9+" : String(slot.winCount)
+                    color: slot.focused ? Theme.fgPrimary : Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 9
+                    font.weight: Font.Bold
+                }
+            }
+        }
+
+        Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 1
+            spacing: 2
+
+            Repeater {
+                model: Math.min(3, slot.winCount)
+                delegate: Rectangle {
+                    required property int index
+                    readonly property bool isDotActive: index === slot.activeDot
+                    height: 3
+                    width: slot.winCount > 1
+                        ? (isDotActive ? (slot.focused ? 12 : 8) : 4)
+                        : (slot.focused ? 16 : 6)
+                    radius: 2
+                    color: slot.winCount > 1
+                        ? (isDotActive ? (slot.focused ? Theme.primary : Theme.alpha(Theme.primary, 0.72)) : Theme.fgSurfaceVariant)
+                        : (slot.focused ? Theme.primary : Theme.fgSurfaceVariant)
+                    Behavior on width { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                }
+            }
+        }
+
+        MouseArea {
+            id: slotMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: slot.isDragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+
+            property bool pressTracking: false
+            property bool draggedThisPress: false
+            property real pressContainerX: 0
+            property real grabOffsetX: 0
+
+            onEntered: if (dock.revealed && !dock.dragActive) Core.playSound("hover", 0)
+            onPressed: mouse => {
+                draggedThisPress = false;
+                if (mouse.button === Qt.LeftButton && slot.sectionCount > 1) {
+                    const p = mapToItem(slot.sectionContainer, mouse.x, mouse.y);
+                    pressTracking = true;
+                    pressContainerX = p.x;
+                    grabOffsetX = p.x - slot.x;
+                } else {
+                    pressTracking = false;
+                }
+            }
+            onPositionChanged: mouse => {
+                if (!pressTracking) return;
+                const p = mapToItem(slot.sectionContainer, mouse.x, mouse.y);
+                if (!dock.dragActive) {
+                    if (Math.abs(p.x - pressContainerX) >= 6) {
+                        draggedThisPress = true;
+                        dock.beginDrag(slot.section, slot.index, slot.appId, p.x, grabOffsetX);
+                    }
+                } else {
+                    dock.updateDrag(p.x, slot.sectionCount);
+                }
+            }
+            onReleased: {
+                pressTracking = false;
+                if (dock.dragActive) {
+                    dock.finishDrag(false);
+                }
+            }
+            onCanceled: {
+                pressTracking = false;
+                draggedThisPress = false;
+                if (dock.dragActive) {
+                    dock.finishDrag(true);
+                }
+            }
+            onClicked: mouse => {
+                if (draggedThisPress) {
+                    draggedThisPress = false;
+                    return;
+                }
+                Core.playSound("tileClick", 0);
+                if (mouse.button === Qt.RightButton) {
+                    const pt = slot.mapToItem(null, slot.width / 2, 0);
+                    dock.requestAppMenu(slot.appId, slot.pinned, slot.wins, pt.x);
+                } else {
+                    Core.dispatch("dock.activateApp", { appId: slot.appId });
+                }
+            }
+        }
+    }
+
     readonly property var allWindows: (Core.umbriel && Core.umbriel.windows) ? Core.umbriel.windows : []
     property var lastCycledWindowByApp: ({})
 
@@ -235,6 +412,13 @@ LayerWindow {
         const toIdx = dragToIdx;
         const appId = dragAppId;
 
+        // Reset drag state BEFORE mutating the ListModel so delegates don't snap/jump.
+        dragActive = false;
+        dragSection = "";
+        dragFromIdx = -1;
+        dragToIdx = -1;
+        dragAppId = "";
+
         if (!cancelled && fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
             if (section === "pinned" && fromIdx < pinnedModel.count && toIdx < pinnedModel.count) {
                 pinnedModel.move(fromIdx, toIdx, 1);
@@ -252,11 +436,6 @@ LayerWindow {
             Core.playSound("tileClick", 0);
         }
 
-        dragActive = false;
-        dragSection = "";
-        dragFromIdx = -1;
-        dragToIdx = -1;
-        dragAppId = "";
         Qt.callLater(syncDockModels);
     }
 
@@ -576,173 +755,11 @@ LayerWindow {
 
                     Repeater {
                         model: pinnedModel
-                        delegate: Item {
-                            id: pinSlot
-                            required property int index
-                            required property string appId
-                            readonly property var wins: dock.appWindows(appId)
-                            readonly property int winCount: wins.length
-                            readonly property bool focused: dock.isAppFocused(appId)
-                            readonly property int activeDot: dock.activeDotIdx(appId)
-                            readonly property bool isDragging: dock.dragActive && dock.dragSection === "pinned" && index === dock.dragFromIdx
-                            readonly property int visualIdx: dock.visualIndexFor("pinned", index)
-                            readonly property real targetX: visualIdx * dock.slotStep
-                            readonly property real maxDragX: Math.max(0, (pinnedModel.count - 1) * dock.slotStep)
-
-                            width: dock.slotWidth
-                            height: dock.slotHeight
-                            x: isDragging
-                                ? Math.max(-8, Math.min(maxDragX + 8, dock.dragPointerX - dock.dragGrabOffsetX))
-                                : targetX
-                            y: isDragging ? -3 : 0
-                            z: isDragging ? 20 : 1
-
-                            Behavior on x {
-                                enabled: !pinSlot.isDragging
-                                SpringAnimation { spring: Motion.spatialSpring; damping: 0.72; epsilon: 0.4 }
-                            }
-                            Behavior on y {
-                                SpringAnimation { spring: Motion.spatialSpring; damping: 0.72; epsilon: 0.4 }
-                            }
-
-                            Rectangle {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                anchors.top: parent.top
-                                anchors.topMargin: 2
-                                width: 34
-                                height: 34
-                                radius: (pinSlot.isDragging || pinM.containsMouse) ? 12 : 17
-                                color: pinSlot.focused
-                                    ? Theme.primaryContainer
-                                    : ((pinSlot.isDragging || pinM.containsMouse) ? Theme.surfaceContainerHigh : Theme.alpha(Theme.surfaceContainerHigh, 0.0))
-                                scale: pinSlot.isDragging ? 1.16 : (pinM.pressed ? 0.88 : (pinM.containsMouse ? 1.14 : 1.0))
-                                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
-                                Behavior on radius { NumberAnimation { duration: Motion.fast } }
-                                Behavior on color { ColorAnimation { duration: Motion.fast } }
-
-                                AppIcon {
-                                    anchors.centerIn: parent
-                                    width: 24
-                                    height: 24
-                                    appId: pinSlot.appId
-                                    selected: pinSlot.focused
-                                    badgeRadius: 7
-                                    fontPixelSize: 11
-                                }
-
-                                Rectangle {
-                                    visible: pinSlot.winCount > 1
-                                    anchors.top: parent.top
-                                    anchors.right: parent.right
-                                    anchors.topMargin: -3
-                                    anchors.rightMargin: -4
-                                    height: 15
-                                    width: Math.max(15, pinBadgeTxt.implicitWidth + 7)
-                                    radius: 7.5
-                                    color: pinSlot.focused ? Theme.primary : Theme.surfaceContainerHighest
-                                    border.width: 1
-                                    border.color: Theme.glassBorder
-
-                                    Text {
-                                        id: pinBadgeTxt
-                                        anchors.centerIn: parent
-                                        text: pinSlot.winCount > 9 ? "9+" : String(pinSlot.winCount)
-                                        color: pinSlot.focused ? Theme.fgPrimary : Theme.fgSurface
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 9
-                                        font.weight: Font.Bold
-                                    }
-                                }
-                            }
-
-                            Row {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 1
-                                spacing: 2
-
-                                Repeater {
-                                    model: Math.min(3, pinSlot.winCount)
-                                    delegate: Rectangle {
-                                        required property int index
-                                        readonly property bool isDotActive: index === pinSlot.activeDot
-                                        height: 3
-                                        width: pinSlot.winCount > 1
-                                            ? (isDotActive ? (pinSlot.focused ? 12 : 8) : 4)
-                                            : (pinSlot.focused ? 16 : 6)
-                                        radius: 2
-                                        color: pinSlot.winCount > 1
-                                            ? (isDotActive ? (pinSlot.focused ? Theme.primary : Theme.alpha(Theme.primary, 0.72)) : Theme.fgSurfaceVariant)
-                                            : (pinSlot.focused ? Theme.primary : Theme.fgSurfaceVariant)
-                                        Behavior on width { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
-                                        Behavior on color { ColorAnimation { duration: Motion.fast } }
-                                    }
-                                }
-                            }
-
-                            MouseArea {
-                                id: pinM
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: pinSlot.isDragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-
-                                property bool pressTracking: false
-                                property bool draggedThisPress: false
-                                property real pressContainerX: 0
-                                property real grabOffsetX: 0
-
-                                onEntered: if (dock.revealed && !dock.dragActive) Core.playSound("hover", 0)
-                                onPressed: mouse => {
-                                    draggedThisPress = false;
-                                    if (mouse.button === Qt.LeftButton && pinnedModel.count > 1) {
-                                        const p = mapToItem(pinnedContainer, mouse.x, mouse.y);
-                                        pressTracking = true;
-                                        pressContainerX = p.x;
-                                        grabOffsetX = p.x - pinSlot.x;
-                                    } else {
-                                        pressTracking = false;
-                                    }
-                                }
-                                onPositionChanged: mouse => {
-                                    if (!pressTracking) return;
-                                    const p = mapToItem(pinnedContainer, mouse.x, mouse.y);
-                                    if (!dock.dragActive) {
-                                        if (Math.abs(p.x - pressContainerX) >= 6) {
-                                            draggedThisPress = true;
-                                            dock.beginDrag("pinned", pinSlot.index, pinSlot.appId, p.x, grabOffsetX);
-                                        }
-                                    } else {
-                                        dock.updateDrag(p.x, pinnedModel.count);
-                                    }
-                                }
-                                onReleased: {
-                                    pressTracking = false;
-                                    if (dock.dragActive) {
-                                        dock.finishDrag(false);
-                                    }
-                                }
-                                onCanceled: {
-                                    pressTracking = false;
-                                    draggedThisPress = false;
-                                    if (dock.dragActive) {
-                                        dock.finishDrag(true);
-                                    }
-                                }
-                                onClicked: mouse => {
-                                    if (draggedThisPress) {
-                                        draggedThisPress = false;
-                                        return;
-                                    }
-                                    Core.playSound("tileClick", 0);
-                                    if (mouse.button === Qt.RightButton) {
-                                        const pt = pinSlot.mapToItem(null, pinSlot.width / 2, 0);
-                                        dock.requestAppMenu(pinSlot.appId, true, pinSlot.wins, pt.x);
-                                    } else {
-                                        Core.dispatch("dock.activateApp", { appId: pinSlot.appId });
-                                    }
-                                }
-                            }
+                        delegate: DockSlot {
+                            section: "pinned"
+                            pinned: true
+                            sectionContainer: pinnedContainer
+                            sectionCount: pinnedModel.count
                         }
                     }
                 }
@@ -767,173 +784,11 @@ LayerWindow {
 
                     Repeater {
                         model: unpinnedModel
-                        delegate: Item {
-                            id: runSlot
-                            required property int index
-                            required property string appId
-                            readonly property var wins: dock.appWindows(appId)
-                            readonly property int winCount: wins.length
-                            readonly property bool focused: dock.isAppFocused(appId)
-                            readonly property int activeDot: dock.activeDotIdx(appId)
-                            readonly property bool isDragging: dock.dragActive && dock.dragSection === "unpinned" && index === dock.dragFromIdx
-                            readonly property int visualIdx: dock.visualIndexFor("unpinned", index)
-                            readonly property real targetX: visualIdx * dock.slotStep
-                            readonly property real maxDragX: Math.max(0, (unpinnedModel.count - 1) * dock.slotStep)
-
-                            width: dock.slotWidth
-                            height: dock.slotHeight
-                            x: isDragging
-                                ? Math.max(-8, Math.min(maxDragX + 8, dock.dragPointerX - dock.dragGrabOffsetX))
-                                : targetX
-                            y: isDragging ? -3 : 0
-                            z: isDragging ? 20 : 1
-
-                            Behavior on x {
-                                enabled: !runSlot.isDragging
-                                SpringAnimation { spring: Motion.spatialSpring; damping: 0.72; epsilon: 0.4 }
-                            }
-                            Behavior on y {
-                                SpringAnimation { spring: Motion.spatialSpring; damping: 0.72; epsilon: 0.4 }
-                            }
-
-                            Rectangle {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                anchors.top: parent.top
-                                anchors.topMargin: 2
-                                width: 34
-                                height: 34
-                                radius: (runSlot.isDragging || runM.containsMouse) ? 12 : 17
-                                color: runSlot.focused
-                                    ? Theme.primaryContainer
-                                    : ((runSlot.isDragging || runM.containsMouse) ? Theme.surfaceContainerHigh : Theme.alpha(Theme.surfaceContainerHigh, 0.0))
-                                scale: runSlot.isDragging ? 1.16 : (runM.pressed ? 0.88 : (runM.containsMouse ? 1.14 : 1.0))
-                                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
-                                Behavior on radius { NumberAnimation { duration: Motion.fast } }
-                                Behavior on color { ColorAnimation { duration: Motion.fast } }
-
-                                AppIcon {
-                                    anchors.centerIn: parent
-                                    width: 24
-                                    height: 24
-                                    appId: runSlot.appId
-                                    selected: runSlot.focused
-                                    badgeRadius: 7
-                                    fontPixelSize: 11
-                                }
-
-                                Rectangle {
-                                    visible: runSlot.winCount > 1
-                                    anchors.top: parent.top
-                                    anchors.right: parent.right
-                                    anchors.topMargin: -3
-                                    anchors.rightMargin: -4
-                                    height: 15
-                                    width: Math.max(15, runBadgeTxt.implicitWidth + 7)
-                                    radius: 7.5
-                                    color: runSlot.focused ? Theme.primary : Theme.surfaceContainerHighest
-                                    border.width: 1
-                                    border.color: Theme.glassBorder
-
-                                    Text {
-                                        id: runBadgeTxt
-                                        anchors.centerIn: parent
-                                        text: runSlot.winCount > 9 ? "9+" : String(runSlot.winCount)
-                                        color: runSlot.focused ? Theme.fgPrimary : Theme.fgSurface
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 9
-                                        font.weight: Font.Bold
-                                    }
-                                }
-                            }
-
-                            Row {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 1
-                                spacing: 2
-
-                                Repeater {
-                                    model: Math.min(3, runSlot.winCount)
-                                    delegate: Rectangle {
-                                        required property int index
-                                        readonly property bool isDotActive: index === runSlot.activeDot
-                                        height: 3
-                                        width: runSlot.winCount > 1
-                                            ? (isDotActive ? (runSlot.focused ? 12 : 8) : 4)
-                                            : (runSlot.focused ? 16 : 6)
-                                        radius: 2
-                                        color: runSlot.winCount > 1
-                                            ? (isDotActive ? (runSlot.focused ? Theme.primary : Theme.alpha(Theme.primary, 0.72)) : Theme.fgSurfaceVariant)
-                                            : (runSlot.focused ? Theme.primary : Theme.fgSurfaceVariant)
-                                        Behavior on width { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
-                                        Behavior on color { ColorAnimation { duration: Motion.fast } }
-                                    }
-                                }
-                            }
-
-                            MouseArea {
-                                id: runM
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: runSlot.isDragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-
-                                property bool pressTracking: false
-                                property bool draggedThisPress: false
-                                property real pressContainerX: 0
-                                property real grabOffsetX: 0
-
-                                onEntered: if (dock.revealed && !dock.dragActive) Core.playSound("hover", 0)
-                                onPressed: mouse => {
-                                    draggedThisPress = false;
-                                    if (mouse.button === Qt.LeftButton && unpinnedModel.count > 1) {
-                                        const p = mapToItem(unpinnedContainer, mouse.x, mouse.y);
-                                        pressTracking = true;
-                                        pressContainerX = p.x;
-                                        grabOffsetX = p.x - runSlot.x;
-                                    } else {
-                                        pressTracking = false;
-                                    }
-                                }
-                                onPositionChanged: mouse => {
-                                    if (!pressTracking) return;
-                                    const p = mapToItem(unpinnedContainer, mouse.x, mouse.y);
-                                    if (!dock.dragActive) {
-                                        if (Math.abs(p.x - pressContainerX) >= 6) {
-                                            draggedThisPress = true;
-                                            dock.beginDrag("unpinned", runSlot.index, runSlot.appId, p.x, grabOffsetX);
-                                        }
-                                    } else {
-                                        dock.updateDrag(p.x, unpinnedModel.count);
-                                    }
-                                }
-                                onReleased: {
-                                    pressTracking = false;
-                                    if (dock.dragActive) {
-                                        dock.finishDrag(false);
-                                    }
-                                }
-                                onCanceled: {
-                                    pressTracking = false;
-                                    draggedThisPress = false;
-                                    if (dock.dragActive) {
-                                        dock.finishDrag(true);
-                                    }
-                                }
-                                onClicked: mouse => {
-                                    if (draggedThisPress) {
-                                        draggedThisPress = false;
-                                        return;
-                                    }
-                                    Core.playSound("tileClick", 0);
-                                    if (mouse.button === Qt.RightButton) {
-                                        const pt = runSlot.mapToItem(null, runSlot.width / 2, 0);
-                                        dock.requestAppMenu(runSlot.appId, false, runSlot.wins, pt.x);
-                                    } else {
-                                        Core.dispatch("dock.activateApp", { appId: runSlot.appId });
-                                    }
-                                }
-                            }
+                        delegate: DockSlot {
+                            section: "unpinned"
+                            pinned: false
+                            sectionContainer: unpinnedContainer
+                            sectionCount: unpinnedModel.count
                         }
                     }
                 }

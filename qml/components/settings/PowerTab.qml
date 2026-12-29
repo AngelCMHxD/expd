@@ -16,7 +16,7 @@ ColumnLayout {
         : ["power-saver", "balanced", "performance"]
     readonly property int warnPct: Number(cfg.batteryWarnThreshold || 20)
     readonly property int lockSec: Number(cfg.idleLockSec !== undefined ? cfg.idleLockSec : 300)
-    readonly property int lockGraceSec: Number(cfg.idleLockGraceSec !== undefined ? cfg.idleLockGraceSec : 3)
+    readonly property int lockGraceSec: Number(cfg.idleLockGraceSec !== undefined ? cfg.idleLockGraceSec : 0)
     readonly property int suspendSec: Number(cfg.idleSuspendSec !== undefined ? cfg.idleSuspendSec : 900)
     readonly property bool experimentalLock: Boolean(cfg.experimentalLock)
     readonly property string secondaryLockDisplay: String(cfg.secondaryLockDisplay || "clock")
@@ -212,9 +212,20 @@ ColumnLayout {
             visible: root.lockSec > 0
             Layout.fillWidth: true
             spacing: 6
+            opacity: root.experimentalLock ? 0.55 : 1.0
             readonly property var presets: [{ l: "Off", v: 0 }, { l: "3s", v: 3 }, { l: "5s", v: 5 }, { l: "10s", v: 10 }]
 
-            Text { text: "Auto-lock grace period"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12 }
+            ColumnLayout {
+                spacing: 0
+                Text { text: "Auto-lock grace period"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12 }
+                Text {
+                    visible: root.experimentalLock
+                    text: "Not used by experimental session lock"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                }
+            }
             Item { Layout.fillWidth: true }
             Repeater {
                 model: graceRow.presets
@@ -225,7 +236,7 @@ ColumnLayout {
                     color: sel ? Theme.primaryContainer : Theme.surfaceContainerHigh
                     Behavior on color { ColorAnimation { duration: Motion.fast } }
                     Text { id: gt; anchors.centerIn: parent; text: modelData.l; color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 10; font.weight: sel ? Font.DemiBold : Font.Medium }
-                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { idleLockGraceSec: modelData.v }) }
+                    MouseArea { anchors.fill: parent; enabled: !root.experimentalLock; cursorShape: root.experimentalLock ? Qt.ArrowCursor : Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { idleLockGraceSec: modelData.v }) }
                 }
             }
         }

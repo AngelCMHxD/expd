@@ -136,6 +136,7 @@ QtObject {
             if (obj) {
                 created.push(obj);
                 obj.unlockedDone.connect(() => {
+                    if (Core.lockState && Core.lockState.locked) return;
                     shellRoot.lockWins = (shellRoot.lockWins || []).filter(w => w !== obj);
                     obj.destroy();
                     if (shellRoot.lockWins.length === 0) {
@@ -215,9 +216,11 @@ QtObject {
         if (prev) prev.destroy();
         const props = {
             bottomOverlayOpen: Qt.binding(() =>
-                shellRoot.activeOverlay === "launcher"
+                (shellRoot.activeOverlay === "launcher"
                 || shellRoot.activeOverlay === "wallpapers"
-                || shellRoot.activeOverlay === "session"
+                || shellRoot.activeOverlay === "session")
+                && Boolean(shellRoot.bottomWin)
+                && (!shellRoot.bottomWin.targetScreenName || shellRoot.bottomWin.targetScreenName === desired)
             ),
             suppressHover: Qt.binding(() => Core.sideBySide && shellRoot.isTopShade),
             sharedUnpinnedOrder: Qt.binding(() => shellRoot.unpinnedDockOrder)
@@ -231,7 +234,7 @@ QtObject {
                 if (desired.length > 0) shellRoot.requestedBottomScreen = desired;
                 shellRoot.toggleOverlay("launcher");
             });
-            obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX));
+            obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX, desired));
             obj.unpinnedOrderEdited.connect(order => { shellRoot.unpinnedDockOrder = order; });
             shellRoot.bottomDock = obj;
         }
@@ -240,13 +243,13 @@ QtObject {
     function syncExtraDocks() {
         const wantAll = Boolean(Core.config && Core.config.dockAllMonitors);
         const screens = Qt.application.screens || [];
-        const primaryIdx = findPrimaryScreenIndex(screens);
+        const primaryName = shellRoot.primaryScreenName();
         const desired = [];
         if (wantAll && screens.length > 1) {
             for (let i = 0; i < screens.length; i++) {
-                if (i === primaryIdx) continue;
                 const scr = screens[i];
-                if (scr && scr.name) desired.push(String(scr.name));
+                const scrName = (scr && scr.name) ? String(scr.name) : "";
+                if (scrName && scrName !== primaryName) desired.push(scrName);
             }
         }
         const cur = extraDocks || [];
@@ -261,9 +264,11 @@ QtObject {
             const obj = createLazy("components/BottomDock.qml", {
                 targetScreenName: scrName,
                 bottomOverlayOpen: Qt.binding(() =>
-                    shellRoot.activeOverlay === "launcher"
+                    (shellRoot.activeOverlay === "launcher"
                     || shellRoot.activeOverlay === "wallpapers"
-                    || shellRoot.activeOverlay === "session"
+                    || shellRoot.activeOverlay === "session")
+                    && Boolean(shellRoot.bottomWin)
+                    && shellRoot.bottomWin.targetScreenName === scrName
                 ),
                 suppressHover: Qt.binding(() => Core.sideBySide && shellRoot.isTopShade),
                 sharedUnpinnedOrder: Qt.binding(() => shellRoot.unpinnedDockOrder)
@@ -273,7 +278,7 @@ QtObject {
                     shellRoot.requestedBottomScreen = scrName;
                     shellRoot.toggleOverlay("launcher");
                 });
-                obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX));
+                obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX, scrName));
                 obj.unpinnedOrderEdited.connect(order => { shellRoot.unpinnedDockOrder = order; });
                 created.push(obj);
             }
@@ -309,8 +314,9 @@ QtObject {
             if (shellRoot.lastPointerScreen.length > 0 && !shellRoot.hasScreenName(shellRoot.lastPointerScreen)) {
                 shellRoot.lastPointerScreen = "";
             }
-            if (shellRoot.bottomDock && !shellRoot.hasScreenName(shellRoot.bottomDock.targetScreenName)) {
-                shellRoot.syncBottomDock("");
+            const primaryName = shellRoot.primaryScreenName();
+            if (!shellRoot.bottomDock || shellRoot.bottomDock.targetScreenName !== primaryName) {
+                shellRoot.syncBottomDock(primaryName);
             }
             shellRoot.syncExtraDocks();
         }
@@ -498,6 +504,23 @@ QtObject {
         captureFreezeTimer.restart();
     }
 
+    property double settingsOpeningMs: 0
+
+    function normalizeSettingsTab(tab) {
+        const raw = (tab !== undefined && tab !== null) ? String(tab).trim() : "";
+        let t = raw.length > 0 ? raw : (shellRoot.lastSettingsTab || Core.lastSettingsTab() || "general");
+        const low = t.toLowerCase();
+        if (low === "bardock" || low === "bar" || low === "topbar") return "bar";
+        if (low === "dock" || low === "taskbar") return "dock";
+        if (low === "nightlight" || low === "night") return "nightLight";
+        if (low === "sound" || low === "sounds" || low === "audio") return "sounds";
+        if (low === "screenshot" || low === "screenshots") return "screenshots";
+        if (low === "template" || low === "templates") return "templates";
+        if (low === "display" || low === "displays" || low === "monitor" || low === "monitors" || low === "outputs") return "displays";
+        if (low === "umbriel" || low === "compositor") return "compositor";
+        return t;
+    }
+
     function findSettingsCompositorWindow() {
         const wins = (Core.umbriel && Core.umbriel.windows) ? Core.umbriel.windows : [];
         for (let i = 0; i < wins.length; i++) {
@@ -512,62 +535,55 @@ QtObject {
     function openSettings(tab) {
         closeOverlay();
         if (menuWin) menuWin.closeMenu();
-        const rawTab = (tab !== undefined && tab !== null) ? String(tab).trim() : "";
-        let t = rawTab.length > 0 ? rawTab : (shellRoot.lastSettingsTab || Core.lastSettingsTab() || "general");
-        const low = t.toLowerCase();
-        if (low === "bardock" || low === "bar" || low === "topbar") t = "bar";
-        else if (low === "dock" || low === "taskbar") t = "dock";
-        else if (low === "nightlight" || low === "night") t = "nightLight";
-        else if (low === "sound" || low === "sounds" || low === "audio") t = "sounds";
-        else if (low === "screenshot" || low === "screenshots") t = "screenshots";
-        else if (low === "template" || low === "templates") t = "templates";
-        else if (low === "display" || low === "displays" || low === "monitor" || low === "monitors" || low === "outputs") t = "displays";
-        else if (low === "umbriel" || low === "compositor") t = "compositor";
-
+        const t = normalizeSettingsTab(tab);
         shellRoot.lastSettingsTab = t;
         Core.saveLastSettingsTab(t);
 
-        // If Settings is already open on a different workspace (or its compositor window vanished),
-        // recreate it on the currently focused workspace instead of yanking the user away.
-        let replacedId = "";
         if (settingsWin) {
             const w = findSettingsCompositorWindow();
             const focusedWs = String((Core.umbriel && Core.umbriel.focusedWorkspaceId) || "");
             const onOtherWorkspace = Boolean(w && focusedWs && w.workspace && String(w.workspace) !== focusedWs);
-            if (!w || onOtherWorkspace) {
-                if (w && w.id) replacedId = String(w.id);
-                const old = settingsWin;
-                settingsWin = null;
-                old.destroy();
-            }
-        }
+            const openingInFlight = (Date.now() - shellRoot.settingsOpeningMs) < 1500;
 
-        if (!settingsWin) {
-            const obj = createLazy("components/SettingsWindow.qml", { activeTab: t });
-            if (obj) {
-                obj.requestOpenOverlay.connect(name => shellRoot.openOverlay(name));
-                obj.requestOpenQsPage.connect(page => shellRoot.openQsPage(page));
-                obj.requestCapture.connect(mode => shellRoot.openCapture(mode));
-                obj.activeTabChanged.connect(() => {
-                    const next = String(obj.activeTab || "").trim();
-                    if (next.length > 0) {
-                        shellRoot.lastSettingsTab = next;
-                        Core.saveLastSettingsTab(next);
-                    }
-                });
-                obj.closedDone.connect(() => {
-                    if (shellRoot.settingsWin === obj) shellRoot.settingsWin = null;
-                    obj.destroy();
-                    Core.trimHeap();
-                });
-                settingsWin = obj;
-                Core.dispatch("umbriel.presentSettings", replacedId ? { excludeId: replacedId } : {});
-            }
-        } else {
             settingsWin.selectTab(t);
             settingsWin.raise();
             settingsWin.requestActivate();
-            Core.dispatch("umbriel.presentSettings", {});
+
+            if (!w && !openingInFlight) {
+                // Compositor window genuinely disappeared after initial map grace window; recreate.
+                const old = settingsWin;
+                settingsWin = null;
+                old.destroy();
+            } else {
+                const payload = { initialPresent: false };
+                if (onOtherWorkspace && focusedWs) {
+                    payload.moveToWorkspace = focusedWs;
+                }
+                Core.dispatch("umbriel.presentSettings", payload);
+                return;
+            }
+        }
+
+        const obj = createLazy("components/SettingsWindow.qml", { activeTab: t });
+        if (obj) {
+            shellRoot.settingsOpeningMs = Date.now();
+            obj.requestOpenOverlay.connect(name => shellRoot.openOverlay(name));
+            obj.requestOpenQsPage.connect(page => shellRoot.openQsPage(page));
+            obj.requestCapture.connect(mode => shellRoot.openCapture(mode));
+            obj.activeTabChanged.connect(() => {
+                const next = String(obj.activeTab || "").trim();
+                if (next.length > 0) {
+                    shellRoot.lastSettingsTab = next;
+                    Core.saveLastSettingsTab(next);
+                }
+            });
+            obj.closedDone.connect(() => {
+                if (shellRoot.settingsWin === obj) shellRoot.settingsWin = null;
+                obj.destroy();
+                Core.trimHeap();
+            });
+            settingsWin = obj;
+            Core.dispatch("umbriel.presentSettings", { initialPresent: true });
         }
     }
 
@@ -577,8 +593,11 @@ QtObject {
             const focusedWs = String((Core.umbriel && Core.umbriel.focusedWorkspaceId) || "");
             const onSameWorkspace = !w || !focusedWs || !w.workspace || String(w.workspace) === focusedWs;
             const isVisibleOnScreen = w ? Boolean(w.visible && !w.minimized) : Boolean(settingsWin.visible);
-            const isFocused = Boolean((w && w.active) || settingsWin.active);
-            if (isFocused && onSameWorkspace && isVisibleOnScreen) {
+            const isFocused = Boolean((w && w.active && w.focused) || settingsWin.active);
+            const hasRequestedTab = Boolean(tab && String(tab).trim().length > 0);
+            const normalizedTab = hasRequestedTab ? normalizeSettingsTab(tab) : "";
+            const tabMatches = !hasRequestedTab || String(settingsWin.activeTab || "") === normalizedTab;
+            if (isFocused && onSameWorkspace && isVisibleOnScreen && tabMatches) {
                 const obj = settingsWin;
                 settingsWin = null;
                 obj.destroy();
@@ -774,7 +793,7 @@ QtObject {
                     obj.requestOpenOverlay.connect(name => shellRoot.openOverlay(name));
                     obj.requestOpenSettings.connect(tab => shellRoot.openSettings(tab));
                     obj.requestCapture.connect(mode => shellRoot.openCapture(mode));
-                    obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX));
+                    obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX, obj.targetScreenName || ""));
                     obj.closedDone.connect(() => {
                         const isCurrent = (shellRoot.bottomWin === obj);
                         if (isCurrent) shellRoot.bottomWin = null;
@@ -821,8 +840,14 @@ QtObject {
 
     function showContextMenu(opts) {
         closeOverlay();
+        const desiredScreen = (opts && opts.targetScreenName) ? String(opts.targetScreenName) : "";
+        if (menuWin && desiredScreen.length > 0 && menuWin.targetScreenName !== desiredScreen) {
+            const oldMenu = menuWin;
+            menuWin = null;
+            oldMenu.destroy();
+        }
         if (!menuWin) {
-            const obj = createLazy("components/ContextMenu.qml", {
+            const props = {
                 rootItems: opts.items || [],
                 anchorX: opts.x || 0,
                 anchorY: opts.y || 0,
@@ -832,7 +857,11 @@ QtObject {
                 trayService: opts.service || "",
                 trayMenuPath: opts.menuPath || "",
                 active: true
-            });
+            };
+            if (desiredScreen.length > 0) {
+                props.targetScreenName = desiredScreen;
+            }
+            const obj = createLazy("components/ContextMenu.qml", props);
             if (obj) {
                 obj.requestClose.connect(() => obj.closeMenu());
                 obj.itemTriggered.connect(entry => {
@@ -900,7 +929,7 @@ QtObject {
         showContextMenu({ kind: "custom", point: true, x: x, y: y, items: items });
     }
 
-    function openDockAppMenu(appId, pinned, wins, anchorX) {
+    function openDockAppMenu(appId, pinned, wins, anchorX, targetScreenName) {
         const items = [
             { id: "launch", label: "New Window", glyph: "󰏌", appId: appId }
         ];
@@ -938,6 +967,7 @@ QtObject {
             kind: "custom",
             x: anchorX,
             fromBottom: true,
+            targetScreenName: targetScreenName ? String(targetScreenName) : "",
             items: items
         });
     }

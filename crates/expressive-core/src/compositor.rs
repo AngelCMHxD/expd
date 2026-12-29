@@ -182,35 +182,16 @@ impl CompositorHandle {
         &self,
         rt: &tokio::runtime::Handle,
         exclude_id: Option<String>,
+        initial_present: bool,
+        move_to_workspace: Option<String>,
     ) {
         let mut rx = self.state_rx.clone();
         let exclude = exclude_id.filter(|s| !s.is_empty());
         match &self.backend {
             CompositorBackend::Umbriel => {
                 rt.spawn(async move {
-                    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
-                    let target = loop {
-                        if let Some(w) = find_settings_window(&rx.borrow(), exclude.as_deref()) {
-                            break Some((w.id.clone(), w.floating));
-                        }
-                        let now = tokio::time::Instant::now();
-                        if now >= deadline {
-                            break None;
-                        }
-                        match tokio::time::timeout(deadline - now, rx.changed()).await {
-                            Ok(Ok(())) => continue,
-                            _ => break None,
-                        }
-                    };
-                    if let Some((id, was_floating)) = target {
-                        if !was_floating {
-                            let _ = umbriel::toggle_window_floating(&id).await;
-                        }
-                        let _ = umbriel::focus_window(&id).await;
-                        if !was_floating {
-                            let _ = umbriel::center_window().await;
-                        }
-                    }
+                    umbriel::present_settings_window(rx, exclude, initial_present, move_to_workspace)
+                        .await;
                 });
             }
             CompositorBackend::Wlroots(tx) => {

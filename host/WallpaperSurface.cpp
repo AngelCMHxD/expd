@@ -298,8 +298,13 @@ private:
             m_frame = std::move(readyImg);
             m_animated = animated;
             seq = ++m_seq;
-            targets.reserve(m_consumers.size());
-            for (WallpaperSurface *s : m_consumers) {
+            // On subsequent video/animated frames, only notify actively playing consumers so
+            // fullscreen-occluded or locked monitors stop uploading GPU textures.
+            const auto &recipients = (notifyMeta || m_playingConsumers.empty())
+                ? m_consumers
+                : m_playingConsumers;
+            targets.reserve(recipients.size());
+            for (WallpaperSurface *s : recipients) {
                 targets.emplace_back(s);
             }
         }
@@ -337,17 +342,17 @@ private:
         bool decoderOpen = true;
         double resumePtsSec = 0.0;
 
-        QImage first;
+        QImage frameBuf;
         int delayMs = 33;
-        if (!decoder.readNextFrame(first, delayMs) || first.isNull()) {
+        if (!decoder.readNextFrame(frameBuf, delayMs) || frameBuf.isNull()) {
             decoder.close();
             trimAfterClose();
             return;
         }
-        publishFrame(std::move(first), true, true);
+        publishFrame(frameBuf, true, true);
 
-        QElapsedTimer frameTimer;
-        frameTimer.start();
+        using Clock = std::chrono::steady_clock;
+        auto nextDeadline = Clock::now() + std::chrono::milliseconds(std::max(1, delayMs));
 
         while (true) {
             bool needReopen = false;
@@ -376,6 +381,7 @@ private:
                         if (m_playingConsumers.empty()) {
                             lock.unlock();
                             resumePtsSec = decoder.currentTimestampSec();
+                            frameBuf = QImage();
                             decoder.close();
                             decoderOpen = false;
                             trimAfterClose();
@@ -385,10 +391,10 @@ private:
                     while (!m_stop && !g_shuttingDown.load(std::memory_order_acquire) && m_playingConsumers.empty()) {
                         m_cv.wait(lock);
                     }
-                    frameTimer.restart();
                     if (m_stop || g_shuttingDown.load(std::memory_order_acquire)) {
                         break;
                     }
+                    nextDeadline = Clock::now();
                     needReopen = !decoderOpen;
                 }
             }
@@ -401,16 +407,15 @@ private:
                 if (resumePtsSec > 0.2) {
                     decoder.seekSeconds(resumePtsSec);
                 }
-                frameTimer.restart();
+                nextDeadline = Clock::now();
             }
 
-            const qint64 elapsed = frameTimer.elapsed();
-            const qint64 remaining = delayMs - elapsed;
-            if (remaining > 1) {
+            const auto now = Clock::now();
+            if (nextDeadline > now) {
                 std::unique_lock<std::mutex> lock(m_mu);
-                m_cv.wait_for(
+                m_cv.wait_until(
                     lock,
-                    std::chrono::milliseconds(remaining),
+                    nextDeadline,
                     [this]() { return m_stop || g_shuttingDown.load(std::memory_order_acquire) || m_playingConsumers.empty(); }
                 );
                 if (m_stop || g_shuttingDown.load(std::memory_order_acquire)) {
@@ -421,16 +426,21 @@ private:
                 }
             }
 
-            frameTimer.restart();
-
-            QImage next;
-            if (!decoder.readNextFrame(next, delayMs) || next.isNull()) {
+            if (!decoder.readNextFrame(frameBuf, delayMs) || frameBuf.isNull()) {
                 break;
             }
-            publishFrame(std::move(next), true, false);
+            publishFrame(frameBuf, true, false);
+
+            // Monotonic target-deadline pacing avoids cumulative wakeup/decode drift.
+            const auto after = Clock::now();
+            nextDeadline += std::chrono::milliseconds(std::max(1, delayMs));
+            if (nextDeadline < after - std::chrono::milliseconds(250)) {
+                nextDeadline = after;
+            }
         }
 
         if (decoderOpen) {
+            frameBuf = QImage();
             decoder.close();
             trimAfterClose();
         }

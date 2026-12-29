@@ -380,6 +380,31 @@ fn find_in_path(bin: &str) -> bool {
     std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
 }
 
+static VIDEO_WALLPAPERS_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static POSTER_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+type VideoPosterExtractor = fn(&Path, &Path) -> bool;
+static VIDEO_POSTER_EXTRACTOR: std::sync::RwLock<Option<VideoPosterExtractor>> =
+    std::sync::RwLock::new(None);
+
+const MAX_POSTER_CACHE_ENTRIES: usize = 200;
+const MAX_POSTER_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+
+pub fn set_video_wallpapers_enabled(enabled: bool) {
+    VIDEO_WALLPAPERS_ENABLED.store(enabled, std::sync::atomic::Ordering::Release);
+}
+
+pub fn video_wallpapers_enabled() -> bool {
+    VIDEO_WALLPAPERS_ENABLED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub fn set_video_poster_extractor(extractor: Option<VideoPosterExtractor>) {
+    if let Ok(mut g) = VIDEO_POSTER_EXTRACTOR.write() {
+        *g = extractor;
+    }
+}
+
 pub fn is_video_path(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
@@ -390,11 +415,46 @@ pub fn is_video_path(path: &Path) -> bool {
     )
 }
 
+fn prune_poster_cache(cache_dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(m) = e.metadata() else {
+            continue;
+        };
+        let mtime = m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let len = m.len();
+        total_bytes = total_bytes.saturating_add(len);
+        entries.push((mtime, len, p));
+    }
+    if entries.len() <= MAX_POSTER_CACHE_ENTRIES && total_bytes <= MAX_POSTER_CACHE_BYTES {
+        return;
+    }
+    entries.sort_by_key(|(t, _, _)| *t);
+    let mut remaining = entries.len();
+    for (_, len, p) in entries {
+        if remaining <= MAX_POSTER_CACHE_ENTRIES && total_bytes <= MAX_POSTER_CACHE_BYTES {
+            break;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            remaining = remaining.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
+}
+
 /// Extract and cache a representative JPEG poster frame for a video wallpaper under
-/// `~/.cache/expd/video-thumbs/` so Material 3 palette extraction and lock-screen backgrounds
-/// work seamlessly for MP4/WebM/MOV/MKV wallpapers.
+/// `~/.cache/expd/video-thumbs/` using the linked `libav*` decoder registered by the host
+/// (never shells out to an external `ffmpeg` CLI binary).
 pub fn ensure_video_poster(path: &Path) -> Option<PathBuf> {
-    if !is_video_path(path) || !path.is_file() {
+    if !video_wallpapers_enabled() || !is_video_path(path) || !path.is_file() {
         return None;
     }
     let meta = std::fs::metadata(path).ok()?;
@@ -408,7 +468,13 @@ pub fn ensure_video_poster(path: &Path) -> Option<PathBuf> {
 
     // Deterministic FNV-1a 64-bit hash for cache filename (no extra crate needed).
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in format!("poster|{}|{}|{}", canonical.to_string_lossy(), meta.len(), mtime_ms).as_bytes()
+    for b in format!(
+        "poster|{}|{}|{}",
+        canonical.to_string_lossy(),
+        meta.len(),
+        mtime_ms
+    )
+    .as_bytes()
     {
         h ^= *b as u64;
         h = h.wrapping_mul(0x100000001b3);
@@ -424,30 +490,15 @@ pub fn ensure_video_poster(path: &Path) -> Option<PathBuf> {
         return Some(out_path);
     }
 
-    if !find_in_path("ffmpeg") {
-        return None;
-    }
-
-    let tmp_path = cache_dir.join(format!("poster-{h:016x}.tmp.jpg"));
-    let run_extract = |seek: Option<&str>| -> bool {
-        let mut cmd = Command::new("ffmpeg");
-        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
-        if let Some(ss) = seek {
-            cmd.args(["-ss", ss]);
-        }
-        cmd.arg("-i")
-            .arg(path)
-            .args(["-frames:v", "1", "-vf", "scale=1280:-2", "-q:v", "3"])
-            .arg(&tmp_path)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        cmd.status().is_ok_and(|s| s.success())
-            && std::fs::metadata(&tmp_path).is_ok_and(|m| m.len() > 0)
-    };
-
-    let ok = run_extract(Some("0.25")) || run_extract(None);
+    let extractor = VIDEO_POSTER_EXTRACTOR.read().ok().and_then(|g| *g)?;
+    let pid = std::process::id();
+    let seq = POSTER_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = cache_dir.join(format!("poster-{h:016x}.{pid}.{seq}.tmp.jpg"));
+    let ok = extractor(path, &tmp_path)
+        && std::fs::metadata(&tmp_path).is_ok_and(|m| m.len() > 0);
     if ok {
         if std::fs::rename(&tmp_path, &out_path).is_ok() {
+            prune_poster_cache(&cache_dir);
             return Some(out_path);
         }
         let _ = std::fs::remove_file(&tmp_path);
@@ -461,10 +512,15 @@ fn is_supported_ext(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "jxl" | "mp4" | "m4v" | "webm" | "mov" | "mkv"
-    )
+    let low = ext.to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "jxl"
+    ) {
+        return true;
+    }
+    video_wallpapers_enabled()
+        && matches!(low.as_str(), "mp4" | "m4v" | "webm" | "mov" | "mkv")
 }
 
 fn scan_wallpapers_dir(root: &Path) -> Vec<String> {
@@ -595,6 +651,12 @@ mod tests {
 
     #[test]
     fn recognizes_video_and_image_wallpaper_extensions() {
+        set_video_wallpapers_enabled(false);
+        assert!(is_supported_ext(Path::new("/walls/art.png")));
+        assert!(!is_supported_ext(Path::new("/walls/loop.mp4")));
+        assert!(!is_supported_ext(Path::new("/walls/clip.webm")));
+
+        set_video_wallpapers_enabled(true);
         assert!(is_supported_ext(Path::new("/walls/loop.mp4")));
         assert!(is_supported_ext(Path::new("/walls/LOOP.MP4")));
         assert!(is_supported_ext(Path::new("/walls/clip.webm")));

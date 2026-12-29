@@ -173,36 +173,6 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: 12
             ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 1
-                Text {
-                    text: "Quick Settings theme button"
-                    color: Theme.fgSurface
-                    font.family: Theme.fontSans
-                    font.pixelSize: 13
-                    font.weight: Font.Medium
-                }
-                Text {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: "Show the Dark/Light mode button next to the volume slider on desktops without brightness control"
-                    color: Theme.fgSurfaceVariant
-                    font.family: Theme.fontSans
-                    font.pixelSize: 11
-                }
-            }
-            TogglePill {
-                checked: root.cfg.qsThemeButton !== undefined ? Boolean(root.cfg.qsThemeButton) : true
-                onToggled: Core.dispatch("config.set", { qsThemeButton: !(root.cfg.qsThemeButton !== undefined ? Boolean(root.cfg.qsThemeButton) : true) })
-            }
-        }
-
-        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 12
-            ColumnLayout {
                 spacing: 1
                 Text {
                     text: "Audio visualizer"
@@ -309,7 +279,7 @@ ColumnLayout {
                     font.weight: Font.Medium
                 }
                 Text {
-                    text: "Active: " + root.activeIconThemeLabel
+                    text: "Shell icons only (does not modify GTK/KDE) — Active: " + root.activeIconThemeLabel
                     color: Theme.fgSurfaceVariant
                     font.family: Theme.fontSans
                     font.pixelSize: 11

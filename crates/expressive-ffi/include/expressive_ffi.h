@@ -58,6 +58,16 @@ int es_capture_output_png(const char *path, const char *output_name);
 /// Returns 0 if valid, non-zero on error.
 int es_plugin_validate(const char *path, char *out_buf, size_t out_len);
 
+/// Callback into the host's linked libav* decoder to write a JPEG poster frame.
+/// Returns 1 on success, 0 on failure.
+typedef int (*EsVideoPosterFn)(const char *video_path, const char *out_path);
+
+/// Enable or disable video wallpaper extensions in the Rust backend (matches EXPD_HAVE_FFMPEG).
+void es_core_set_video_wallpapers_enabled(int enabled);
+
+/// Register the linked libav* poster-frame extractor callback (no external `ffmpeg` CLI spawn).
+void es_core_set_video_poster_fn(EsVideoPosterFn fn);
+
 /// Cleanly shut down all background tasks and free the Rust runtime.
 void es_core_stop(EsCore *core);
 

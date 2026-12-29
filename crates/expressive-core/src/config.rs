@@ -540,7 +540,6 @@ impl Default for BarConfig {
             "wifi".to_string(),
             "bluetooth".to_string(),
             "mic".to_string(),
-            "theme".to_string(),
             "dnd".to_string(),
             "ppd".to_string(),
             "audio".to_string(),
@@ -637,7 +636,7 @@ impl Default for PowerConfig {
         Self {
             battery_warn_threshold: 20,
             idle_lock_sec: 300,
-            idle_lock_grace_sec: 3,
+            idle_lock_grace_sec: 0,
             idle_suspend_sec: 900,
             experimental_lock: false,
             secondary_lock_display: "clock".to_string(),
@@ -765,6 +764,7 @@ impl ShellConfig {
         if cfg.wallpaper.current.is_empty() && cfg.launcher.launch_counts.is_empty() {
             cfg.seed_from_legacy_settings();
         }
+        cfg.power.idle_lock_grace_sec = cfg.power.idle_lock_grace_sec.min(60);
         cfg.bar.normalize_top_bar_sections();
         cfg
     }
@@ -817,10 +817,22 @@ impl ShellConfig {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
         let dir = Self::config_dir();
         std::fs::create_dir_all(&dir)?;
         let content = toml::to_string_pretty(self)?;
-        std::fs::write(Self::config_path(), content)?;
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!("config.toml.{}.{}.tmp", std::process::id(), seq));
+        if let Err(err) = std::fs::write(&tmp, content) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        if let Err(err) = std::fs::rename(&tmp, Self::config_path()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         Ok(())
     }
 }
@@ -836,6 +848,7 @@ mod tests {
 top_bar_items = ["media", "tray", "keyboard", "notifications", "status"]
 "#;
         let mut cfg: ShellConfig = toml::from_str(old).expect("parse old config");
+        cfg.power.idle_lock_grace_sec = cfg.power.idle_lock_grace_sec.min(60);
         cfg.bar.normalize_top_bar_sections();
         assert_eq!(cfg.bar.top_bar_left, vec!["clock"]);
         assert_eq!(cfg.bar.top_bar_center, vec!["workspaces"]);

@@ -115,12 +115,29 @@ pub fn spawn_mpris(rt: &tokio::runtime::Handle) -> MprisHandle {
         let mut last_playing_bus: Option<String> = None;
         let mut readonly_volume_buses: HashSet<String> = HashSet::new();
         let mut art_cache: HashMap<String, String> = HashMap::new();
+        let mut pid_cache: HashMap<String, u32> = HashMap::new();
+        let dbus_proxy = Proxy::new(
+            &conn,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )
+        .await
+        .ok();
+        let mut pending_vol: Option<f64> = None;
+        let mut vol_flush_at: Option<tokio::time::Instant> = None;
         let mut tick = tokio::time::interval(Duration::from_millis(850));
 
         loop {
+            let vol_sleep = async {
+                match vol_flush_at {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
             tokio::select! {
                 _ = tick.tick() => {
-                    if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus, &mut readonly_volume_buses).await {
+                    if let Ok(mut next) = query_players(&conn, dbus_proxy.as_ref(), &mut pid_cache, &mut selected_bus, &mut last_playing_bus, &mut readonly_volume_buses).await {
                         resolve_art_path(&mut next, &http, &mut art_cache).await;
                         if next != current {
                             current = next;
@@ -128,12 +145,59 @@ pub fn spawn_mpris(rt: &tokio::runtime::Handle) -> MprisHandle {
                         }
                     }
                 }
+                _ = vol_sleep => {
+                    vol_flush_at = None;
+                    if let Some(v) = pending_vol.take()
+                        && !current.bus_name.is_empty()
+                    {
+                        let target_bus = current.bus_name.clone();
+                        let prev_vol = current.volume;
+                        let clamped = v.clamp(0.0, 1.5);
+                        let set_ok = handle_command(&conn, &current, MediaCommand::SetVolume(clamped)).await.is_ok();
+                        if !set_ok {
+                            readonly_volume_buses.insert(target_bus.clone());
+                        }
+                        if let Ok(mut next) = query_players(&conn, dbus_proxy.as_ref(), &mut pid_cache, &mut selected_bus, &mut last_playing_bus, &mut readonly_volume_buses).await {
+                            if next.bus_name == target_bus
+                                && let (Some(before), Some(after)) = (prev_vol, next.volume)
+                                && (before - clamped).abs() > 0.03
+                                && (after - before).abs() < 0.005
+                                && (after - clamped).abs() > 0.02
+                            {
+                                readonly_volume_buses.insert(target_bus);
+                                next.volume_writable = false;
+                            }
+                            resolve_art_path(&mut next, &http, &mut art_cache).await;
+                            current = next;
+                            let _ = state_tx.send(current.clone());
+                        } else {
+                            current.volume = Some(clamped);
+                            let _ = state_tx.send(current.clone());
+                        }
+                    }
+                }
                 Some(cmd) = cmd_rx.recv() => {
                     match cmd {
+                        MediaCommand::SetVolume(v) => {
+                            if !v.is_finite() {
+                                continue;
+                            }
+                            let clamped = v.clamp(0.0, 1.5);
+                            pending_vol = Some(clamped);
+                            if vol_flush_at.is_none() {
+                                vol_flush_at = Some(tokio::time::Instant::now() + Duration::from_millis(45));
+                            }
+                            if !current.bus_name.is_empty() {
+                                current.volume = Some(clamped);
+                                let _ = state_tx.send(current.clone());
+                            }
+                        }
                         MediaCommand::SelectPlayer(bus) => {
+                            pending_vol = None;
+                            vol_flush_at = None;
                             selected_bus = Some(bus.clone());
                             last_playing_bus = Some(bus);
-                            if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus, &mut readonly_volume_buses).await {
+                            if let Ok(mut next) = query_players(&conn, dbus_proxy.as_ref(), &mut pid_cache, &mut selected_bus, &mut last_playing_bus, &mut readonly_volume_buses).await {
                                 resolve_art_path(&mut next, &http, &mut art_cache).await;
                                 current = next;
                                 let _ = state_tx.send(current.clone());
@@ -144,37 +208,11 @@ pub fn spawn_mpris(rt: &tokio::runtime::Handle) -> MprisHandle {
                                 let _ = handle_command(&conn, &current, MediaCommand::Raise).await;
                             }
                         }
-                        MediaCommand::SetVolume(vol) => {
-                            if !current.bus_name.is_empty() && vol.is_finite() {
-                                let target_bus = current.bus_name.clone();
-                                let prev_vol = current.volume;
-                                let clamped = vol.clamp(0.0, 1.5);
-                                let set_ok = handle_command(&conn, &current, MediaCommand::SetVolume(clamped)).await.is_ok();
-                                tokio::time::sleep(Duration::from_millis(60)).await;
-                                if !set_ok {
-                                    readonly_volume_buses.insert(target_bus.clone());
-                                }
-                                if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus, &mut readonly_volume_buses).await {
-                                    if next.bus_name == target_bus
-                                        && let (Some(before), Some(after)) = (prev_vol, next.volume)
-                                        && (before - clamped).abs() > 0.03
-                                        && (after - before).abs() < 0.005
-                                        && (after - clamped).abs() > 0.02
-                                    {
-                                        readonly_volume_buses.insert(target_bus);
-                                        next.volume_writable = false;
-                                    }
-                                    resolve_art_path(&mut next, &http, &mut art_cache).await;
-                                    current = next;
-                                    let _ = state_tx.send(current.clone());
-                                }
-                            }
-                        }
                         other => {
                             if !current.bus_name.is_empty() {
                                 let _ = handle_command(&conn, &current, other).await;
                                 tokio::time::sleep(Duration::from_millis(60)).await;
-                                if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus, &mut readonly_volume_buses).await {
+                                if let Ok(mut next) = query_players(&conn, dbus_proxy.as_ref(), &mut pid_cache, &mut selected_bus, &mut last_playing_bus, &mut readonly_volume_buses).await {
                                     resolve_art_path(&mut next, &http, &mut art_cache).await;
                                     current = next;
                                     let _ = state_tx.send(current.clone());
@@ -340,26 +378,36 @@ fn is_mpris_volume_readonly_bus(bus_name: &str) -> bool {
 
 async fn query_players(
     conn: &Connection,
+    dbus_proxy: Option<&Proxy<'_>>,
+    pid_cache: &mut HashMap<String, u32>,
     selected_bus: &mut Option<String>,
     last_playing_bus: &mut Option<String>,
     readonly_volume_buses: &mut HashSet<String>,
 ) -> zbus::Result<MediaState> {
-    let dbus = Proxy::new(
-        conn,
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-    )
-    .await?;
+    let owned_dbus;
+    let dbus = match dbus_proxy {
+        Some(p) => p,
+        None => {
+            owned_dbus = Proxy::new(
+                conn,
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+            )
+            .await?;
+            &owned_dbus
+        }
+    };
     let names: Vec<String> = dbus.call("ListNames", &()).await?;
     let mpris_names: Vec<String> = names
         .into_iter()
         .filter(|n| n.starts_with("org.mpris.MediaPlayer2."))
         .collect();
+    pid_cache.retain(|k, _| mpris_names.iter().any(|n| n == k));
 
     let mut inspected: Vec<MediaState> = Vec::new();
     for bus_name in mpris_names {
-        let Ok(st) = inspect_player(conn, &bus_name).await else {
+        let Ok(st) = inspect_player(conn, dbus, pid_cache, &bus_name).await else {
             continue;
         };
         if !st.is_playing && st.title.is_empty() && !st.can_go_next && !st.can_go_previous {
@@ -424,7 +472,12 @@ async fn query_players(
     Ok(chosen)
 }
 
-async fn inspect_player(conn: &Connection, bus_name: &str) -> zbus::Result<MediaState> {
+async fn inspect_player(
+    conn: &Connection,
+    dbus: &Proxy<'_>,
+    pid_cache: &mut HashMap<String, u32>,
+    bus_name: &str,
+) -> zbus::Result<MediaState> {
     let player = Proxy::new(
         conn,
         bus_name,
@@ -472,19 +525,17 @@ async fn inspect_player(conn: &Connection, bus_name: &str) -> zbus::Result<Media
         .await
         .ok()
         .filter(|v| v.is_finite() && *v >= 0.0);
-    let pid: u32 = if let Ok(dbus) = Proxy::new(
-        conn,
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-    )
-    .await
-    {
-        dbus.call::<_, _, u32>("GetConnectionUnixProcessID", &(bus_name,))
-            .await
-            .unwrap_or(0)
+    let pid: u32 = if let Some(&cached) = pid_cache.get(bus_name) {
+        cached
     } else {
-        0
+        let resolved = dbus
+            .call::<_, _, u32>("GetConnectionUnixProcessID", &(bus_name,))
+            .await
+            .unwrap_or(0);
+        if resolved > 0 {
+            pid_cache.insert(bus_name.to_string(), resolved);
+        }
+        resolved
     };
 
     Ok(MediaState {

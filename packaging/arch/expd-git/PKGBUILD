@@ -9,7 +9,6 @@ license=('MIT')
 depends=(
     'qt6-base'
     'qt6-declarative'
-    'qt6-multimedia'
     'qt6-svg'
     'layer-shell-qt'
     'pipewire'
@@ -26,7 +25,7 @@ makedepends=(
 )
 optdepends=(
     'awww: animated wallpaper daemon support'
-    'fzf: interactive package installer and remover in launcher'
+    'ffmpeg: animated video wallpaper support'
     'fprintd: fingerprint unlock support'
     'gnome-online-accounts: Google Calendar sync'
     'gnome-online-accounts-gtk: account login UI for Calendar sync'

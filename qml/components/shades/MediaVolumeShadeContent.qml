@@ -60,24 +60,32 @@ Item {
             const sPid = Number(st.pid || 0);
             const sName = String(st.name || "").toLowerCase();
             const sBin = String(st.binary || "").toLowerCase();
+            const sAppId = String(st.appId || "").toLowerCase();
             const sMedia = String(st.mediaName || "").toLowerCase();
 
             if (mPid > 0 && sPid > 0 && sPid === mPid) {
-                score += 100;
+                score += 120;
                 specific = true;
             }
-            if (title.length >= 3 && sMedia.length > 0 && (sMedia.includes(title) || title.includes(sMedia))) {
-                score += 80;
-                specific = true;
+            if (de.length > 0 && (sBin === de || sAppId === de || sName === de)) {
+                score += 90;
+            } else if (de.length >= 3 && (sBin.includes(de) || sAppId.includes(de) || sName.includes(de) || de.includes(sBin && sBin.length >= 3 ? sBin : "\u0000"))) {
+                score += 65;
             }
-            if (de.length > 0 && (sBin === de || sName === de || sBin.includes(de) || sName.includes(de) || de.includes(sBin && sBin.length >= 3 ? sBin : "\u0000"))) {
-                score += 50;
+            if (pname.length > 0 && (sBin === pname || sAppId === pname || sName === pname)) {
+                score += 70;
+            } else if (pname.length >= 3 && (sBin.includes(pname) || sAppId.includes(pname) || sName.includes(pname) || pname.includes(sName && sName.length >= 3 ? sName : "\u0000"))) {
+                score += 45;
             }
-            if (pname.length > 0 && (sName.includes(pname) || pname.includes(sName && sName.length >= 3 ? sName : "\u0000") || sBin.includes(pname))) {
-                score += 40;
-            }
-            if (busTok.length > 0 && busTok !== "plasma-browser-integration" && (sName.includes(busTok) || sBin.includes(busTok))) {
+            if (busTok.length > 0 && busTok !== "plasma-browser-integration" && (sBin === busTok || sAppId === busTok || sName === busTok)) {
+                score += 55;
+            } else if (busTok.length >= 3 && busTok !== "plasma-browser-integration" && (sBin.includes(busTok) || sAppId.includes(busTok) || sName.includes(busTok))) {
                 score += 35;
+            }
+            // Only score media.name title matches when both strings are specific enough to avoid false positives.
+            if (title.length >= 4 && sMedia.length >= 4 && (sMedia === title || sMedia.includes(title) || title.includes(sMedia))) {
+                score += 40;
+                specific = true;
             }
             // Browser MPRIS names like "chromium.instance1234" or "Helium" vs stream "Chromium"
             if (score === 0 && (isBrowserToken(de) || isBrowserToken(pname) || isBrowserToken(busTok))
@@ -198,6 +206,7 @@ Item {
 
     property real _savedMprisVol: 1.0
     property real _pendingEmitVol: -1.0
+    readonly property real volumeMax: Math.max(1.0, Math.min(1.5, currentVolume > 1.0 ? 1.5 : 1.0))
 
     Timer {
         id: volEmitTimer
@@ -236,7 +245,7 @@ Item {
     }
 
     function setAppVolume(v) {
-        const clamped = Math.max(0.0, Math.min(1.0, v));
+        const clamped = Math.max(0.0, Math.min(root.volumeMax, v));
         if (hasStream) {
             const targets = streamMatch.targets || [matchedStream];
             for (let i = 0; i < targets.length; i++) {
@@ -244,7 +253,7 @@ Item {
                 if (!st) continue;
                 Core.dispatch("audio.setAppVolume", { index: st.index, value: clamped });
                 if (clamped > 0.01 && Boolean(st.muted)) {
-                    Core.dispatch("audio.toggleAppMute", { index: st.index });
+                    Core.dispatch("audio.setAppMute", { index: st.index, muted: false });
                 }
             }
         } else if (hasMprisVol) {
@@ -268,7 +277,7 @@ Item {
                 const st = targets[i];
                 if (!st) continue;
                 if (Boolean(st.muted) !== targetMute) {
-                    Core.dispatch("audio.toggleAppMute", { index: st.index });
+                    Core.dispatch("audio.setAppMute", { index: st.index, muted: targetMute });
                 }
             }
         } else if (hasMprisVol) {
@@ -298,7 +307,7 @@ Item {
             event.accepted = true;
             const step = dy > 0 ? 0.05 : -0.05;
             const base = root.sliderActive ? volSlider.value : root.currentVolume;
-            const next = Math.max(0.0, Math.min(1.0, base + step));
+            const next = Math.max(0.0, Math.min(root.volumeMax, base + step));
             volSettleTimer.restart();
             volSlider.value = next;
             root.setAppVolume(next);
@@ -378,8 +387,8 @@ Item {
                 Layout.preferredHeight: 26
                 Layout.alignment: Qt.AlignVCenter
                 from: 0.0
-                to: 1.0
-                value: Math.max(0.0, Math.min(1.0, root.currentVolume))
+                to: root.volumeMax
+                value: Math.max(0.0, Math.min(root.volumeMax, root.currentVolume))
                 accentColor: (!root.sliderActive && root.isMuted) ? Theme.outlineVariant : Theme.primary
                 onMoved: {
                     volSettleTimer.stop();
@@ -390,7 +399,7 @@ Item {
                 Binding {
                     target: volSlider
                     property: "value"
-                    value: Math.max(0.0, Math.min(1.0, root.currentVolume))
+                    value: Math.max(0.0, Math.min(root.volumeMax, root.currentVolume))
                     when: !volSlider.pressed && !volSettleTimer.running
                     restoreMode: Binding.RestoreNone
                 }

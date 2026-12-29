@@ -123,9 +123,9 @@ impl Dispatch<ExtIdleNotificationV1, NotifyKind> for IdleWlState {
                 NotifyKind::Suspend => (state.callbacks.on_suspend)(),
             },
             ext_idle_notification_v1::Event::Resumed => {
-                if matches!(kind, NotifyKind::Lock) {
-                    (state.callbacks.on_resume)();
-                }
+                // Do not unlock directly on blind compositor Resumed events: 1px pointer
+                // drift would bypass LockScreen.qml's 4px jitter guard.
+                let _ = &state.callbacks.on_resume;
             }
             _ => {}
         }

@@ -25,15 +25,16 @@ ColumnLayout {
             const w = wins[i];
             if (!w || w.scratchpad) continue;
             const appId = String(w.appId || "").trim();
+            if (!appId) continue;
             const title = String(w.title || "").trim();
-            const key = (appId + "|" + title).toLowerCase();
-            if (!key || key === "|" || seen[key]) continue;
+            const key = appId.toLowerCase();
+            if (seen[key]) continue;
             seen[key] = true;
             out.push({
                 appId: appId,
                 title: title,
-                primaryPattern: appId.length > 0 ? appId : title,
-                hasSeparateTitle: appId.length > 0 && title.length > 0 && title.toLowerCase() !== appId.toLowerCase()
+                primaryPattern: appId,
+                hasSeparateTitle: title.length > 0 && title.toLowerCase() !== appId.toLowerCase()
             });
         }
         return out;
@@ -364,7 +365,7 @@ ColumnLayout {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: "Automatically suppress the dock when a focused window's app ID or title matches (fullscreen, borderless, and game-tagged windows are always suppressed)"
+                        text: "Automatically suppress the dock when a focused window's exact app ID matches (case-insensitive; fullscreen, borderless, and game-tagged windows are always suppressed)"
                         color: Theme.fgSurfaceVariant
                         font.family: Theme.fontSans
                         font.pixelSize: 11
@@ -464,7 +465,6 @@ ColumnLayout {
                                 id: winChoiceRow
                                 required property var modelData
                                 readonly property bool appAdded: root.hasSuppressPattern(modelData.primaryPattern)
-                                readonly property bool titleAdded: modelData.hasSeparateTitle && root.hasSuppressPattern(modelData.title)
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 42
                                 radius: 10
@@ -543,38 +543,6 @@ ColumnLayout {
                                             }
                                         }
                                     }
-
-                                    // Optional: add by window title (useful for Wine/Darling/Proton generic app_ids)
-                                    Rectangle {
-                                        visible: winChoiceRow.modelData.hasSeparateTitle
-                                        Layout.preferredHeight: 24
-                                        Layout.preferredWidth: addTitleTxt.implicitWidth + 14
-                                        radius: 12
-                                        color: winChoiceRow.titleAdded
-                                            ? Theme.alpha(Theme.primary, 0.18)
-                                            : (addTitleM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainer)
-                                        border.width: 1
-                                        border.color: Theme.alpha(Theme.outlineVariant, 0.45)
-                                        Text {
-                                            id: addTitleTxt
-                                            anchors.centerIn: parent
-                                            text: winChoiceRow.titleAdded ? "Title ✓" : "+ Title"
-                                            color: winChoiceRow.titleAdded ? Theme.primary : Theme.fgSurface
-                                            font.family: Theme.fontSans
-                                            font.pixelSize: 10
-                                            font.weight: Font.Medium
-                                        }
-                                        MouseArea {
-                                            id: addTitleM
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                Core.playSound("settingsButton", 0);
-                                                root.addSuppressPattern(winChoiceRow.modelData.title);
-                                            }
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -582,7 +550,7 @@ ColumnLayout {
                 }
             }
 
-            // Manual pattern input (app_id or title substring, e.g. "league", "darling")
+            // Manual exact app_id input
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
@@ -619,7 +587,7 @@ ColumnLayout {
                             visible: customExcludeInput.text.length === 0
                             anchors.fill: parent
                             verticalAlignment: Text.AlignVCenter
-                            text: "Add app ID or title substring (e.g. league, darling)…"
+                            text: "Add exact app ID (e.g. steam_app_12345, org.example.App)…"
                             color: Theme.fgSurfaceVariant
                             font.family: Theme.fontSans
                             font.pixelSize: 11

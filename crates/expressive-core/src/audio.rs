@@ -23,6 +23,7 @@ pub struct AppAudioStream {
     pub index: u32,
     pub name: String,
     pub binary: String,
+    pub app_id: String,
     pub media_name: String,
     pub pid: u32,
     pub volume: f64,
@@ -102,6 +103,7 @@ pub enum AudioCommand {
     SetDefaultSink(String),
     SetDefaultSource(String),
     SetAppVolume(u32, f64),
+    SetAppMute { index: u32, muted: bool },
     ToggleAppMute(u32),
     SetPendingAppVolume {
         key: String,
@@ -143,6 +145,11 @@ impl AudioHandle {
     }
     pub fn set_app_volume(&self, idx: u32, v: f64) {
         let _ = self.cmd_tx.send(AudioCommand::SetAppVolume(idx, v.clamp(0.0, 1.5)));
+    }
+    pub fn set_app_mute(&self, idx: u32, muted: bool) {
+        let _ = self
+            .cmd_tx
+            .send(AudioCommand::SetAppMute { index: idx, muted });
     }
     pub fn toggle_app_mute(&self, idx: u32) {
         let _ = self.cmd_tx.send(AudioCommand::ToggleAppMute(idx));
@@ -622,6 +629,10 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
                 .proplist
                 .get_str(pulse::proplist::properties::APPLICATION_PROCESS_BINARY)
                 .unwrap_or_default();
+            let app_id = info
+                .proplist
+                .get_str(pulse::proplist::properties::APPLICATION_ID)
+                .unwrap_or_default();
             let media_name = info
                 .proplist
                 .get_str(pulse::proplist::properties::MEDIA_NAME)
@@ -640,6 +651,7 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
                 index: info.index,
                 name: app_name,
                 binary,
+                app_id,
                 media_name,
                 pid,
                 volume: volume_to_f64(&info.volume),
@@ -813,6 +825,86 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
         }
         ListResult::Error => {}
     });
+
+    let cards_buf = Rc::new(RefCell::new(Vec::<AudioCard>::new()));
+    let sh_cards = Rc::clone(shared);
+    let cb = Rc::clone(&cards_buf);
+    introspect.get_card_info_list(move |res| match res {
+        ListResult::Item(info) => {
+            let name = info.name.as_ref().map(|c| c.to_string()).unwrap_or_default();
+            if name.is_empty() {
+                return;
+            }
+            let desc = info
+                .proplist
+                .get_str(pulse::proplist::properties::DEVICE_DESCRIPTION)
+                .or_else(|| info.proplist.get_str("device.nick"))
+                .or_else(|| info.proplist.get_str("alsa.card_name"))
+                .unwrap_or_else(|| name.clone());
+            let active_profile = info
+                .active_profile
+                .as_ref()
+                .and_then(|p| p.name.as_ref())
+                .map(|c| c.to_string())
+                .unwrap_or_default();
+            let mut profiles: Vec<(u32, AudioCardProfile)> = info
+                .profiles
+                .iter()
+                .filter_map(|p| {
+                    let pname = p.name.as_ref()?.to_string();
+                    if pname.is_empty() {
+                        return None;
+                    }
+                    let pdesc = p
+                        .description
+                        .as_ref()
+                        .map(|c| c.to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| pname.clone());
+                    Some((
+                        p.priority,
+                        AudioCardProfile {
+                            name: pname,
+                            description: pdesc,
+                            available: p.available,
+                            sinks: p.n_sinks,
+                            sources: p.n_sources,
+                        },
+                    ))
+                })
+                .collect();
+            // Available profiles first (highest priority first), keeping "off" after active choices,
+            // and unavailable profiles grouped cleanly at the bottom.
+            profiles.sort_by(|(pa, a), (pb, b)| {
+                let rank = |p: &AudioCardProfile| -> u8 {
+                    if !p.available {
+                        2
+                    } else if p.name == "off" {
+                        1
+                    } else {
+                        0
+                    }
+                };
+                rank(a)
+                    .cmp(&rank(b))
+                    .then_with(|| pb.cmp(pa))
+                    .then_with(|| a.description.cmp(&b.description))
+            });
+            cb.borrow_mut().push(AudioCard {
+                index: info.index,
+                name,
+                description: desc,
+                active_profile,
+                profiles: profiles.into_iter().map(|(_, p)| p).collect(),
+            });
+        }
+        ListResult::End => {
+            let mut s = sh_cards.borrow_mut();
+            s.state.cards = cb.borrow().clone();
+            s.publish();
+        }
+        ListResult::Error => {}
+    });
 }
 
 fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: AudioCommand) {
@@ -901,6 +993,36 @@ fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: 
             };
             let cv = f64_to_cv(v, ch);
             introspect.set_sink_input_volume(idx, &cv, None);
+        }
+        AudioCommand::SetAppMute { index, muted } => {
+            {
+                let mut s = shared.borrow_mut();
+                let mut cleared_keys = Vec::new();
+                s.enforcements.retain(|e| {
+                    if e.index == index {
+                        cleared_keys.push(e.app_key.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                for k in cleared_keys {
+                    if let Some(saved) = s.saved_apps.get_mut(&k) {
+                        saved.pending = false;
+                        saved.muted = muted;
+                    }
+                }
+                if let Some(stream) = s.state.app_streams.iter().find(|a| a.index == index).cloned()
+                    && let Some(k) =
+                        find_saved_key(&s.saved_apps, &stream.name, &stream.name, &stream.binary)
+                    && let Some(saved) = s.saved_apps.get_mut(&k)
+                {
+                    saved.muted = muted;
+                    saved.pending = false;
+                }
+                s.sync_saved_apps();
+            }
+            introspect.set_sink_input_mute(index, muted, None);
         }
         AudioCommand::ToggleAppMute(idx) => {
             let next_mute = {
@@ -1258,6 +1380,7 @@ Output/Audio:application.name:cpal-pulseaudio-24428={"volume":1.000000, "channel
             index: 10,
             name: "Helium".into(),
             binary: "helium".into(),
+            app_id: String::new(),
             media_name: "Playback".into(),
             pid: 180673,
             volume: 1.0,
@@ -1268,6 +1391,7 @@ Output/Audio:application.name:cpal-pulseaudio-24428={"volume":1.000000, "channel
             index: 11,
             name: "Firefox".into(),
             binary: "firefox".into(),
+            app_id: String::new(),
             media_name: "AudioStream".into(),
             pid: 199000,
             volume: 1.0,

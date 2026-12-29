@@ -228,7 +228,6 @@ private:
     QImage m_frozenFrame;
     QRect m_virtualBounds;
 
-    const void *m_hoveredLayerWin = nullptr;
     QString m_lastPointerScreen;
     bool m_needMotionToReclaim = false;
     double m_motionSinceReset = 0.0;

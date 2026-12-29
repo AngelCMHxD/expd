@@ -6,6 +6,7 @@
 #include <QEvent>
 #include <QGuiApplication>
 #include <QMouseEvent>
+#include <QPlatformSurfaceEvent>
 #include <QPointer>
 #include <QResizeEvent>
 
@@ -177,7 +178,14 @@ void LayerWindow::setLayerVisible(bool v)
 bool LayerWindow::event(QEvent *ev)
 {
     switch (ev->type()) {
-    case QEvent::PlatformSurface:
+    case QEvent::PlatformSurface: {
+        auto *surfaceEv = static_cast<QPlatformSurfaceEvent *>(ev);
+        if (surfaceEv->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated) {
+            applyLayerShell();
+            applyMask();
+        }
+        break;
+    }
     case QEvent::Show:
         applyLayerShell();
         applyMask();
@@ -336,6 +344,9 @@ void LayerWindow::applyMask()
     if (!m_maskEnabled) {
         setClickThrough(false);
         setMask(QRegion());
+        if (isVisible()) {
+            requestUpdate();
+        }
         return;
     }
 
@@ -371,6 +382,9 @@ void LayerWindow::applyMask()
     } else {
         setClickThrough(false);
         setMask(region);
+    }
+    if (isVisible()) {
+        requestUpdate();
     }
 }
 
