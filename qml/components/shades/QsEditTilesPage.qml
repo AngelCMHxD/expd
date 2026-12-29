@@ -26,13 +26,14 @@ Item {
         theme:      { label: "Theme",          icon: "themeSwitch",  group: "System & Power" },
         nightlight: { label: "Night Light",    icon: "moon",         group: "System & Power" },
         dnd:        { label: "Do Not Disturb", icon: "bell",         group: "System & Power" },
+        gamemode:   { label: "Game Mode",      icon: "gamemode",     group: "System & Power" },
         ppd:        { label: "Power",          icon: "powerProfile", group: "System & Power" }
     })
 
     readonly property var groups: [
         { name: "Connectivity",   icon: "wifi",   ids: ["wifi", "bluetooth"] },
         { name: "Sound & Media",  icon: "volume", ids: ["audio", "mic", "visualizer", "sounds"] },
-        { name: "System & Power", icon: "settings", ids: qs.hasPowerProfiles ? ["theme", "nightlight", "dnd", "ppd"] : ["theme", "nightlight", "dnd"] }
+        { name: "System & Power", icon: "settings", ids: qs.hasPowerProfiles ? ["theme", "nightlight", "dnd", "gamemode", "ppd"] : ["theme", "nightlight", "dnd", "gamemode"] }
     ]
 
     property var activeTiles: []
@@ -48,7 +49,7 @@ Item {
     readonly property real gridInnerW: Math.max(120, activeBox.width - gridPad * 2)
     readonly property real colW: (gridInnerW - gridGap * (cols - 1)) / cols
 
-    readonly property var allTileIds: ["wifi", "bluetooth", "audio", "mic", "visualizer", "sounds", "theme", "nightlight", "dnd", "ppd"]
+    readonly property var allTileIds: ["wifi", "bluetooth", "audio", "mic", "visualizer", "sounds", "theme", "nightlight", "dnd", "gamemode", "ppd"]
 
     // Drag state (in fixed gridArea coordinates to avoid feedback loops)
     property string draggingId: ""

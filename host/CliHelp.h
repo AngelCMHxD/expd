@@ -50,6 +50,7 @@ inline void printMainHelp()
         "Dock & desktop widgets:\n"
         "  dock                          Cycle dock mode (popup -> always -> off)\n"
         "  dock-mode <mode>              Set dock mode: popup, always, off\n"
+        "  game-mode                     Toggle dock Game Mode (suppress dock)\n"
         "  widgets (widgets-toggle)      Toggle desktop widgets visibility\n"
         "  widgets-edit                  Enter desktop widget edit mode\n"
         "\n"

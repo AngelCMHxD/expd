@@ -1089,6 +1089,49 @@ Item {
         ctx.stroke();
     }
 
+    function drawGameMode(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+
+        // Rounded gamepad silhouette
+        ctx.fillStyle = rgba(fg, 0.18);
+        ctx.strokeStyle = rgba(fg, 0.94);
+        ctx.lineWidth = 1.35;
+        ctx.beginPath();
+        ctx.moveTo(-3.6, -3.0);
+        ctx.lineTo(3.6, -3.0);
+        ctx.quadraticCurveTo(5.8, -3.0, 6.2, -0.5);
+        ctx.lineTo(6.6, 2.5);
+        ctx.quadraticCurveTo(6.7, 4.4, 4.8, 4.4);
+        ctx.quadraticCurveTo(3.6, 4.4, 2.8, 3.0);
+        ctx.lineTo(2.1, 1.9);
+        ctx.lineTo(-2.1, 1.9);
+        ctx.lineTo(-2.8, 3.0);
+        ctx.quadraticCurveTo(-3.6, 4.4, -4.8, 4.4);
+        ctx.quadraticCurveTo(-6.7, 4.4, -6.6, 2.5);
+        ctx.lineTo(-6.2, -0.5);
+        ctx.quadraticCurveTo(-5.8, -3.0, -3.6, -3.0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // D-pad on left
+        ctx.lineWidth = 1.15;
+        ctx.beginPath();
+        ctx.moveTo(-4.1, -0.6);
+        ctx.lineTo(-2.1, -0.6);
+        ctx.moveTo(-3.1, -1.6);
+        ctx.lineTo(-3.1, 0.4);
+        ctx.stroke();
+
+        // Two action buttons on right
+        ctx.fillStyle = rgba(fg, 0.95);
+        ctx.beginPath();
+        ctx.arc(3.8, -1.2, 0.72, 0, Math.PI * 2);
+        ctx.arc(2.4, 0.1, 0.72, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
     function drawSounds(ctx, fg, accent, enabled) {
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
@@ -1206,6 +1249,7 @@ Item {
             else if (n === "plugin") iconRoot.drawPlugin(ctx, iconRoot.color);
             else if (n === "umbriel") iconRoot.drawUmbriel(ctx, iconRoot.color);
             else if (n === "sounds") iconRoot.drawSounds(ctx, iconRoot.color, iconRoot.accentColor, iconRoot.stateEnabled);
+            else if (n === "gamemode") iconRoot.drawGameMode(ctx, iconRoot.color);
 
             ctx.restore();
         }

@@ -17,13 +17,67 @@ LayerWindow {
     readonly property string dockMode: (Core.config && Core.config.dockMode) ? Core.config.dockMode : "popup"
     readonly property bool isPopupMode: dockMode === "popup"
     readonly property bool isOff: dockMode === "off"
+    readonly property bool gameMode: Boolean(Core.config && Core.config.dockGameMode)
+    readonly property var suppressApps: (Core.config && Core.config.dockSuppressApps) ? Core.config.dockSuppressApps : []
+
+    readonly property string myScreenName: (dock.targetScreenName && dock.targetScreenName.length > 0)
+        ? String(dock.targetScreenName)
+        : (dock.screen ? String(dock.screen.name || "") : "")
+
+    readonly property var myScreenObj: {
+        const target = myScreenName;
+        const screens = Qt.application.screens || [];
+        if (target) {
+            for (let i = 0; i < screens.length; i++) {
+                if (screens[i] && String(screens[i].name || "") === target) {
+                    return screens[i];
+                }
+            }
+        }
+        return dock.screen || null;
+    }
+
+    function matchesOutput(w) {
+        if (!myScreenName || !w || !w.output) return true;
+        return String(w.output) === myScreenName;
+    }
+
+    function isWindowExcluded(w) {
+        const patterns = suppressApps;
+        if (!patterns || patterns.length === 0) return false;
+        const appLo = String(w.appId || "").toLowerCase();
+        const titleLo = String(w.title || "").toLowerCase();
+        for (let i = 0; i < patterns.length; i++) {
+            const pat = String(patterns[i] || "").trim().toLowerCase();
+            if (!pat) continue;
+            if ((appLo && appLo.indexOf(pat) !== -1) || (titleLo && titleLo.indexOf(pat) !== -1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     readonly property bool isFullscreen: {
         const wins = allWindows;
-        const myScreen = dock.screen ? String(dock.screen.name || "") : "";
+        const scr = myScreenObj;
+        const outX = scr ? Number(scr.virtualX || 0) : 0;
+        const outY = scr ? Number(scr.virtualY || 0) : 0;
+        const outW = scr ? Number(scr.width || 0) : 0;
+        const outH = scr ? Number(scr.height || 0) : 0;
         for (let i = 0; i < wins.length; i++) {
             const w = wins[i];
-            if (w && w.fullscreen && w.visible) {
-                if (!myScreen || !w.output || String(w.output) === myScreen) {
+            if (!w || !w.visible || w.minimized || w.scratchpad) continue;
+            if (!matchesOutput(w)) continue;
+            if (w.fullscreen || w.windowedFullscreen) {
+                return true;
+            }
+            if (outW > 0 && outH > 0) {
+                const wx = Number(w.x || 0);
+                const wy = Number(w.y || 0);
+                const ww = Number(w.w || 0);
+                const wh = Number(w.h || 0);
+                if (Math.abs(wx - outX) <= 2 && Math.abs(wy - outY) <= 2
+                        && ww >= outW - 2 && wh >= outH - 2) {
                     return true;
                 }
             }
@@ -31,8 +85,26 @@ LayerWindow {
         return false;
     }
 
-    onIsFullscreenChanged: {
-        if (isFullscreen) {
+    readonly property bool isSuppressed: {
+        if (gameMode || isFullscreen) return true;
+        const wins = allWindows;
+        for (let i = 0; i < wins.length; i++) {
+            const w = wins[i];
+            if (!w || !w.visible || w.minimized || w.scratchpad) continue;
+            if (!matchesOutput(w)) continue;
+            if (!(w.active || w.focused)) continue;
+            if (String(w.contentType || "").toLowerCase() === "game") {
+                return true;
+            }
+            if (isWindowExcluded(w)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    onIsSuppressedChanged: {
+        if (isSuppressed) {
             hovered = false;
         }
     }
@@ -62,8 +134,8 @@ LayerWindow {
     onSharedUnpinnedOrderChanged: syncDockModels()
 
     readonly property bool revealed: !isOff
-        && (!isPopupMode || (hovered && !isFullscreen && !suppressHover) || bottomOverlayOpen || dragActive)
-        && (!isFullscreen || bottomOverlayOpen)
+        && (!isPopupMode || (hovered && !isSuppressed && !suppressHover) || bottomOverlayOpen || dragActive)
+        && (!isSuppressed || bottomOverlayOpen)
 
     onRevealedChanged: {
         if (_soundReady && isPopupMode) {
@@ -71,22 +143,22 @@ LayerWindow {
         }
     }
 
-    layerVisible: !isOff && (!isFullscreen || bottomOverlayOpen)
+    layerVisible: !isOff && (!isSuppressed || bottomOverlayOpen)
     anchorBottom: true
     anchorLeft: true
     anchorRight: true
     marginBottom: Core.sideBySide ? 34 : 0
     height: isPopupMode ? 74 : 54
-    exclusiveZone: (!Core.sideBySide && dockMode === "always") ? 54 : -1
+    exclusiveZone: (!Core.sideBySide && dockMode === "always" && !isSuppressed) ? 54 : -1
     layer: "overlay"
     keyboardFocus: "none"
     scope: "expressive-dock"
 
     // Native Qt6 QWindow::setMask(QRegion) -> wl_surface.set_input_region!
     // In Popup mode: 6px trigger strip when hidden; full stationary pill footprint when revealed.
-    maskEnabled: isPopupMode || isFullscreen
+    maskEnabled: isPopupMode || isSuppressed
     maskRect: {
-        if (isFullscreen && !revealed) {
+        if (isSuppressed && !revealed) {
             return Qt.rect(0, 0, 0, 0);
         }
         if (revealed) {

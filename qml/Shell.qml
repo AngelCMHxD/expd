@@ -1139,6 +1139,8 @@ QtObject {
             } else if (cmd.startsWith("dock-mode ")) {
                 const mode = cmd.slice("dock-mode ".length).trim();
                 Core.dispatch("dock.setMode", { mode: mode });
+            } else if (cmd === "game-mode" || cmd === "gamemode" || cmd === "toggle game-mode" || cmd === "toggle gamemode") {
+                Core.dispatch("dock.toggleGameMode", {});
             } else if (cmd === "widgets" || cmd === "widgets-toggle" || cmd === "toggle widgets") {
                 const cur = Boolean(Core.config && Core.config.desktopWidgetsVisible);
                 Core.dispatch("config.set", { desktopWidgetsVisible: !cur });

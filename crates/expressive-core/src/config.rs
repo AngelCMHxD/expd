@@ -235,6 +235,8 @@ pub struct DockConfig {
     /// `"none"`, `"name"`, or `"window"`
     pub tooltips: String,
     pub all_monitors: bool,
+    pub game_mode: bool,
+    pub suppress_apps: Vec<String>,
     pub pinned_apps: Vec<String>,
 }
 
@@ -568,6 +570,8 @@ impl Default for DockConfig {
             mode: "popup".to_string(),
             tooltips: "name".to_string(),
             all_monitors: false,
+            game_mode: false,
+            suppress_apps: Vec::new(),
             pinned_apps: vec![
                 "helium".to_string(),
                 "dev.zed.Zed".to_string(),
