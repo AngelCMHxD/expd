@@ -4,32 +4,62 @@
 //! opens the System page. Samples are only *shipped* to the UI while it is viewing them
 //! (`SysMonHandle::set_viewing(true)`); the rest of the time they just update a tiny ring buffer.
 
+use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 const MAX_SAMPLES: usize = 60;
+const MAX_TOP_PROCESSES: usize = 25;
 const FIRST_SAMPLE_DELAY: Duration = Duration::from_millis(350);
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(1500);
+const PROC_WARMUP_INTERVAL: Duration = Duration::from_millis(350);
 
 type Emit = Arc<dyn Fn(Value) + Send + Sync + 'static>;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessInfo {
+    pub pid: i32,
+    pub name: String,
+    pub cpu_percent: f64,
+    pub mem_mib: f64,
+    pub can_kill: bool,
+}
 
 pub struct SysMonHandle {
     viewing: AtomicBool,
     widgets_viewing: AtomicBool,
     latest: Mutex<Option<Value>>,
     emit: Emit,
+    wake: Arc<Notify>,
 }
 
 impl SysMonHandle {
     /// Tell the sampler whether the UI is currently showing the monitor. When it starts
-    /// viewing, the latest snapshot (with full history) is pushed immediately.
+    /// viewing, the latest snapshot (with full history) is pushed immediately and the
+    /// sampler wakes up to collect live per-process stats right away.
     pub fn set_viewing(&self, on: bool) {
-        self.viewing.store(on, Ordering::Relaxed);
-        if on && let Some(v) = self.latest.lock().unwrap().clone() {
-            (self.emit)(v);
+        let was = self.viewing.swap(on, Ordering::Relaxed);
+        if on {
+            if let Some(v) = self.latest.lock().unwrap().clone() {
+                (self.emit)(v);
+            }
+            if !was {
+                self.wake.notify_one();
+            }
+        }
+    }
+
+    /// Trigger an immediate refresh tick (e.g. right after ending/killing a process).
+    pub fn refresh_now(&self) {
+        if self.viewing.load(Ordering::Relaxed) {
+            self.wake.notify_one();
         }
     }
 
@@ -47,11 +77,13 @@ pub fn spawn_sysmon(
     rt: &tokio::runtime::Handle,
     emit: impl Fn(Value) + Send + Sync + 'static,
 ) -> Arc<SysMonHandle> {
+    let wake = Arc::new(Notify::new());
     let handle = Arc::new(SysMonHandle {
         viewing: AtomicBool::new(false),
         widgets_viewing: AtomicBool::new(false),
         latest: Mutex::new(None),
         emit: Arc::new(emit),
+        wake: Arc::clone(&wake),
     });
     let h = Arc::clone(&handle);
     rt.spawn(async move {
@@ -61,9 +93,18 @@ pub fn spawn_sysmon(
         let mut sampler = Sampler::new();
         let mut delay = FIRST_SAMPLE_DELAY;
         loop {
-            tokio::time::sleep(delay).await;
-            delay = SAMPLE_INTERVAL;
-            let mut payload = sampler.sample();
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = wake.notified() => {}
+            }
+            let include_processes = h.viewing.load(Ordering::Relaxed);
+            let need_proc_warmup = include_processes && !sampler.has_proc_baseline();
+            let mut payload = sampler.sample(include_processes);
+            delay = if need_proc_warmup {
+                PROC_WARMUP_INTERVAL
+            } else {
+                SAMPLE_INTERVAL
+            };
             if let (Some(obj), Some(extra)) = (payload.as_object_mut(), info.as_object()) {
                 for (k, v) in extra {
                     obj.insert(k.clone(), v.clone());
@@ -165,6 +206,8 @@ fn read_gpu_model() -> String {
 struct Sampler {
     prev_cpu: Option<(u64, u64)>,
     prev_net: Option<(u64, u64, Instant)>,
+    prev_proc_total_cpu: Option<u64>,
+    prev_proc_ticks: HashMap<i32, u64>,
     cpu_pct: f64,
     rx_kbps: f64,
     tx_kbps: f64,
@@ -193,6 +236,8 @@ impl Sampler {
         let mut s = Self {
             prev_cpu: None,
             prev_net: None,
+            prev_proc_total_cpu: None,
+            prev_proc_ticks: HashMap::new(),
             cpu_pct: 0.0,
             rx_kbps: 0.0,
             tx_kbps: 0.0,
@@ -210,8 +255,13 @@ impl Sampler {
         s
     }
 
-    fn sample(&mut self) -> Value {
-        if let Some((total, idle)) = read_cpu_stat() {
+    fn has_proc_baseline(&self) -> bool {
+        self.prev_proc_total_cpu.is_some()
+    }
+
+    fn sample(&mut self, include_processes: bool) -> Value {
+        let cur_cpu = read_cpu_stat();
+        if let Some((total, idle)) = cur_cpu {
             if let Some((pt, pi)) = self.prev_cpu
                 && total > pt
             {
@@ -221,6 +271,16 @@ impl Sampler {
             }
             self.prev_cpu = Some((total, idle));
         }
+
+        let processes = if include_processes {
+            self.sample_top_processes(cur_cpu.map(|(t, _)| t))
+        } else {
+            if !self.prev_proc_ticks.is_empty() || self.prev_proc_total_cpu.is_some() {
+                self.prev_proc_ticks.clear();
+                self.prev_proc_total_cpu = None;
+            }
+            Vec::new()
+        };
 
         if let Some((rx, tx)) = read_net_bytes() {
             let now = Instant::now();
@@ -290,8 +350,261 @@ impl Sampler {
             "memHistory": hist_json(&self.mem_hist),
             "rxHistory": hist_json(&self.rx_hist),
             "txHistory": hist_json(&self.tx_hist),
+            "processes": processes,
         })
     }
+
+    fn sample_top_processes(&mut self, cur_total_cpu: Option<u64>) -> Vec<ProcessInfo> {
+        let total_delta = match (self.prev_proc_total_cpu, cur_total_cpu) {
+            (Some(prev), Some(cur)) if cur > prev => Some((cur - prev) as f64),
+            _ => None,
+        };
+        self.prev_proc_total_cpu = cur_total_cpu;
+
+        let my_uid = unsafe { libc::geteuid() };
+        let self_pid = std::process::id() as i32;
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
+
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+
+        let mut next_ticks: HashMap<i32, u64> = HashMap::new();
+        let mut all: Vec<ProcessInfo> = Vec::new();
+
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let Some(pid_str) = fname.to_str() else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<i32>() else {
+                continue;
+            };
+            if pid <= 0 {
+                continue;
+            }
+            let proc_dir = entry.path();
+            let Ok(meta) = std::fs::metadata(&proc_dir) else {
+                continue;
+            };
+            let Ok(stat_raw) = std::fs::read_to_string(proc_dir.join("stat")) else {
+                continue;
+            };
+            let Some(parsed) = parse_proc_stat(&stat_raw) else {
+                continue;
+            };
+            // Skip pure kernel threads (0 resident pages and no userspace cmdline).
+            if parsed.rss_pages == 0 {
+                let cmd_empty = std::fs::read(proc_dir.join("cmdline"))
+                    .map(|b| b.is_empty())
+                    .unwrap_or(true);
+                if cmd_empty {
+                    continue;
+                }
+            }
+
+            let ticks = parsed.utime.saturating_add(parsed.stime);
+            let cpu_percent = match (total_delta, self.prev_proc_ticks.get(&pid)) {
+                (Some(dt), Some(&prev)) if dt > 0.0 && ticks >= prev => {
+                    let pct = ((ticks - prev) as f64 / dt) * 100.0;
+                    ((pct * 10.0).round() / 10.0).clamp(0.0, 100.0)
+                }
+                _ => 0.0,
+            };
+            next_ticks.insert(pid, ticks);
+
+            let display_name = resolve_process_display_name(&proc_dir, &parsed.comm);
+            let mem_bytes = parsed.rss_pages.saturating_mul(page_size);
+            let mem_mib = ((mem_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
+            let can_kill = pid > 1
+                && pid != self_pid
+                && meta.uid() == my_uid
+                && !is_protected_process(&parsed.comm)
+                && !is_protected_process(&display_name);
+
+            all.push(ProcessInfo {
+                pid,
+                name: display_name,
+                cpu_percent,
+                mem_mib,
+                can_kill,
+            });
+        }
+
+        self.prev_proc_ticks = next_ticks;
+        select_top_processes(all, MAX_TOP_PROCESSES)
+    }
+}
+
+struct ParsedProcStat {
+    comm: String,
+    utime: u64,
+    stime: u64,
+    rss_pages: u64,
+}
+
+fn parse_proc_stat(raw: &str) -> Option<ParsedProcStat> {
+    let lparen = raw.find('(')?;
+    let rparen = raw.rfind(')')?;
+    if rparen <= lparen {
+        return None;
+    }
+    let comm = raw[lparen + 1..rparen].to_string();
+    let rest = raw.get(rparen + 1..)?.trim();
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    // After ')': [0]=state, [11]=utime (field 14), [12]=stime (field 15), [21]=rss (field 24)
+    if fields.len() <= 21 {
+        return None;
+    }
+    let utime = fields[11].parse::<u64>().ok()?;
+    let stime = fields[12].parse::<u64>().ok()?;
+    let rss_pages = fields[21].parse::<i64>().ok()?.max(0) as u64;
+    Some(ParsedProcStat {
+        comm,
+        utime,
+        stime,
+        rss_pages,
+    })
+}
+
+fn resolve_process_display_name(proc_dir: &Path, comm: &str) -> String {
+    let trimmed = comm.trim();
+    if trimmed.len() < 15 && !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    if let Ok(raw) = std::fs::read(proc_dir.join("cmdline"))
+        && let Some(arg0) = raw.split(|&b| b == 0).next()
+        && let Ok(s) = std::str::from_utf8(arg0)
+    {
+        let clean = s.trim();
+        if !clean.is_empty() {
+            let base = Path::new(clean)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(clean);
+            if !base.is_empty() && !matches!(base, "sh" | "bash" | "zsh" | "fish" | "env") {
+                return base.to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+pub fn is_protected_process(name: &str) -> bool {
+    let lo = name.trim().to_ascii_lowercase();
+    matches!(
+        lo.as_str(),
+        "expd"
+            | "umbriel"
+            | "labwc"
+            | "sway"
+            | "hyprland"
+            | "niri"
+            | "river"
+            | "wayfire"
+            | "xwayland"
+            | "systemd"
+            | "init"
+            | "dbus-daemon"
+            | "dbus-broker"
+            | "pipewire"
+            | "pipewire-pulse"
+            | "wireplumber"
+            | "polkitd"
+            | "xdg-desktop-portal"
+    )
+}
+
+/// Keeps the union of top CPU and top RAM processes (capped at `limit`) so both
+/// CPU and RAM sort views in the UI always show the actual top consumers.
+fn select_top_processes(all: Vec<ProcessInfo>, limit: usize) -> Vec<ProcessInfo> {
+    if all.len() <= limit {
+        let mut out = all;
+        out.sort_by(|a, b| {
+            b.cpu_percent
+                .total_cmp(&a.cpu_percent)
+                .then_with(|| b.mem_mib.total_cmp(&a.mem_mib))
+                .then_with(|| a.pid.cmp(&b.pid))
+        });
+        return out;
+    }
+
+    let half = (limit + 1) / 2;
+    let mut by_cpu: Vec<usize> = (0..all.len()).collect();
+    by_cpu.sort_by(|&a, &b| {
+        all[b]
+            .cpu_percent
+            .total_cmp(&all[a].cpu_percent)
+            .then_with(|| all[b].mem_mib.total_cmp(&all[a].mem_mib))
+    });
+
+    let mut by_mem: Vec<usize> = (0..all.len()).collect();
+    by_mem.sort_by(|&a, &b| {
+        all[b]
+            .mem_mib
+            .total_cmp(&all[a].mem_mib)
+            .then_with(|| all[b].cpu_percent.total_cmp(&all[a].cpu_percent))
+    });
+
+    let mut picked: HashSet<usize> = HashSet::new();
+    for &idx in by_cpu.iter().take(half) {
+        picked.insert(idx);
+    }
+    for &idx in by_mem.iter().take(half) {
+        if picked.len() >= limit {
+            break;
+        }
+        picked.insert(idx);
+    }
+    for &idx in &by_cpu {
+        if picked.len() >= limit {
+            break;
+        }
+        picked.insert(idx);
+    }
+
+    let mut out: Vec<ProcessInfo> = picked.into_iter().map(|i| all[i].clone()).collect();
+    out.sort_by(|a, b| {
+        b.cpu_percent
+            .total_cmp(&a.cpu_percent)
+            .then_with(|| b.mem_mib.total_cmp(&a.mem_mib))
+            .then_with(|| a.pid.cmp(&b.pid))
+    });
+    out
+}
+
+/// Safely sends SIGTERM (`force = false`) or SIGKILL (`force = true`) to a user-owned process.
+/// Refuses to signal PID <= 1, `expd` itself, other users' processes, or protected session daemons.
+pub fn kill_process(pid: i32, force: bool) -> Result<(), String> {
+    let self_pid = std::process::id() as i32;
+    if pid <= 1 || pid == self_pid {
+        return Err("Refusing to terminate protected system/shell process".into());
+    }
+
+    let proc_dir = Path::new("/proc").join(pid.to_string());
+    let meta = std::fs::metadata(&proc_dir)
+        .map_err(|_| format!("Process {pid} no longer exists"))?;
+    let my_uid = unsafe { libc::geteuid() };
+    if meta.uid() != my_uid {
+        return Err(format!("Permission denied: process {pid} belongs to another user"));
+    }
+
+    let comm = std::fs::read_to_string(proc_dir.join("comm"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let display = resolve_process_display_name(&proc_dir, &comm);
+    if is_protected_process(&comm) || is_protected_process(&display) {
+        return Err(format!("Refusing to terminate protected process '{comm}'"));
+    }
+
+    let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+    let rc = unsafe { libc::kill(pid, sig) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(format!("Failed to signal process {pid}: {err}"));
+    }
+    Ok(())
 }
 
 /// Returns `(total_jiffies, idle_jiffies)` from the aggregate `cpu` line of `/proc/stat`.
@@ -450,11 +763,36 @@ mod tests {
     fn sampler_produces_plausible_values() {
         let mut s = Sampler::new();
         std::thread::sleep(Duration::from_millis(200));
-        let v = s.sample();
-        assert!(v["memTotalGiB"].as_f64().unwrap() > 0.0);
-        assert!(v["diskTotalGB"].as_f64().unwrap() > 0.0);
-        assert!(v["cpuPercent"].as_f64().unwrap() <= 100.0);
-        assert_eq!(v["cpuHistory"].as_array().unwrap().len(), 1);
-        println!("{v:#}");
+        let v_bg = s.sample(false);
+        assert!(v_bg["memTotalGiB"].as_f64().unwrap() > 0.0);
+        assert!(v_bg["diskTotalGB"].as_f64().unwrap() > 0.0);
+        assert!(v_bg["cpuPercent"].as_f64().unwrap() <= 100.0);
+        assert_eq!(v_bg["cpuHistory"].as_array().unwrap().len(), 1);
+        assert!(v_bg["processes"].as_array().unwrap().is_empty());
+
+        let v_fg = s.sample(true);
+        assert!(!v_fg["processes"].as_array().unwrap().is_empty());
+        assert!(v_fg["processes"].as_array().unwrap().len() <= MAX_TOP_PROCESSES);
+    }
+
+    #[test]
+    fn parse_proc_stat_handles_spaces_and_parens_in_comm() {
+        let sample = "4242 (Web Content (1)) S 1 4242 4242 0 -1 4194304 100 0 0 0 120 35 0 0 20 0 4 0 999 500000 1024 18446744073709551615";
+        let parsed = parse_proc_stat(sample).expect("valid stat");
+        assert_eq!(parsed.comm, "Web Content (1)");
+        assert_eq!(parsed.utime, 120);
+        assert_eq!(parsed.stime, 35);
+        assert_eq!(parsed.rss_pages, 1024);
+    }
+
+    #[test]
+    fn kill_process_rejects_protected_and_self_pids() {
+        assert!(is_protected_process("expd"));
+        assert!(is_protected_process("umbriel"));
+        assert!(is_protected_process("systemd"));
+        assert!(!is_protected_process("firefox"));
+        assert!(kill_process(1, false).is_err());
+        assert!(kill_process(0, true).is_err());
+        assert!(kill_process(std::process::id() as i32, true).is_err());
     }
 }

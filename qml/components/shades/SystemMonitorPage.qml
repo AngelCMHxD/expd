@@ -10,11 +10,59 @@ ColumnLayout {
 
     readonly property var d: Core.sysmon || ({})
     readonly property int maxSamples: d.maxSamples || 60
+    property string procSortBy: "cpu"
+    property bool procSearchOpen: false
+    property string procFilter: ""
+    property var terminatedPids: ({})
 
     function formatRate(kbps) {
         const v = Number(kbps || 0);
         if (v >= 1024) return (v / 1024).toFixed(1) + " MB/s";
         return v.toFixed(1) + " kB/s";
+    }
+
+    function formatMemMiB(mib) {
+        const v = Number(mib || 0);
+        if (v >= 1024) return (v / 1024).toFixed(1) + " GiB";
+        return v.toFixed(0) + " MiB";
+    }
+
+    function markTerminated(pid) {
+        const next = Object.assign({}, terminatedPids);
+        next[String(pid)] = Date.now();
+        terminatedPids = next;
+    }
+
+    function wasTerminatedRecently(pid) {
+        const ts = terminatedPids[String(pid)];
+        return ts !== undefined && (Date.now() - ts) < 8000;
+    }
+
+    readonly property var filteredProcesses: {
+        const raw = (d && d.processes && d.processes.length !== undefined) ? d.processes : [];
+        const q = procFilter.trim().toLowerCase();
+        const out = [];
+        for (let i = 0; i < raw.length; i++) {
+            const p = raw[i];
+            if (!p) continue;
+            if (q.length > 0) {
+                const nameLo = String(p.name || "").toLowerCase();
+                const pidStr = String(p.pid || "");
+                if (nameLo.indexOf(q) === -1 && pidStr.indexOf(q) === -1) continue;
+            }
+            out.push(p);
+        }
+        out.sort(function(a, b) {
+            if (procSortBy === "mem") {
+                const dm = Number(b.memMib || 0) - Number(a.memMib || 0);
+                if (Math.abs(dm) > 0.01) return dm;
+                return Number(b.cpuPercent || 0) - Number(a.cpuPercent || 0);
+            }
+            const dc = Number(b.cpuPercent || 0) - Number(a.cpuPercent || 0);
+            if (Math.abs(dc) > 0.01) return dc;
+            return Number(b.memMib || 0) - Number(a.memMib || 0);
+        });
+        return out;
     }
 
     component StatBadge: Item {
@@ -461,5 +509,395 @@ ColumnLayout {
 
         InfoRow { visible: String(root.d.gpuModel || "").length > 0; icon: "󰢮"; label: String(root.d.gpuModel || "") }
         InfoRow { icon: "󰓅"; label: String(root.d.cpuModel || "CPU") }
+    }
+
+    // ── Top Processes card with End (SIGTERM) & Hold/Second-click Force Kill (SIGKILL) ──
+    MonitorCard {
+        Layout.fillWidth: true
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Text {
+                text: "Processes"
+                color: Theme.fgSurface
+                font.family: Theme.fontSans
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+            }
+
+            Text {
+                text: root.filteredProcesses.length > 0 ? ("· " + root.filteredProcesses.length) : ""
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontMono
+                font.pixelSize: 10
+                visible: text.length > 0
+            }
+
+            Item { Layout.fillWidth: true }
+
+            // Compact filter toggle pill
+            Rectangle {
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
+                radius: 12
+                color: root.procSearchOpen
+                    ? Theme.primaryContainer
+                    : (filterToggleM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                border.width: root.procSearchOpen ? 1 : 0
+                border.color: Theme.primary
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "󰍉"
+                    color: root.procSearchOpen ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                    font.family: Theme.fontMono
+                    font.pixelSize: 12
+                }
+
+                MouseArea {
+                    id: filterToggleM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        Core.playSound("settingsButton", 0);
+                        root.procSearchOpen = !root.procSearchOpen;
+                        if (root.procSearchOpen) {
+                            Qt.callLater(() => procFilterInput.forceActiveFocus());
+                        } else {
+                            root.procFilter = "";
+                        }
+                    }
+                }
+            }
+
+            // Segmented CPU / RAM sort toggle
+            Rectangle {
+                Layout.preferredHeight: 24
+                Layout.preferredWidth: sortRow.implicitWidth + 6
+                radius: 12
+                color: Theme.surfaceContainerHigh
+                border.width: 1
+                border.color: Theme.alpha(Theme.outlineVariant, 0.35)
+
+                RowLayout {
+                    id: sortRow
+                    anchors.centerIn: parent
+                    spacing: 2
+
+                    Repeater {
+                        model: [
+                            { id: "cpu", label: "CPU" },
+                            { id: "mem", label: "RAM" }
+                        ]
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property bool active: root.procSortBy === modelData.id
+                            Layout.preferredHeight: 20
+                            Layout.preferredWidth: sortLbl.implicitWidth + 14
+                            radius: 10
+                            color: active ? Theme.primary : "transparent"
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                            Text {
+                                id: sortLbl
+                                anchors.centerIn: parent
+                                text: parent.modelData.label
+                                color: parent.active ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                                font.weight: parent.active ? Font.DemiBold : Font.Medium
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    Core.playSound("settingsButton", 0);
+                                    root.procSortBy = parent.modelData.id;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collapsible lightweight filter bar
+        Rectangle {
+            visible: root.procSearchOpen
+            Layout.fillWidth: true
+            Layout.preferredHeight: 28
+            radius: 14
+            color: Theme.surfaceContainerHigh
+            border.width: 1
+            border.color: procFilterInput.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.35)
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 8
+                spacing: 6
+
+                Text {
+                    text: "󰍉"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontMono
+                    font.pixelSize: 11
+                }
+
+                TextInput {
+                    id: procFilterInput
+                    Layout.fillWidth: true
+                    color: Theme.fgSurface
+                    selectionColor: Theme.primaryContainer
+                    selectedTextColor: Theme.fgPrimaryContainer
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    clip: true
+                    text: root.procFilter
+                    onTextChanged: root.procFilter = text
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: procFilterInput.text.length === 0
+                        text: "Filter by name or PID…"
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        opacity: 0.7
+                    }
+                }
+
+                Text {
+                    visible: root.procFilter.length > 0
+                    text: "✕"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -4
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.procFilter = "";
+                            procFilterInput.text = "";
+                        }
+                    }
+                }
+            }
+        }
+
+        // Scrollable compact process list
+        Flickable {
+            id: procFlick
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(220, Math.max(40, procCol.implicitHeight))
+            contentWidth: width
+            contentHeight: procCol.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            ColumnLayout {
+                id: procCol
+                width: procFlick.width
+                spacing: 4
+
+                Text {
+                    visible: root.filteredProcesses.length === 0
+                    Layout.fillWidth: true
+                    Layout.topMargin: 8
+                    Layout.bottomMargin: 8
+                    horizontalAlignment: Text.AlignHCenter
+                    text: root.procFilter.trim().length > 0 ? "No matching processes" : "Sampling processes…"
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    opacity: 0.75
+                }
+
+                Repeater {
+                    model: root.filteredProcesses
+                    delegate: Rectangle {
+                        id: procRow
+                        required property var modelData
+                        readonly property int pid: Number(modelData.pid || 0)
+                        readonly property string procName: String(modelData.name || "process")
+                        readonly property real cpuPct: Number(modelData.cpuPercent || 0)
+                        readonly property real memMib: Number(modelData.memMib || 0)
+                        readonly property bool canKill: Boolean(modelData.canKill)
+                        readonly property bool forceReady: root.wasTerminatedRecently(pid)
+                        property real holdProgress: 0.0
+                        property bool holdFired: false
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 28
+                        radius: 9
+                        color: rowHover.hovered ? Theme.alpha(Theme.surfaceContainerHigh, 0.9) : Theme.alpha(Theme.surfaceContainerHigh, 0.42)
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        HoverHandler { id: rowHover }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 9
+                            anchors.rightMargin: 6
+                            spacing: 8
+
+                            Text {
+                                text: procRow.procName
+                                color: Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+
+                            Text {
+                                text: "#" + procRow.pid
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontMono
+                                font.pixelSize: 9
+                                opacity: rowHover.hovered ? 0.9 : 0.55
+                            }
+
+                            Text {
+                                text: procRow.cpuPct.toFixed(1) + "%"
+                                color: procRow.cpuPct >= 15 ? Theme.error : (procRow.cpuPct >= 5 ? Theme.primary : Theme.fgSurfaceVariant)
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                                font.weight: procRow.cpuPct >= 5 ? Font.DemiBold : Font.Normal
+                                Layout.minimumWidth: 42
+                                horizontalAlignment: Text.AlignRight
+                            }
+
+                            Text {
+                                text: root.formatMemMiB(procRow.memMib)
+                                color: Theme.fgSurface
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                                Layout.minimumWidth: 54
+                                horizontalAlignment: Text.AlignRight
+                            }
+
+                            // End (click = SIGTERM) / Force Kill (hold 700ms or click again = SIGKILL)
+                            Rectangle {
+                                id: killBtn
+                                Layout.preferredWidth: 42
+                                Layout.preferredHeight: 20
+                                radius: 10
+                                visible: procRow.canKill
+                                clip: true
+                                color: procRow.forceReady
+                                    ? Theme.error
+                                    : (killM.containsMouse ? Theme.alpha(Theme.error, 0.22) : Theme.surfaceContainerHighest)
+                                border.width: 1
+                                border.color: (procRow.forceReady || killM.containsMouse) ? Theme.error : Theme.alpha(Theme.outlineVariant, 0.4)
+
+                                // Hold-to-force-kill progress fill
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    width: parent.width * procRow.holdProgress
+                                    color: Theme.error
+                                    opacity: procRow.holdProgress > 0 ? 0.9 : 0.0
+                                }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: (procRow.forceReady || procRow.holdProgress > 0.05) ? "Kill" : "End"
+                                    color: (procRow.forceReady || procRow.holdProgress > 0.5)
+                                        ? Theme.fgError
+                                        : (killM.containsMouse ? Theme.error : Theme.fgSurface)
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 9
+                                    font.weight: Font.DemiBold
+                                }
+
+                                NumberAnimation {
+                                    id: holdAnim
+                                    target: procRow
+                                    property: "holdProgress"
+                                    from: 0.0
+                                    to: 1.0
+                                    duration: 650
+                                    onFinished: {
+                                        if (killM.pressed) {
+                                            procRow.holdFired = true;
+                                            Core.playSound("tileClick", 0);
+                                            Core.dispatch("sysmon.killProcess", { pid: procRow.pid, force: true });
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: killM
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onEntered: Core.playSound("hover", 0)
+                                    onPressed: {
+                                        procRow.holdFired = false;
+                                        if (!procRow.forceReady) {
+                                            procRow.holdProgress = 0.0;
+                                            holdAnim.restart();
+                                        }
+                                    }
+                                    onReleased: {
+                                        holdAnim.stop();
+                                        procRow.holdProgress = 0.0;
+                                    }
+                                    onCanceled: {
+                                        holdAnim.stop();
+                                        procRow.holdProgress = 0.0;
+                                    }
+                                    onClicked: {
+                                        if (procRow.holdFired) {
+                                            procRow.holdFired = false;
+                                            return;
+                                        }
+                                        Core.playSound("settingsButton", 0);
+                                        if (procRow.forceReady) {
+                                            Core.dispatch("sysmon.killProcess", { pid: procRow.pid, force: true });
+                                        } else {
+                                            root.markTerminated(procRow.pid);
+                                            Core.dispatch("sysmon.killProcess", { pid: procRow.pid, force: false });
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Subtle protected placeholder to keep columns aligned
+                            Item {
+                                visible: !procRow.canKill
+                                Layout.preferredWidth: 42
+                                Layout.preferredHeight: 20
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "󰌾"
+                                    color: Theme.fgSurfaceVariant
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    opacity: 0.45
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Text {
+            Layout.fillWidth: true
+            text: "Click End (SIGTERM) · Hold or click Kill again to force kill (SIGKILL)"
+            color: Theme.fgSurfaceVariant
+            font.family: Theme.fontSans
+            font.pixelSize: 9
+            opacity: 0.72
+        }
     }
 }

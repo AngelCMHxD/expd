@@ -405,6 +405,9 @@ Item {
         if (initialPage && initialPage.length > 0) {
             activePage = initialPage;
         }
+        if (monitoring) {
+            Core.dispatch("sysmon.start", {});
+        }
     }
 
     // ── Incremental Models for Subpages ──
