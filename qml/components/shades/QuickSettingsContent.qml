@@ -414,6 +414,8 @@ Item {
     property string pwTargetSsid: ""
     property string pwTargetAp: ""
     property bool hotspotBarOpen: false
+    property bool audioProfilesExpanded: false
+    property string expandedAudioCard: ""
     onWifiHotspotActiveChanged: if (wifiHotspotActive) hotspotBarOpen = false
 
     function syncWifiModel() {
@@ -2185,10 +2187,20 @@ Item {
         }
 
         // ── Audio / Sound Subpage ──
-        ColumnLayout {
+        Flickable {
+            id: audioSubFlick
             visible: qsRoot.activePage === "audio"
             Layout.fillWidth: true
-            spacing: 12
+            Layout.preferredHeight: Math.min(520, audioSubCol.implicitHeight)
+            contentWidth: width
+            contentHeight: audioSubCol.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            ColumnLayout {
+                id: audioSubCol
+                width: audioSubFlick.width
+                spacing: 12
 
             ColumnLayout {
                 Layout.fillWidth: true
@@ -2555,6 +2567,269 @@ Item {
                         }
                     }
                 }
+            }
+
+            // Hardware Profiles (PipeWire-Pulse cards — collapsed by default)
+            ColumnLayout {
+                id: cardProfilesSection
+                readonly property var cards: (Core.audio && Core.audio.cards) ? Core.audio.cards : []
+                visible: cards.length > 0
+                Layout.fillWidth: true
+                spacing: 6
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 36
+                    radius: 14
+                    color: qsRoot.audioProfilesExpanded
+                        ? Theme.surfaceContainerHigh
+                        : (cardHdrM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 8
+
+                        VectorIcon {
+                            name: "chevronRight"
+                            iconSize: 11
+                            color: qsRoot.audioProfilesExpanded ? Theme.primary : Theme.fgSurfaceVariant
+                            rotation: qsRoot.audioProfilesExpanded ? 90 : 0
+                            Behavior on rotation { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Hardware Profiles"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+
+                        Rectangle {
+                            height: 18
+                            width: cardCountTxt.implicitWidth + 12
+                            radius: 9
+                            color: Theme.surfaceContainer
+                            Text {
+                                id: cardCountTxt
+                                anchors.centerIn: parent
+                                text: String(cardProfilesSection.cards.length)
+                                color: Theme.fgSurfaceVariant
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+
+                    MouseArea {
+                        id: cardHdrM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onEntered: Core.playSound("hover", 0)
+                        onClicked: {
+                            qsRoot.audioProfilesExpanded = !qsRoot.audioProfilesExpanded;
+                            Core.playSound("tileClick", 0);
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    visible: qsRoot.audioProfilesExpanded
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: cardProfilesSection.cards
+
+                        delegate: Rectangle {
+                            id: cardBox
+                            required property var modelData
+                            readonly property string cardName: String(modelData.name || "")
+                            readonly property string cardDesc: String(modelData.description || cardName)
+                            readonly property string activeProf: String(modelData.activeProfile || "")
+                            readonly property var profList: modelData.profiles || []
+                            readonly property string activeProfDesc: {
+                                for (let i = 0; i < profList.length; i++) {
+                                    if (String(profList[i].name) === activeProf) {
+                                        return String(profList[i].description || activeProf);
+                                    }
+                                }
+                                return activeProf || "None";
+                            }
+                            readonly property bool expanded: qsRoot.expandedAudioCard === cardName
+
+                            Layout.fillWidth: true
+                            implicitHeight: cardInnerCol.implicitHeight + 16
+                            radius: 14
+                            color: Theme.surfaceContainerHigh
+                            border.width: expanded ? 1 : 0
+                            border.color: Theme.alpha(Theme.primary, 0.32)
+                            clip: true
+
+                            ColumnLayout {
+                                id: cardInnerCol
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 8
+                                spacing: 6
+
+                                Item {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 34
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 4
+                                        anchors.rightMargin: 4
+                                        spacing: 8
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+                                            Text {
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                                text: cardBox.cardDesc
+                                                color: Theme.fgSurface
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 11
+                                                font.weight: Font.DemiBold
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                                text: cardBox.activeProfDesc
+                                                color: Theme.primary
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 10
+                                                font.weight: Font.Medium
+                                            }
+                                        }
+
+                                        VectorIcon {
+                                            name: "chevronRight"
+                                            iconSize: 11
+                                            color: cardBox.expanded ? Theme.primary : Theme.fgSurfaceVariant
+                                            rotation: cardBox.expanded ? 90 : 0
+                                            Behavior on rotation { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onEntered: Core.playSound("hover", 0)
+                                        onClicked: {
+                                            qsRoot.expandedAudioCard = cardBox.expanded ? "" : cardBox.cardName;
+                                            Core.playSound("tileClick", 0);
+                                        }
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    visible: cardBox.expanded
+                                    Layout.fillWidth: true
+                                    spacing: 4
+
+                                    Repeater {
+                                        model: cardBox.profList
+
+                                        delegate: Rectangle {
+                                            id: profRow
+                                            required property var modelData
+                                            readonly property string pName: String(modelData.name || "")
+                                            readonly property string pDesc: String(modelData.description || pName)
+                                            readonly property bool avail: Boolean(modelData.available)
+                                            readonly property bool isCur: pName === cardBox.activeProf
+                                            readonly property int nSinks: Number(modelData.sinks || 0)
+                                            readonly property int nSources: Number(modelData.sources || 0)
+
+                                            Layout.fillWidth: true
+                                            implicitHeight: profRowLayout.implicitHeight + 12
+                                            radius: isCur ? 12 : 10
+                                            opacity: avail ? 1.0 : 0.42
+                                            color: isCur
+                                                ? Theme.primaryContainer
+                                                : ((avail && profRowM.containsMouse) ? Theme.surfaceContainerHighest : Theme.surfaceContainer)
+                                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                                            RowLayout {
+                                                id: profRowLayout
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                anchors.leftMargin: 10
+                                                anchors.rightMargin: 10
+                                                spacing: 8
+
+                                                VectorIcon {
+                                                    visible: profRow.isCur
+                                                    name: "check"
+                                                    iconSize: 13
+                                                    color: Theme.fgPrimaryContainer
+                                                }
+
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 0
+                                                    Text {
+                                                        Layout.fillWidth: true
+                                                        elide: Text.ElideRight
+                                                        text: profRow.pDesc
+                                                        color: profRow.isCur ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                                        font.family: Theme.fontSans
+                                                        font.pixelSize: 11
+                                                        font.weight: profRow.isCur ? Font.DemiBold : Font.Medium
+                                                    }
+                                                    Text {
+                                                        visible: !profRow.avail || (profRow.nSinks > 0 || profRow.nSources > 0)
+                                                        Layout.fillWidth: true
+                                                        elide: Text.ElideRight
+                                                        text: !profRow.avail
+                                                            ? "Unavailable"
+                                                            : ((profRow.nSinks > 0 ? (profRow.nSinks + " out") : "")
+                                                                + (profRow.nSinks > 0 && profRow.nSources > 0 ? " · " : "")
+                                                                + (profRow.nSources > 0 ? (profRow.nSources + " in") : ""))
+                                                        color: profRow.isCur
+                                                            ? Theme.alpha(Theme.fgPrimaryContainer, 0.78)
+                                                            : Theme.fgSurfaceVariant
+                                                        font.family: Theme.fontSans
+                                                        font.pixelSize: 9
+                                                    }
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: profRowM
+                                                anchors.fill: parent
+                                                enabled: profRow.avail && !profRow.isCur
+                                                hoverEnabled: profRow.avail
+                                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                onEntered: if (profRow.avail) Core.playSound("hover", 0)
+                                                onClicked: {
+                                                    Core.playSound("tileClick", 0);
+                                                    Core.dispatch("audio.setCardProfile", {
+                                                        card: cardBox.cardName,
+                                                        profile: profRow.pName
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             }
         }
 
