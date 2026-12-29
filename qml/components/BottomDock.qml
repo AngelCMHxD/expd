@@ -85,14 +85,32 @@ LayerWindow {
         return false;
     }
 
+    function isOnMonitorViewport(w, outX, outY, outW, outH) {
+        if (outW <= 0 || outH <= 0) return true;
+        const ww = Number(w.w || 0);
+        const wh = Number(w.h || 0);
+        // Backends like wlroots foreign-toplevel don't report geometry (w=0, h=0): treat as on-viewport.
+        if (ww <= 0 || wh <= 0) return true;
+        const wx = Number(w.x || 0);
+        const wy = Number(w.y || 0);
+        return (wx + ww) > (outX + 4) && wx < (outX + outW - 4)
+            && (wy + wh) > (outY + 4) && wy < (outY + outH - 4);
+    }
+
     readonly property bool isSuppressed: {
         if (gameMode || isFullscreen) return true;
         const wins = allWindows;
+        const scr = myScreenObj;
+        const outX = scr ? Number(scr.virtualX || 0) : 0;
+        const outY = scr ? Number(scr.virtualY || 0) : 0;
+        const outW = scr ? Number(scr.width || 0) : 0;
+        const outH = scr ? Number(scr.height || 0) : 0;
         for (let i = 0; i < wins.length; i++) {
             const w = wins[i];
             if (!w || !w.visible || w.minimized || w.scratchpad) continue;
             if (!matchesOutput(w)) continue;
-            if (!(w.active || w.focused)) continue;
+            const onViewport = isOnMonitorViewport(w, outX, outY, outW, outH);
+            if (!onViewport) continue;
             if (String(w.contentType || "").toLowerCase() === "game") {
                 return true;
             }
