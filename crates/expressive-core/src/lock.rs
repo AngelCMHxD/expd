@@ -585,13 +585,15 @@ impl LockHandle {
         };
         self.inner.emit();
 
+        let lock_gen = self.inner.grace_gen.load(Ordering::SeqCst);
         let inner = Arc::clone(&self.inner);
         self.inner.runtime.spawn(async move {
             let mut pw = password;
             if !wait_dur.is_zero() {
                 tokio::time::sleep(wait_dur).await;
-                let still_locked = inner.state.lock().map(|s| s.locked).unwrap_or(false);
-                if !still_locked {
+                let still_current = inner.grace_gen.load(Ordering::SeqCst) == lock_gen
+                    && inner.state.lock().map(|s| s.locked).unwrap_or(false);
+                if !still_current {
                     unsafe {
                         pw.as_bytes_mut().fill(0);
                     }
@@ -617,20 +619,20 @@ impl LockHandle {
             })
             .await;
 
+            if inner_pam.grace_gen.load(Ordering::SeqCst) != lock_gen {
+                return;
+            }
+
             match res {
                 Ok(Ok(outcome)) if outcome.authenticated => {
                     inner_pam.unlock();
                 }
                 Ok(Ok(outcome)) => {
-                    let cd = if let Ok(mut t) = inner_pam.throttle.lock() {
+                    if let Ok(mut t) = inner_pam.throttle.lock() {
                         t.failed_attempts = t.failed_attempts.saturating_add(1);
                         let d = compute_fail_cooldown(t.failed_attempts, outcome.fail_delay_usec);
                         t.cooldown_until = Some(Instant::now() + d);
-                        d
-                    } else {
-                        Duration::from_millis(250)
-                    };
-                    let _ = cd;
+                    }
                     let msg = outcome
                         .error_msg
                         .filter(|s| !s.is_empty())

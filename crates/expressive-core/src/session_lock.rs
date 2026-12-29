@@ -1163,7 +1163,9 @@ fn render_lock_surface(
         let dots_cy = pill_y as f32 + pill_h as f32 * 0.5;
         if let Some(ref f_reg) = state.font_regular {
             if state.morph_t > 0.02 {
-                let busy_label = if state.waiting_cooldown {
+                let in_cooldown = state.waiting_cooldown
+                    && state.cooldown_until.is_some_and(|u| Instant::now() < u);
+                let busy_label = if in_cooldown {
                     "Please wait…"
                 } else {
                     "Verifying…"
@@ -2109,6 +2111,7 @@ impl Dispatch<WlKeyboard, ()> for LockApp {
                                     born_at: Instant::now(),
                                 });
                             }
+                            app.state.pending_submit = false;
                             app.state.is_error = false;
                             app.state.error_text.clear();
                             app.state.dirty = true;

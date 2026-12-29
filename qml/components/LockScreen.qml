@@ -142,8 +142,10 @@ LayerWindow {
             submitting = false;
             pendingSubmit = false;
             showBusyUi = false;
+            submittedDotCount = 0;
             busyUiTimer.stop();
             pwInput.text = "";
+            dotsArea.syncDots(0);
             powerRow.pendingAction = "";
             powerRow.confirmFocused = false;
             powerRow.focusedIndex = -1;
