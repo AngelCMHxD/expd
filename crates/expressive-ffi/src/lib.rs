@@ -2490,6 +2490,36 @@ fn es_core_dispatch_inner(
         "sysmon.stop" => core.sysmon.set_viewing(false),
         "sysmon.widgetsStart" => core.sysmon.set_widgets_viewing(true),
         "sysmon.widgetsStop" => core.sysmon.set_widgets_viewing(false),
+        "sysmon.killProcess" => {
+            let pid = payload
+                .get("pid")
+                .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+                .unwrap_or(0) as i32;
+            let force = payload
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let sysmon = Arc::clone(&core.sysmon);
+            let notifs = Arc::clone(&core.notifications);
+            h.spawn(async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    expressive_core::sysmon::kill_process(pid, force)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Task error: {e}")));
+                match res {
+                    Ok(()) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        sysmon.refresh_now();
+                    }
+                    Err(err) => {
+                        notifs
+                            .push_local("expd", "dialog-warning", "System Monitor", &err)
+                            .await;
+                    }
+                }
+            });
+        }
 
         // Generic live config updates (persisted to config.toml and re-emitted to QML)
         "config.set" => {
