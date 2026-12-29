@@ -13,6 +13,7 @@ Item {
     property real value: 0
     property bool pressed: dragArea.pressed
     property bool playDragSound: true
+    property color accentColor: Theme.primary
     signal moved()
     signal dragFinished()
 
@@ -76,8 +77,9 @@ Item {
         width: Math.max(0, root.handleX - root.handleW / 2 - root.gap)
         height: root.trackH
         radius: height / 2
-        color: Theme.primary
+        color: root.accentColor
         visible: width > 1.5
+        Behavior on color { ColorAnimation { duration: Motion.fast } }
     }
 
     // Inactive right track
@@ -100,8 +102,9 @@ Item {
         radius: width / 2
         x: root.handleX - width / 2
         y: (root.height - height) / 2
-        color: Theme.primary
+        color: root.accentColor
 
+        Behavior on color { ColorAnimation { duration: Motion.fast } }
         Behavior on width { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
         Behavior on height { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
     }

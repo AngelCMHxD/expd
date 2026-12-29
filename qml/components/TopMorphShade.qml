@@ -306,7 +306,7 @@ LayerWindow {
             else if (shadeWin.renderedShade === "keyboard") h = kbContent.preferredHeight;
             else if (shadeWin.renderedShade === "notifications") h = notifContent.preferredHeight;
             else if (shadeWin.renderedShade === "qs") h = qsContent.preferredHeight;
-            return Math.max(76, Math.min(maxH, h));
+            return Math.max(56, Math.min(maxH, h));
         }
         readonly property real targetX: {
             if (isPluginRendered) {
@@ -333,11 +333,16 @@ LayerWindow {
             y: rootItem.targetY
             width: rootItem.targetW
             height: rootItem.targetH
-            radius: Theme.radiusExtraLarge
+            radius: shadeWin.renderedShade === "mediaVolume" ? Theme.radiusLarge : Theme.radiusExtraLarge
             color: shadeWin.renderedShade === "media" ? Theme.surfaceContainer : Theme.glassSurface
             border.width: 1
             border.color: shadeWin.renderedShade === "media" ? Theme.alpha("#FFFFFF", 0.16) : Theme.glassBorder
             clip: true
+
+            Behavior on radius {
+                enabled: shadeWin.morphBehaviorsEnabled
+                NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic }
+            }
 
             Behavior on x {
                 enabled: shadeWin.morphBehaviorsEnabled

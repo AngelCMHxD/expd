@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import ".."
+import "../settings"
 import "../../theme"
 
 // Compact volume bar shown directly below TopBarMediaPill on right-click.
@@ -11,8 +12,8 @@ Item {
 
     readonly property var m: Core.media || ({})
     readonly property var streams: (Core.audio && Core.audio.appStreams) ? Core.audio.appStreams : []
-    readonly property real preferredWidth: 276
-    readonly property real preferredHeight: col.implicitHeight + 24
+    readonly property real preferredWidth: 248
+    readonly property real preferredHeight: col.implicitHeight + 20
 
     // Match the active MPRIS player to its PipeWire-Pulse sink-input stream(s).
     readonly property var matchedStream: {
@@ -93,6 +94,43 @@ Item {
     }
 
     property real _savedMprisVol: 1.0
+    property real _pendingEmitVol: -1.0
+
+    Timer {
+        id: volEmitTimer
+        interval: 28
+        repeat: false
+        onTriggered: {
+            if (root._pendingEmitVol >= 0) {
+                const v = root._pendingEmitVol;
+                root._pendingEmitVol = -1.0;
+                root.setAppVolume(v);
+            }
+        }
+    }
+
+    Timer {
+        id: volSettleTimer
+        interval: 220
+        repeat: false
+    }
+
+    function scheduleAppVolume(v) {
+        _pendingEmitVol = v;
+        if (!volEmitTimer.running) {
+            volEmitTimer.start();
+        }
+    }
+
+    function flushAppVolume() {
+        volEmitTimer.stop();
+        if (_pendingEmitVol >= 0) {
+            const v = _pendingEmitVol;
+            _pendingEmitVol = -1.0;
+            setAppVolume(v);
+        }
+        volSettleTimer.restart();
+    }
 
     function setAppVolume(v) {
         const clamped = Math.max(0.0, Math.min(1.0, v));
@@ -137,24 +175,26 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: 12
-        spacing: 8
+        anchors.leftMargin: 12
+        anchors.rightMargin: 12
+        anchors.topMargin: 10
+        spacing: 5
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 8
+            spacing: 7
 
             Item {
-                Layout.preferredWidth: 16
-                Layout.preferredHeight: 16
+                Layout.preferredWidth: 14
+                Layout.preferredHeight: 14
 
                 Image {
                     id: appIcon
                     anchors.fill: parent
                     visible: root.playerIconSource.length > 0 && status === Image.Ready
                     source: root.playerIconSource
-                    sourceSize.width: 32
-                    sourceSize.height: 32
+                    sourceSize.width: 28
+                    sourceSize.height: 28
                     fillMode: Image.PreserveAspectFit
                     smooth: true
                     mipmap: true
@@ -166,7 +206,7 @@ Item {
                     text: "󰎆"
                     color: Theme.primary
                     font.family: Theme.fontMono
-                    font.pixelSize: 13
+                    font.pixelSize: 12
                 }
             }
 
@@ -176,14 +216,16 @@ Item {
                 text: root.appLabel
                 color: Theme.fgSurface
                 font.family: Theme.fontSans
-                font.pixelSize: 12
+                font.pixelSize: 11
                 font.weight: Font.DemiBold
             }
 
             Text {
                 visible: root.canControl
-                text: root.isMuted ? "Muted" : (Math.round(root.currentVolume * 100) + "%")
-                color: root.isMuted ? Theme.error : Theme.primary
+                text: volSlider.pressed
+                    ? (Math.round(volSlider.value * 100) + "%")
+                    : (root.isMuted ? "Muted" : (Math.round(root.currentVolume * 100) + "%"))
+                color: (!volSlider.pressed && root.isMuted) ? Theme.error : Theme.primary
                 font.family: Theme.fontMono
                 font.pixelSize: 11
                 font.weight: Font.DemiBold
@@ -195,17 +237,34 @@ Item {
             Layout.fillWidth: true
             spacing: 8
 
-            A17Slider {
-                iconName: "volume"
+            M3ESlider {
+                id: volSlider
+                Layout.fillWidth: true
+                Layout.preferredHeight: 26
+                Layout.alignment: Qt.AlignVCenter
+                from: 0.0
+                to: 1.0
                 value: Math.max(0.0, Math.min(1.0, root.currentVolume))
-                muted: root.isMuted
-                onValueEdited: v => root.setAppVolume(v)
+                accentColor: (!pressed && root.isMuted) ? Theme.outlineVariant : Theme.primary
+                onMoved: {
+                    volSettleTimer.stop();
+                    root.scheduleAppVolume(value);
+                }
+                onDragFinished: root.flushAppVolume()
+
+                Binding {
+                    target: volSlider
+                    property: "value"
+                    value: Math.max(0.0, Math.min(1.0, root.currentVolume))
+                    when: !volSlider.pressed && !volSettleTimer.running
+                }
             }
 
             Rectangle {
-                Layout.preferredWidth: 34
-                Layout.preferredHeight: 34
-                radius: 17
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
+                Layout.alignment: Qt.AlignVCenter
+                radius: 14
                 color: root.isMuted
                     ? Theme.error
                     : (muteM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
@@ -216,7 +275,7 @@ Item {
                 VectorIcon {
                     anchors.centerIn: parent
                     name: "volume"
-                    iconSize: 15
+                    iconSize: 14
                     color: root.isMuted ? Theme.fgError : Theme.fgSurface
                     errorColor: color
                     stateVolume: root.currentVolume
