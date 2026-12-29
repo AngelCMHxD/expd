@@ -12,6 +12,7 @@ LayerWindow {
     property string activeShade: ""
     property string qsInitialPage: ""
     readonly property string qsActivePage: qsContent.activePage
+    property real mediaVolumeAnchorX: -1
     property var pluginPopupSpec: null
     property bool dockAlways: (Core.config && Core.config.dockMode === "always")
     signal requestClose()
@@ -90,7 +91,7 @@ LayerWindow {
 
     function shadeOrder(name) {
         if (name === "calendar") return 0;
-        if (name === "media") return 1;
+        if (name === "media" || name === "mediaVolume") return 1;
         if (name === "keyboard") return 2;
         if (name === "notifications") return 3;
         if (name === "qs") return 4;
@@ -103,7 +104,8 @@ LayerWindow {
             return rootItem.width * 0.5;
         }
         if (name === "calendar") return 174;
-        if (name === "media") return Math.max(12, rootItem.width - 270);
+        if (name === "mediaVolume" && mediaVolumeAnchorX > 0) return mediaVolumeAnchorX;
+        if (name === "media" || name === "mediaVolume") return Math.max(12, rootItem.width - 270);
         if (name === "keyboard") return Math.max(12, rootItem.width - 160);
         if (name === "notifications") return Math.max(12, rootItem.width - 110);
         if (name === "qs") return Math.max(12, rootItem.width - 50);
@@ -286,6 +288,7 @@ LayerWindow {
             }
             if (shadeWin.renderedShade === "calendar") return 324;
             if (shadeWin.renderedShade === "media") return 396;
+            if (shadeWin.renderedShade === "mediaVolume") return mediaVolContent.preferredWidth;
             if (shadeWin.renderedShade === "keyboard") return 312;
             if (shadeWin.renderedShade === "notifications") return 388;
             if (shadeWin.renderedShade === "qs") return qsContent.preferredWidth;
@@ -299,10 +302,11 @@ LayerWindow {
                 h = ph > 0 ? ph : 320;
             } else if (shadeWin.renderedShade === "calendar") h = calContent.preferredHeight;
             else if (shadeWin.renderedShade === "media") h = 194;
+            else if (shadeWin.renderedShade === "mediaVolume") h = mediaVolContent.preferredHeight;
             else if (shadeWin.renderedShade === "keyboard") h = kbContent.preferredHeight;
             else if (shadeWin.renderedShade === "notifications") h = notifContent.preferredHeight;
             else if (shadeWin.renderedShade === "qs") h = qsContent.preferredHeight;
-            return Math.max(120, Math.min(maxH, h));
+            return Math.max(76, Math.min(maxH, h));
         }
         readonly property real targetX: {
             if (isPluginRendered) {
@@ -312,6 +316,10 @@ LayerWindow {
                 return Math.max(12, Math.min(rootItem.width - targetW - 12, Math.round(ax - targetW / 2)));
             }
             if (shadeWin.renderedShade === "calendar") return 12;
+            if (shadeWin.renderedShade === "mediaVolume") {
+                const ax = shadeWin.mediaVolumeAnchorX > 0 ? shadeWin.mediaVolumeAnchorX : (rootItem.width - targetW / 2 - 72);
+                return Math.max(12, Math.min(rootItem.width - targetW - 12, Math.round(ax - targetW / 2)));
+            }
             if (shadeWin.renderedShade === "media") return Math.max(12, rootItem.width - targetW - 72);
             return Math.max(12, rootItem.width - targetW - 12);
         }
@@ -460,6 +468,15 @@ LayerWindow {
                         qsContent.openSubPage("audio");
                         shadeWin.requestOpenOverlay("qs");
                     }
+                }
+
+                MediaVolumeShadeContent {
+                    id: mediaVolContent
+                    anchors.fill: parent
+                    visible: shadeWin.renderedShade === "mediaVolume" || (shadeWin.inMorph && shadeWin.outgoingShade === "mediaVolume")
+                    opacity: shadeWin.shadeOpacity("mediaVolume")
+                    transform: Translate { x: shadeWin.shadeSlideX("mediaVolume", contentHost.width) }
+                    onRequestClose: shadeWin.requestClose()
                 }
 
                 KeyboardShadeContent {

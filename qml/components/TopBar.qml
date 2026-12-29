@@ -10,6 +10,7 @@ LayerWindow {
 
     property string activeOverlay: ""
     signal toggleOverlay(string name)
+    signal toggleMediaVolume(real anchorX)
     signal closeOverlay()
     signal openPluginPopup(string slotRef, string popupUrl, var api, real anchorX, int reloadSeq)
     signal togglePluginPopup(string slotRef, string popupUrl, var api, real anchorX, int reloadSeq)

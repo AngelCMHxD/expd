@@ -32,6 +32,8 @@ pub struct MediaState {
     pub length_sec: f64,
     pub position_sec: f64,
     pub track_id: String,
+    pub pid: u32,
+    pub volume: Option<f64>,
     pub players: Vec<PlayerInfo>,
 }
 
@@ -53,6 +55,8 @@ impl Default for MediaState {
             length_sec: 0.0,
             position_sec: 0.0,
             track_id: String::new(),
+            pid: 0,
+            volume: None,
             players: Vec::new(),
         }
     }
@@ -78,6 +82,7 @@ pub enum MediaCommand {
     Next,
     Previous,
     SeekFraction(f64),
+    SetVolume(f64),
     SelectPlayer(String),
     Raise,
 }
@@ -272,6 +277,10 @@ async fn handle_command(
                 }
             }
         }
+        MediaCommand::SetVolume(vol) => {
+            let clamped = vol.clamp(0.0, 1.5);
+            let _ = proxy.set_property("Volume", clamped).await;
+        }
         MediaCommand::SelectPlayer(_) | MediaCommand::Raise => {}
     }
     Ok(())
@@ -399,6 +408,25 @@ async fn inspect_player(conn: &Connection, bus_name: &str) -> zbus::Result<Media
     let can_go_next: bool = player.get_property("CanGoNext").await.unwrap_or(true);
     let can_go_previous: bool = player.get_property("CanGoPrevious").await.unwrap_or(true);
     let can_seek: bool = player.get_property("CanSeek").await.unwrap_or(false);
+    let volume: Option<f64> = player
+        .get_property::<f64>("Volume")
+        .await
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0);
+    let pid: u32 = if let Ok(dbus) = Proxy::new(
+        conn,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+    )
+    .await
+    {
+        dbus.call::<_, _, u32>("GetConnectionUnixProcessID", &(bus_name,))
+            .await
+            .unwrap_or(0)
+    } else {
+        0
+    };
 
     Ok(MediaState {
         bus_name: bus_name.to_string(),
@@ -416,6 +444,8 @@ async fn inspect_player(conn: &Connection, bus_name: &str) -> zbus::Result<Media
         length_sec: (length_us as f64 / 1_000_000.0).max(0.0),
         position_sec: (pos_us as f64 / 1_000_000.0).max(0.0),
         track_id,
+        pid,
+        volume,
         players: Vec::new(),
     })
 }
