@@ -1028,12 +1028,7 @@ impl UpdatesHandle {
             st.detail_text.clear();
         });
 
-        let _ = Command::new(&target_bin)
-            .arg("--replace")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        restart_self(&target_bin);
         true
     }
 
@@ -1530,6 +1525,43 @@ fn restart_self(exe: &Path) {
     } else {
         std::env::current_exe().unwrap_or_else(|_| PathBuf::from("expd"))
     };
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut run = Command::new("systemd-run");
+        run.args(["--user", "--collect", "--quiet"]);
+        for key in [
+            "WAYLAND_DISPLAY",
+            "DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_DESKTOP",
+            "UMBRIEL_SOCKET",
+            "LABWC_PID",
+            "SWAYSOCK",
+            "HYPRLAND_INSTANCE_SIGNATURE",
+            "EXPRESSIVE_QML_DIR",
+        ] {
+            if let Ok(val) = std::env::var(key)
+                && !val.is_empty()
+            {
+                run.arg(format!("--setenv={key}={val}"));
+            }
+        }
+        run.arg("--")
+            .arg(&bin)
+            .arg("--replace")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Ok(st) = run.status()
+            && st.success()
+        {
+            return;
+        }
+    }
+
     let mut cmd = Command::new(&bin);
     cmd.arg("--replace")
         .stdin(Stdio::null())

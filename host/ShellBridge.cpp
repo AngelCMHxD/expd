@@ -9,6 +9,7 @@
 #include <QIcon>
 #include <QScreen>
 #include <QSet>
+#include <QStandardPaths>
 #include <QTextStream>
 #include <QPainter>
 #include <QPainterPath>
@@ -919,12 +920,51 @@ void ShellBridge::trimHeap() const
 
 void ShellBridge::restartShell() const
 {
-    QStringList args;
-    args << QStringLiteral("--replace");
+    const QString appPath = QCoreApplication::applicationFilePath();
+    QStringList appArgs;
+    appArgs << QStringLiteral("--replace");
     if (m_sideBySide) {
-        args << QStringLiteral("--side-by-side");
+        appArgs << QStringLiteral("--side-by-side");
     }
-    QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
+
+#ifdef __linux__
+    // When expd runs inside a systemd --user unit (including systemd-run),
+    // a plain detached child stays in the same cgroup and gets killed by
+    // systemd (KillMode=control-group) as soon as the old main PID exits.
+    // Launching via systemd-run places the replacement in its own transient unit.
+    const QString systemdRun = QStandardPaths::findExecutable(QStringLiteral("systemd-run"));
+    if (!systemdRun.isEmpty()) {
+        QStringList runArgs;
+        runArgs << QStringLiteral("--user")
+                << QStringLiteral("--collect")
+                << QStringLiteral("--quiet");
+        static const char *kForwardEnv[] = {
+            "WAYLAND_DISPLAY",
+            "DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_DESKTOP",
+            "UMBRIEL_SOCKET",
+            "LABWC_PID",
+            "SWAYSOCK",
+            "HYPRLAND_INSTANCE_SIGNATURE",
+            "EXPRESSIVE_QML_DIR",
+        };
+        for (const char *key : kForwardEnv) {
+            const QString val = qEnvironmentVariable(key);
+            if (!val.isEmpty()) {
+                runArgs << QStringLiteral("--setenv=%1=%2").arg(QString::fromLatin1(key), val);
+            }
+        }
+        runArgs << QStringLiteral("--") << appPath << appArgs;
+        if (QProcess::execute(systemdRun, runArgs) == 0) {
+            return;
+        }
+    }
+#endif
+
+    QProcess::startDetached(appPath, appArgs);
 }
 
 void ShellBridge::quit() const
