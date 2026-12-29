@@ -32,7 +32,7 @@ Item {
     readonly property var groups: [
         { name: "Connectivity",   icon: "wifi",   ids: ["wifi", "bluetooth"] },
         { name: "Sound & Media",  icon: "volume", ids: ["audio", "mic", "visualizer", "sounds"] },
-        { name: "System & Power", icon: "settings", ids: ["theme", "nightlight", "dnd", "ppd"] }
+        { name: "System & Power", icon: "settings", ids: qs.hasPowerProfiles ? ["theme", "nightlight", "dnd", "ppd"] : ["theme", "nightlight", "dnd"] }
     ]
 
     property var activeTiles: []

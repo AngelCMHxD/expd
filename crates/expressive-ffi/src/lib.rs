@@ -149,6 +149,7 @@ fn palette_json(p: &Palette) -> Value {
 fn config_json(c: &ShellConfig) -> Value {
     json!({
         "darkMode": c.appearance.dark_mode,
+        "qsThemeButton": c.appearance.qs_theme_button,
         "fontSans": c.appearance.font_sans,
         "fontMono": c.appearance.font_mono,
         "use24hClock": c.appearance.use_24h_clock,
@@ -1984,6 +1985,11 @@ fn es_core_dispatch_inner(
             }
         }
         "power.cycle" => core.power.cycle(),
+        "power.setProfile" => {
+            if let Some(p) = payload.get("profile").and_then(Value::as_str) {
+                core.power.set_profile(p.to_string());
+            }
+        }
 
         // Notifications
         "notifications.toggleDnd" => {
@@ -2432,6 +2438,9 @@ fn es_core_dispatch_inner(
             if let Ok(mut c) = core.cfg.lock() {
                 if let Some(v) = payload.get("use24hClock").and_then(Value::as_bool) {
                     c.appearance.use_24h_clock = v;
+                }
+                if let Some(v) = payload.get("qsThemeButton").and_then(Value::as_bool) {
+                    c.appearance.qs_theme_button = v;
                 }
                 if let Some(v) = payload.get("fontSans").and_then(Value::as_str)
                     && !v.trim().is_empty()

@@ -722,7 +722,7 @@ Item {
             }
         }
 
-        // Volume slider + Audio mixer companion button
+        // Volume slider + optional rescued Dark/Light button (desktop) + Audio mixer button
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
@@ -732,6 +732,47 @@ Item {
                 value: qsRoot.volume
                 muted: qsRoot.muted
                 onValueEdited: v => Core.dispatch("audio.setVolume", { value: v })
+            }
+
+            Rectangle {
+                id: darkCircleBtnDesktop
+                visible: !qsRoot.hasBrightness && (Core.config && Core.config.qsThemeButton !== undefined ? Boolean(Core.config.qsThemeButton) : true)
+                Layout.preferredWidth: 34
+                Layout.preferredHeight: 34
+                radius: 17
+                color: qsRoot.isDark ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                scale: nightDeskM.pressed ? 0.90 : 1.0
+                Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                VectorIcon {
+                    anchors.centerIn: parent
+                    name: "themeSwitch"
+                    iconSize: 16
+                    stateDark: qsRoot.isDark
+                    color: qsRoot.isDark ? Theme.fgPrimaryContainer : Theme.fgSurface
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                }
+
+                MouseArea {
+                    id: nightDeskM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onContainsMouseChanged: {
+                        if (containsMouse) {
+                            Core.playSound("hover", 0);
+                            qsRoot.tooltipRequested(darkCircleBtnDesktop, qsRoot.isDark ? "Switch to light mode" : "Switch to dark mode");
+                        } else {
+                            qsRoot.tooltipDismissed(darkCircleBtnDesktop, false);
+                        }
+                    }
+                    onClicked: {
+                        const nextDark = !qsRoot.isDark;
+                        Core.dispatch("theme.toggleDark", {});
+                        Core.playSound("toggleSwitch", nextDark ? 1.0 : 0.0);
+                    }
+                }
             }
 
             Rectangle {
