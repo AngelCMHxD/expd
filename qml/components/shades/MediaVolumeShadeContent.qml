@@ -12,20 +12,33 @@ Item {
 
     readonly property var m: Core.media || ({})
     readonly property var streams: (Core.audio && Core.audio.appStreams) ? Core.audio.appStreams : []
+    readonly property var savedApps: (Core.audio && Core.audio.savedAppVolumes) ? Core.audio.savedAppVolumes : []
+    readonly property bool hasPlayer: Boolean(m.hasPlayer)
+    readonly property string playerDesktopEntry: String(m.desktopEntry || "").trim()
+    readonly property string playerNameStr: String(m.playerName || "").trim()
+    readonly property string playerBusTok: String(m.busName || "").replace(/^org\.mpris\.MediaPlayer2\./, "").split(".")[0].trim()
+    readonly property string playerAppKey: {
+        const de = playerDesktopEntry.toLowerCase();
+        if (de.length > 0) return de;
+        const pn = playerNameStr.toLowerCase();
+        if (pn.length > 0) return pn;
+        const bt = playerBusTok.toLowerCase();
+        if (bt.length > 0 && bt !== "plasma-browser-integration") return bt;
+        return "";
+    }
     readonly property real preferredWidth: 248
     readonly property real preferredHeight: col.implicitHeight + 20
 
     // Match the active MPRIS player to its PipeWire-Pulse sink-input stream(s).
-    readonly property var matchedStream: {
+    readonly property var streamMatch: {
         const list = streams || [];
-        if (list.length === 0) return null;
+        if (list.length === 0) return { primary: null, targets: [] };
 
         const mPid = Number(m.pid || 0);
-        const de = String(m.desktopEntry || "").trim().toLowerCase();
-        const pname = String(m.playerName || "").trim().toLowerCase();
+        const de = playerDesktopEntry.toLowerCase();
+        const pname = playerNameStr.toLowerCase();
         const title = String(m.title || "").trim().toLowerCase();
-        const busRaw = String(m.busName || "").replace(/^org\.mpris\.MediaPlayer2\./, "");
-        const busTok = busRaw.split(".")[0].toLowerCase();
+        const busTok = playerBusTok.toLowerCase();
 
         function isBrowserToken(s) {
             return s.includes("chromium") || s.includes("chrome") || s.includes("helium")
@@ -36,11 +49,14 @@ Item {
 
         let best = null;
         let bestScore = 0;
+        let bestSpecific = false;
+        const scored = [];
 
         for (let i = 0; i < list.length; i++) {
             const st = list[i];
             if (!st) continue;
             let score = 0;
+            let specific = false;
             const sPid = Number(st.pid || 0);
             const sName = String(st.name || "").toLowerCase();
             const sBin = String(st.binary || "").toLowerCase();
@@ -48,9 +64,11 @@ Item {
 
             if (mPid > 0 && sPid > 0 && sPid === mPid) {
                 score += 100;
+                specific = true;
             }
             if (title.length >= 3 && sMedia.length > 0 && (sMedia.includes(title) || title.includes(sMedia))) {
                 score += 80;
+                specific = true;
             }
             if (de.length > 0 && (sBin === de || sName === de || sBin.includes(de) || sName.includes(de) || de.includes(sBin && sBin.length >= 3 ? sBin : "\u0000"))) {
                 score += 50;
@@ -67,24 +85,109 @@ Item {
                 score += 20;
             }
 
+            if (score > 0) {
+                const appScore = score;
+                if (!Boolean(st.corked)) {
+                    score += 25;
+                }
+                scored.push({ stream: st, score: score, appScore: appScore, specific: specific });
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = st;
+                    bestSpecific = specific;
+                }
+            }
+        }
+
+        if (!best) return { primary: null, targets: [] };
+
+        let targets = [best];
+        if (!bestSpecific) {
+            const bestName = String(best.name || "").toLowerCase();
+            const bestBin = String(best.binary || "").toLowerCase();
+            targets = scored
+                .filter(item => {
+                    const st = item.stream;
+                    const sn = String(st.name || "").toLowerCase();
+                    const sb = String(st.binary || "").toLowerCase();
+                    return (bestName.length > 0 && sn === bestName)
+                        || (bestBin.length > 0 && sb === bestBin);
+                })
+                .map(item => item.stream);
+            if (targets.length === 0) targets = [best];
+        }
+
+        return { primary: best, targets: targets };
+    }
+
+    readonly property var matchedStream: streamMatch.primary
+    readonly property var matchedSavedApp: {
+        if (matchedStream !== null) return null;
+        const list = savedApps || [];
+        if (list.length === 0) return null;
+
+        const de = playerDesktopEntry.toLowerCase();
+        const pname = playerNameStr.toLowerCase();
+        const busTok = playerBusTok.toLowerCase();
+
+        let best = null;
+        let bestScore = 0;
+
+        for (let i = 0; i < list.length; i++) {
+            const entry = list[i];
+            if (!entry) continue;
+            let score = 0;
+            const eKey = String(entry.key || "").toLowerCase();
+            const eName = String(entry.name || "").toLowerCase();
+            const eBin = String(entry.binary || "").toLowerCase();
+
+            if (de.length > 0) {
+                if (eKey === de || eBin === de || eName === de) score += 70;
+                else if (eBin.includes(de) || eName.includes(de) || (eBin.length >= 3 && de.includes(eBin))) score += 50;
+            }
+            if (pname.length > 0) {
+                if (eName === pname || eKey === pname) score += 60;
+                else if (eName.includes(pname) || (eName.length >= 3 && pname.includes(eName)) || eBin.includes(pname)) score += 40;
+            }
+            if (busTok.length > 0 && busTok !== "plasma-browser-integration") {
+                if (eKey === busTok || eName === busTok || eBin === busTok) score += 45;
+                else if (eName.includes(busTok) || eBin.includes(busTok)) score += 30;
+            }
+
             if (score > bestScore) {
                 bestScore = score;
-                best = st;
+                best = entry;
             }
         }
         return best;
     }
 
     readonly property bool hasStream: matchedStream !== null
-    readonly property bool hasMprisVol: !hasStream && m.volume !== undefined && m.volume !== null && !isNaN(Number(m.volume))
-    readonly property bool canControl: hasStream || hasMprisVol
+    readonly property bool hasMprisVol: !hasStream
+        && matchedSavedApp === null
+        && Boolean(m.volumeWritable)
+        && m.volume !== undefined
+        && m.volume !== null
+        && !isNaN(Number(m.volume))
+    readonly property bool hasPendingApp: !hasStream
+        && !hasMprisVol
+        && hasPlayer
+        && (matchedSavedApp !== null || playerAppKey.length > 0)
+    readonly property bool canControl: hasStream || hasMprisVol || hasPendingApp
     readonly property real currentVolume: hasStream
         ? Number(matchedStream.volume || 0)
-        : (hasMprisVol ? Number(m.volume || 0) : 0)
-    readonly property bool isMuted: hasStream ? Boolean(matchedStream.muted) : (hasMprisVol && currentVolume <= 0.001)
+        : (hasMprisVol
+            ? Number(m.volume || 0)
+            : (hasPendingApp ? (matchedSavedApp ? Number(matchedSavedApp.volume || 0) : 1.0) : 0))
+    readonly property bool isMuted: hasStream
+        ? Boolean(matchedStream.muted)
+        : (hasMprisVol
+            ? (currentVolume <= 0.001)
+            : (hasPendingApp && matchedSavedApp ? Boolean(matchedSavedApp.muted) : false))
     readonly property string appLabel: {
         if (matchedStream && matchedStream.name) return String(matchedStream.name);
         if (m.playerName) return String(m.playerName);
+        if (matchedSavedApp && matchedSavedApp.name) return String(matchedSavedApp.name);
         if (m.desktopEntry) return String(m.desktopEntry);
         return "Media";
     }
@@ -135,19 +238,39 @@ Item {
     function setAppVolume(v) {
         const clamped = Math.max(0.0, Math.min(1.0, v));
         if (hasStream) {
-            Core.dispatch("audio.setAppVolume", { index: matchedStream.index, value: clamped });
-            if (clamped > 0.01 && isMuted) {
-                Core.dispatch("audio.toggleAppMute", { index: matchedStream.index });
+            const targets = streamMatch.targets || [matchedStream];
+            for (let i = 0; i < targets.length; i++) {
+                const st = targets[i];
+                if (!st) continue;
+                Core.dispatch("audio.setAppVolume", { index: st.index, value: clamped });
+                if (clamped > 0.01 && Boolean(st.muted)) {
+                    Core.dispatch("audio.toggleAppMute", { index: st.index });
+                }
             }
         } else if (hasMprisVol) {
             if (clamped > 0.01) _savedMprisVol = clamped;
             Core.dispatch("media.setVolume", { value: clamped });
+        } else if (hasPendingApp) {
+            Core.dispatch("audio.setPendingAppVolume", {
+                key: matchedSavedApp ? String(matchedSavedApp.key || playerAppKey) : playerAppKey,
+                name: playerNameStr || (matchedSavedApp ? String(matchedSavedApp.name || "") : ""),
+                binary: playerDesktopEntry || (matchedSavedApp ? String(matchedSavedApp.binary || "") : ""),
+                value: clamped
+            });
         }
     }
 
     function toggleAppMute() {
         if (hasStream) {
-            Core.dispatch("audio.toggleAppMute", { index: matchedStream.index });
+            const targetMute = !Boolean(matchedStream.muted);
+            const targets = streamMatch.targets || [matchedStream];
+            for (let i = 0; i < targets.length; i++) {
+                const st = targets[i];
+                if (!st) continue;
+                if (Boolean(st.muted) !== targetMute) {
+                    Core.dispatch("audio.toggleAppMute", { index: st.index });
+                }
+            }
         } else if (hasMprisVol) {
             if (isMuted) {
                 Core.dispatch("media.setVolume", { value: Math.max(0.1, _savedMprisVol) });
@@ -155,8 +278,16 @@ Item {
                 _savedMprisVol = Math.max(0.1, currentVolume);
                 Core.dispatch("media.setVolume", { value: 0.0 });
             }
+        } else if (hasPendingApp) {
+            Core.dispatch("audio.togglePendingAppMute", {
+                key: matchedSavedApp ? String(matchedSavedApp.key || playerAppKey) : playerAppKey,
+                name: playerNameStr || (matchedSavedApp ? String(matchedSavedApp.name || "") : ""),
+                binary: playerDesktopEntry || (matchedSavedApp ? String(matchedSavedApp.binary || "") : "")
+            });
         }
     }
+
+    readonly property bool sliderActive: volSlider.pressed || volSettleTimer.running
 
     WheelHandler {
         enabled: root.canControl
@@ -166,7 +297,11 @@ Item {
             if (dy === 0) return;
             event.accepted = true;
             const step = dy > 0 ? 0.05 : -0.05;
-            root.setAppVolume(root.currentVolume + step);
+            const base = root.sliderActive ? volSlider.value : root.currentVolume;
+            const next = Math.max(0.0, Math.min(1.0, base + step));
+            volSettleTimer.restart();
+            volSlider.value = next;
+            root.setAppVolume(next);
         }
     }
 
@@ -222,10 +357,10 @@ Item {
 
             Text {
                 visible: root.canControl
-                text: volSlider.pressed
+                text: root.sliderActive
                     ? (Math.round(volSlider.value * 100) + "%")
                     : (root.isMuted ? "Muted" : (Math.round(root.currentVolume * 100) + "%"))
-                color: (!volSlider.pressed && root.isMuted) ? Theme.error : Theme.primary
+                color: (!root.sliderActive && root.isMuted) ? Theme.error : Theme.primary
                 font.family: Theme.fontMono
                 font.pixelSize: 11
                 font.weight: Font.DemiBold
@@ -245,7 +380,7 @@ Item {
                 from: 0.0
                 to: 1.0
                 value: Math.max(0.0, Math.min(1.0, root.currentVolume))
-                accentColor: (!pressed && root.isMuted) ? Theme.outlineVariant : Theme.primary
+                accentColor: (!root.sliderActive && root.isMuted) ? Theme.outlineVariant : Theme.primary
                 onMoved: {
                     volSettleTimer.stop();
                     root.scheduleAppVolume(value);
@@ -257,6 +392,7 @@ Item {
                     property: "value"
                     value: Math.max(0.0, Math.min(1.0, root.currentVolume))
                     when: !volSlider.pressed && !volSettleTimer.running
+                    restoreMode: Binding.RestoreNone
                 }
             }
 

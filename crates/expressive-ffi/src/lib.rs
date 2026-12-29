@@ -971,6 +971,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                         "progress": st.progress(),
                         "pid": st.pid,
                         "volume": st.volume,
+                        "volumeWritable": st.volume_writable,
                         "players": players,
                     }),
                 );
@@ -1035,6 +1036,21 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                             "pid": a.pid,
                             "volume": a.volume,
                             "muted": a.muted,
+                            "corked": a.corked,
+                        })
+                    })
+                    .collect();
+                let saved_apps: Vec<Value> = st
+                    .saved_app_volumes
+                    .iter()
+                    .map(|a| {
+                        json!({
+                            "key": a.key,
+                            "name": a.name,
+                            "binary": a.binary,
+                            "volume": a.volume,
+                            "muted": a.muted,
+                            "pending": a.pending,
                         })
                     })
                     .collect();
@@ -1077,6 +1093,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                         "sinks": sinks,
                         "sources": sources,
                         "appStreams": streams,
+                        "savedAppVolumes": saved_apps,
                         "cards": cards,
                     }),
                 );
@@ -1953,6 +1970,48 @@ pub extern "C" fn es_core_dispatch(
         "audio.toggleAppMute" => {
             if let Some(idx) = payload.get("index").and_then(Value::as_u64) {
                 core.audio.toggle_app_mute(idx as u32);
+            }
+        }
+        "audio.setPendingAppVolume" => {
+            if let Some(v) = payload.get("value").and_then(Value::as_f64) {
+                let key = payload
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let name = payload
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let binary = payload
+                    .get("binary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if !key.is_empty() || !name.is_empty() || !binary.is_empty() {
+                    core.audio.set_pending_app_volume(key, name, binary, v);
+                }
+            }
+        }
+        "audio.togglePendingAppMute" => {
+            let key = payload
+                .get("key")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let binary = payload
+                .get("binary")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !key.is_empty() || !name.is_empty() || !binary.is_empty() {
+                core.audio.toggle_pending_app_mute(key, name, binary);
             }
         }
         "audio.setCardProfile" => {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -34,6 +34,7 @@ pub struct MediaState {
     pub track_id: String,
     pub pid: u32,
     pub volume: Option<f64>,
+    pub volume_writable: bool,
     pub players: Vec<PlayerInfo>,
 }
 
@@ -57,6 +58,7 @@ impl Default for MediaState {
             track_id: String::new(),
             pid: 0,
             volume: None,
+            volume_writable: false,
             players: Vec::new(),
         }
     }
@@ -111,13 +113,14 @@ pub fn spawn_mpris(rt: &tokio::runtime::Handle) -> MprisHandle {
         let mut current = MediaState::default();
         let mut selected_bus: Option<String> = None;
         let mut last_playing_bus: Option<String> = None;
+        let mut readonly_volume_buses: HashSet<String> = HashSet::new();
         let mut art_cache: HashMap<String, String> = HashMap::new();
         let mut tick = tokio::time::interval(Duration::from_millis(850));
 
         loop {
             tokio::select! {
                 _ = tick.tick() => {
-                    if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus).await {
+                    if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus, &mut readonly_volume_buses).await {
                         resolve_art_path(&mut next, &http, &mut art_cache).await;
                         if next != current {
                             current = next;
@@ -130,7 +133,7 @@ pub fn spawn_mpris(rt: &tokio::runtime::Handle) -> MprisHandle {
                         MediaCommand::SelectPlayer(bus) => {
                             selected_bus = Some(bus.clone());
                             last_playing_bus = Some(bus);
-                            if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus).await {
+                            if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus, &mut readonly_volume_buses).await {
                                 resolve_art_path(&mut next, &http, &mut art_cache).await;
                                 current = next;
                                 let _ = state_tx.send(current.clone());
@@ -141,11 +144,37 @@ pub fn spawn_mpris(rt: &tokio::runtime::Handle) -> MprisHandle {
                                 let _ = handle_command(&conn, &current, MediaCommand::Raise).await;
                             }
                         }
+                        MediaCommand::SetVolume(vol) => {
+                            if !current.bus_name.is_empty() {
+                                let target_bus = current.bus_name.clone();
+                                let prev_vol = current.volume;
+                                let clamped = vol.clamp(0.0, 1.5);
+                                let set_ok = handle_command(&conn, &current, MediaCommand::SetVolume(clamped)).await.is_ok();
+                                tokio::time::sleep(Duration::from_millis(60)).await;
+                                if !set_ok {
+                                    readonly_volume_buses.insert(target_bus.clone());
+                                }
+                                if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus, &mut readonly_volume_buses).await {
+                                    if next.bus_name == target_bus
+                                        && let (Some(before), Some(after)) = (prev_vol, next.volume)
+                                        && (before - clamped).abs() > 0.03
+                                        && (after - before).abs() < 0.005
+                                        && (after - clamped).abs() > 0.02
+                                    {
+                                        readonly_volume_buses.insert(target_bus);
+                                        next.volume_writable = false;
+                                    }
+                                    resolve_art_path(&mut next, &http, &mut art_cache).await;
+                                    current = next;
+                                    let _ = state_tx.send(current.clone());
+                                }
+                            }
+                        }
                         other => {
                             if !current.bus_name.is_empty() {
                                 let _ = handle_command(&conn, &current, other).await;
                                 tokio::time::sleep(Duration::from_millis(60)).await;
-                                if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus).await {
+                                if let Ok(mut next) = query_players(&conn, &mut selected_bus, &mut last_playing_bus, &mut readonly_volume_buses).await {
                                     resolve_art_path(&mut next, &http, &mut art_cache).await;
                                     current = next;
                                     let _ = state_tx.send(current.clone());
@@ -279,17 +308,41 @@ async fn handle_command(
         }
         MediaCommand::SetVolume(vol) => {
             let clamped = vol.clamp(0.0, 1.5);
-            let _ = proxy.set_property("Volume", clamped).await;
+            proxy.set_property("Volume", clamped).await?;
         }
         MediaCommand::SelectPlayer(_) | MediaCommand::Raise => {}
     }
     Ok(())
 }
 
+fn is_mpris_volume_readonly_bus(bus_name: &str) -> bool {
+    let tok = bus_name
+        .trim_start_matches("org.mpris.MediaPlayer2.")
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        tok.as_str(),
+        "chromium"
+            | "chrome"
+            | "helium"
+            | "brave"
+            | "vivaldi"
+            | "edge"
+            | "opera"
+            | "firefox"
+            | "zen"
+            | "librewolf"
+            | "floorp"
+    )
+}
+
 async fn query_players(
     conn: &Connection,
     selected_bus: &mut Option<String>,
     last_playing_bus: &mut Option<String>,
+    readonly_volume_buses: &mut HashSet<String>,
 ) -> zbus::Result<MediaState> {
     let dbus = Proxy::new(
         conn,
@@ -318,8 +371,11 @@ async fn query_players(
     if inspected.is_empty() {
         *selected_bus = None;
         *last_playing_bus = None;
+        readonly_volume_buses.clear();
         return Ok(MediaState::default());
     }
+
+    readonly_volume_buses.retain(|bus| inspected.iter().any(|p| &p.bus_name == bus));
 
     // Track playing player for sticky selection (matches `Media.qml` L41-52)
     if let Some(playing) = inspected.iter().find(|p| p.is_playing) {
@@ -361,6 +417,9 @@ async fn query_players(
         .unwrap_or(0);
 
     let mut chosen = inspected.swap_remove(chosen_idx);
+    chosen.volume_writable = chosen.volume.is_some()
+        && !is_mpris_volume_readonly_bus(&chosen.bus_name)
+        && !readonly_volume_buses.contains(&chosen.bus_name);
     chosen.players = player_summaries;
     Ok(chosen)
 }
@@ -446,6 +505,7 @@ async fn inspect_player(conn: &Connection, bus_name: &str) -> zbus::Result<Media
         track_id,
         pid,
         volume,
+        volume_writable: false,
         players: Vec::new(),
     })
 }
@@ -493,5 +553,32 @@ fn extract_i64_or_u64(meta: &HashMap<String, OwnedValue>, key: &str) -> Option<i
         Value::I32(n) => Some(*n as i64),
         Value::U32(n) => Some(*n as i64),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_mpris_buses_marked_readonly_volume() {
+        assert!(is_mpris_volume_readonly_bus(
+            "org.mpris.MediaPlayer2.chromium.instance180211"
+        ));
+        assert!(is_mpris_volume_readonly_bus(
+            "org.mpris.MediaPlayer2.firefox.instance_1_23"
+        ));
+        assert!(is_mpris_volume_readonly_bus(
+            "org.mpris.MediaPlayer2.helium.instance99"
+        ));
+        assert!(!is_mpris_volume_readonly_bus(
+            "org.mpris.MediaPlayer2.plasma-browser-integration"
+        ));
+        assert!(!is_mpris_volume_readonly_bus(
+            "org.mpris.MediaPlayer2.spotify"
+        ));
+        assert!(!is_mpris_volume_readonly_bus(
+            "org.mpris.MediaPlayer2.mpv"
+        ));
     }
 }
