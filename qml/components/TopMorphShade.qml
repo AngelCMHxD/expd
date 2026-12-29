@@ -133,6 +133,7 @@ LayerWindow {
     exclusiveZone: -1
     layer: "overlay"
     keyboardFocus: activeShade.length > 0 ? "ondemand" : "none"
+    maskEnabled: activeShade.length === 0
     scope: "expressive-shade"
 
     Timer {
