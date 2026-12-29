@@ -117,6 +117,7 @@ pub struct UpdatesHandle {
     cfg: Arc<Mutex<ShellConfig>>,
     toast: ToastFn,
     in_progress: Arc<AtomicBool>,
+    system_install_declined: Arc<AtomicBool>,
 }
 
 impl UpdatesHandle {
@@ -133,6 +134,7 @@ impl UpdatesHandle {
             cfg,
             toast,
             in_progress: Arc::new(AtomicBool::new(false)),
+            system_install_declined: Arc::new(AtomicBool::new(false)),
         });
 
         // Background auto-updater & initial fork/update check
@@ -648,7 +650,7 @@ impl UpdatesHandle {
             let ahead = counts.0;
             behind = counts.1;
 
-            if !fork_switch && behind == 0 && running_from_local {
+            if !fork_switch && behind == 0 && (running_from_local || !manual) {
                 self.update_state(|st| {
                     st.busy = false;
                     st.stage = "done".into();
@@ -656,7 +658,11 @@ impl UpdatesHandle {
                     st.update_available = false;
                     st.commits_behind = 0;
                     st.commits_ahead = ahead;
-                    st.status_text = format!("Already up to date with {selected}");
+                    st.status_text = if running_from_local {
+                        format!("Already up to date with {selected}")
+                    } else {
+                        format!("Already up to date with {selected} (running system install)")
+                    };
                     st.detail_text.clear();
                 });
                 if manual {
@@ -735,7 +741,7 @@ impl UpdatesHandle {
 
         // Install/sync the updated binary back into the active installation path when not running
         // directly from `<repo>/build/expd` (e.g. ~/.local/bin/expd symlink or system /usr/bin/expd).
-        let restart_exe = self.sync_installed_binary(&repo, &build_dir);
+        let restart_exe = self.sync_installed_binary(&repo, &build_dir, manual);
 
         self.update_state(|st| {
             let refreshed = inspect_local_state(&snap, st.clone());
@@ -833,7 +839,7 @@ impl UpdatesHandle {
         Some(target_dir)
     }
 
-    fn sync_installed_binary(&self, repo: &Path, build_dir: &Path) -> PathBuf {
+    fn sync_installed_binary(&self, repo: &Path, build_dir: &Path, manual: bool) -> PathBuf {
         let built_bin = build_dir.join("expd");
         let Ok(cur_exe) = std::env::current_exe() else {
             return built_bin;
@@ -858,37 +864,50 @@ impl UpdatesHandle {
         }
 
         // Case 3: Running from a system prefix (e.g. /usr/bin/expd or /usr/local/bin/expd) ->
-        // try `pkexec cmake --install <build_dir> --prefix <prefix>` to update both binary and QML
-        // in place; fall back to linking ~/.local/bin/expd and running `<repo>/build/expd`.
+        // only prompt `pkexec cmake --install` during an explicit manual update, and stop asking
+        // for the rest of the session if the user declines or authentication fails.
+        // Background auto-updates fall back directly to linking ~/.local/bin/expd without polkit.
         if let Some(prefix) = install_prefix_for_exe(&cur_exe) {
-            self.update_state(|st| {
-                st.stage = "installing".into();
-                st.progress = 0.96;
-                st.status_text = format!("Installing update to {}…", prefix.display());
-                st.detail_text = cur_exe.to_string_lossy().to_string();
-            });
-            let installed = Command::new("pkexec")
-                .args([
-                    "cmake",
-                    "--install",
-                    &build_dir.to_string_lossy(),
-                    "--prefix",
-                    &prefix.to_string_lossy(),
-                ])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if installed {
-                info!(
-                    "updater: installed updated build into {}",
+            let declined = self.system_install_declined.load(Ordering::SeqCst);
+            if should_prompt_system_install(manual, declined) {
+                self.update_state(|st| {
+                    st.stage = "installing".into();
+                    st.progress = 0.96;
+                    st.status_text = format!("Installing update to {}…", prefix.display());
+                    st.detail_text = cur_exe.to_string_lossy().to_string();
+                });
+                let installed = Command::new("pkexec")
+                    .args([
+                        "cmake",
+                        "--install",
+                        &build_dir.to_string_lossy(),
+                        "--prefix",
+                        &prefix.to_string_lossy(),
+                    ])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if installed {
+                    self.system_install_declined.store(false, Ordering::SeqCst);
+                    info!(
+                        "updater: installed updated build into {}",
+                        prefix.display()
+                    );
+                    return cur_exe;
+                }
+                self.system_install_declined.store(true, Ordering::SeqCst);
+                warn!(
+                    "updater: system install to {} was skipped or cancelled; using local build",
                     prefix.display()
                 );
-                return cur_exe;
+            } else {
+                warn!(
+                    "updater: skipping pkexec install to {} (manual={}, declined={}); using local build",
+                    prefix.display(),
+                    manual,
+                    declined
+                );
             }
-            warn!(
-                "updater: system install to {} was skipped or cancelled; using local build",
-                prefix.display()
-            );
         }
 
         // Fallback: keep ~/.local/bin/expd linked to the newly built binary.
@@ -1419,6 +1438,10 @@ fn replace_with_symlink(target: &Path, link_path: &Path) -> bool {
     }
 }
 
+fn should_prompt_system_install(manual: bool, declined_this_session: bool) -> bool {
+    manual && !declined_this_session
+}
+
 fn install_prefix_for_exe(exe: &Path) -> Option<PathBuf> {
     let bin_dir = exe.parent()?;
     if bin_dir.file_name().and_then(|n| n.to_str()) != Some("bin") {
@@ -1786,5 +1809,13 @@ mod tests {
             install_prefix_for_exe(Path::new("/home/user/.local/bin/expd")),
             None
         );
+    }
+
+    #[test]
+    fn prompts_system_install_only_on_manual_update_until_declined() {
+        assert!(!should_prompt_system_install(false, false));
+        assert!(!should_prompt_system_install(false, true));
+        assert!(should_prompt_system_install(true, false));
+        assert!(!should_prompt_system_install(true, true));
     }
 }
