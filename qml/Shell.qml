@@ -493,6 +493,17 @@ QtObject {
         captureFreezeTimer.restart();
     }
 
+    function findSettingsCompositorWindow() {
+        const wins = (Core.umbriel && Core.umbriel.windows) ? Core.umbriel.windows : [];
+        for (let i = 0; i < wins.length; i++) {
+            const w = wins[i];
+            if (w && (String(w.title || "") === "expd Settings" || String(w.appId || "").toLowerCase() === "expd")) {
+                return w;
+            }
+        }
+        return null;
+    }
+
     function openSettings(tab) {
         closeOverlay();
         if (menuWin) menuWin.closeMenu();
@@ -501,9 +512,27 @@ QtObject {
         if (low === "bardock" || low === "bar" || low === "topbar") t = "bar";
         else if (low === "dock" || low === "taskbar") t = "dock";
         else if (low === "nightlight" || low === "night") t = "nightLight";
+        else if (low === "sound" || low === "sounds" || low === "audio") t = "sounds";
         else if (low === "screenshot" || low === "screenshots") t = "screenshots";
         else if (low === "template" || low === "templates") t = "templates";
+        else if (low === "display" || low === "displays" || low === "monitor" || low === "monitors" || low === "outputs") t = "displays";
         else if (low === "umbriel" || low === "compositor") t = "compositor";
+
+        // If Settings is already open on a different workspace (or its compositor window vanished),
+        // recreate it on the currently focused workspace instead of yanking the user away.
+        let replacedId = "";
+        if (settingsWin) {
+            const w = findSettingsCompositorWindow();
+            const focusedWs = String((Core.umbriel && Core.umbriel.focusedWorkspaceId) || "");
+            const onOtherWorkspace = Boolean(w && focusedWs && w.workspace && String(w.workspace) !== focusedWs);
+            if (!w || onOtherWorkspace) {
+                if (w && w.id) replacedId = String(w.id);
+                const old = settingsWin;
+                settingsWin = null;
+                old.destroy();
+            }
+        }
+
         if (!settingsWin) {
             const obj = createLazy("components/SettingsWindow.qml", { activeTab: t });
             if (obj) {
@@ -516,19 +545,13 @@ QtObject {
                     Core.trimHeap();
                 });
                 settingsWin = obj;
+                Core.dispatch("umbriel.presentSettings", replacedId ? { excludeId: replacedId } : {});
             }
         } else {
             settingsWin.selectTab(t);
             settingsWin.raise();
             settingsWin.requestActivate();
-            const wins = (Core.umbriel && Core.umbriel.windows) ? Core.umbriel.windows : [];
-            for (let i = 0; i < wins.length; i++) {
-                const w = wins[i];
-                if (w && (String(w.title || "") === "expd Settings" || String(w.appId || "").toLowerCase() === "expd")) {
-                    Core.dispatch("umbriel.focusWindow", { id: w.id });
-                    break;
-                }
-            }
+            Core.dispatch("umbriel.presentSettings", {});
         }
     }
 

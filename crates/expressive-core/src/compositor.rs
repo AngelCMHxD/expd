@@ -174,6 +174,70 @@ impl CompositorHandle {
         }
     }
 
+    /// Ensures the `expd Settings` window is floating, centered (when transitioned from tiled),
+    /// raised above both tiled and floating windows, and focused.
+    /// Waits briefly for newly mapped windows to appear in the compositor snapshot, optionally
+    /// skipping a closing window ID (`exclude_id`) when recreating Settings on the active workspace.
+    pub fn present_settings_window(
+        &self,
+        rt: &tokio::runtime::Handle,
+        exclude_id: Option<String>,
+    ) {
+        let mut rx = self.state_rx.clone();
+        let exclude = exclude_id.filter(|s| !s.is_empty());
+        match &self.backend {
+            CompositorBackend::Umbriel => {
+                rt.spawn(async move {
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+                    let target = loop {
+                        if let Some(w) = find_settings_window(&rx.borrow(), exclude.as_deref()) {
+                            break Some((w.id.clone(), w.floating));
+                        }
+                        let now = tokio::time::Instant::now();
+                        if now >= deadline {
+                            break None;
+                        }
+                        match tokio::time::timeout(deadline - now, rx.changed()).await {
+                            Ok(Ok(())) => continue,
+                            _ => break None,
+                        }
+                    };
+                    if let Some((id, was_floating)) = target {
+                        if !was_floating {
+                            let _ = umbriel::toggle_window_floating(&id).await;
+                        }
+                        let _ = umbriel::focus_window(&id).await;
+                        if !was_floating {
+                            let _ = umbriel::center_window().await;
+                        }
+                    }
+                });
+            }
+            CompositorBackend::Wlroots(tx) => {
+                let tx = tx.clone();
+                rt.spawn(async move {
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(1000);
+                    let target = loop {
+                        if let Some(w) = find_settings_window(&rx.borrow(), exclude.as_deref()) {
+                            break Some(w.id.clone());
+                        }
+                        let now = tokio::time::Instant::now();
+                        if now >= deadline {
+                            break None;
+                        }
+                        match tokio::time::timeout(deadline - now, rx.changed()).await {
+                            Ok(Ok(())) => continue,
+                            _ => break None,
+                        }
+                    };
+                    if let Some(id) = target {
+                        let _ = tx.send(WlrootsCommand::FocusWindow(id));
+                    }
+                });
+            }
+        }
+    }
+
     pub fn close_window(&self, rt: &tokio::runtime::Handle, window_id: String) {
         match &self.backend {
             CompositorBackend::Umbriel => {
@@ -589,9 +653,39 @@ pub async fn terminate_app_processes(
     Ok(targets.len())
 }
 
+pub fn find_settings_window<'a>(
+    st: &'a UmbrielState,
+    exclude_id: Option<&str>,
+) -> Option<&'a umbriel::WindowInfo> {
+    st.windows.iter().find(|w| {
+        !w.id.is_empty()
+            && exclude_id.is_none_or(|ex| w.id != ex)
+            && (w.title == "expd Settings" || w.app_id.eq_ignore_ascii_case("expd"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_settings_window_matches_and_respects_exclude_id() {
+        let mut st = UmbrielState::default();
+        let mut w1 = make_test_window("w-old", false, false, "");
+        w1.app_id = "expd".to_string();
+        w1.title = "expd Settings".to_string();
+        let mut w2 = make_test_window("w-new", false, false, "");
+        w2.app_id = "expd".to_string();
+        w2.title = "expd Settings".to_string();
+        st.windows = vec![make_test_window("w-other", true, true, ""), w1, w2];
+
+        assert_eq!(find_settings_window(&st, None).map(|w| w.id.as_str()), Some("w-old"));
+        assert_eq!(
+            find_settings_window(&st, Some("w-old")).map(|w| w.id.as_str()),
+            Some("w-new")
+        );
+        assert!(find_settings_window(&UmbrielState::default(), None).is_none());
+    }
 
     #[test]
     fn protected_comms_block_session_daemons() {

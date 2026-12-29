@@ -1830,6 +1830,13 @@ pub extern "C" fn es_core_dispatch(
                 core.compositor.focus_window(h, id.to_string());
             }
         }
+        "umbriel.presentSettings" => {
+            let exclude_id = payload
+                .get("excludeId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            core.compositor.present_settings_window(h, exclude_id);
+        }
         "umbriel.closeWindow" => {
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
                 core.compositor.close_window(h, id.to_string());

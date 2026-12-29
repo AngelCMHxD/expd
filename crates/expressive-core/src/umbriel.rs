@@ -454,6 +454,31 @@ pub async fn focus_window(window_id: &str) -> anyhow::Result<()> {
     .await
 }
 
+pub async fn toggle_window_floating(window_id: &str) -> anyhow::Result<()> {
+    let payload = serde_json::json!({
+        "cmd": "action",
+        "action": "window-toggle-floating",
+        "window": window_id,
+    });
+    if send_action_payload(payload).await.is_ok() {
+        return Ok(());
+    }
+    let status = tokio::process::Command::new("umbriel")
+        .args(["msg", "window-toggle-floating", window_id])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await?;
+    if !status.success() {
+        anyhow::bail!("umbriel msg window-toggle-floating exited with {status}");
+    }
+    Ok(())
+}
+
+pub async fn center_window() -> anyhow::Result<()> {
+    send_action("window-center").await
+}
+
 pub async fn close_window(window_id: &str) -> anyhow::Result<()> {
     send_action_payload(serde_json::json!({
         "cmd": "action",
@@ -544,7 +569,8 @@ fn is_ignored_auxiliary_window(w: &WindowInfo) -> bool {
     if title_lo.starts_with("notificationtoasts_") {
         return true;
     }
-    if app_lo.contains("polkit")
+    if app_lo == "expd"
+        || app_lo.contains("polkit")
         || app_lo.contains("pinentry")
         || app_lo.contains("notification")
         || app_lo.contains("sharepicker")
