@@ -105,6 +105,7 @@ pub struct EsCore {
     compositor: Arc<CompositorHandle>,
     displays: Arc<DisplaysHandle>,
     updates: Arc<expressive_core::updater::UpdatesHandle>,
+    cursor_catalog: Arc<expressive_core::cursor_catalog::CursorCatalogHandle>,
     last_cycled: Arc<Mutex<HashMap<String, String>>>,
 }
 
@@ -752,10 +753,18 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         })
     };
 
+    let cursor_catalog_handle = {
+        let s = sink;
+        expressive_core::cursor_catalog::CursorCatalogHandle::new(move |v| {
+            s.emit("cursorCatalog", &v);
+        })
+    };
+
     // Emit initial palette, config, deps, and desktop catalog synchronously so QML Frame 1 is styled!
     sink.emit("palette", &palette_json(&Palette::load(cfg.appearance.dark_mode)));
     sink.emit("config", &config_json(&cfg));
     sink.emit("deps", &deps_json(""));
+    sink.emit("cursorCatalog", &cursor_catalog_handle.snapshot());
     {
         let comp_sink = sink.clone();
         rt.spawn(async move {
@@ -1781,6 +1790,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
         compositor: compositor_handle,
         displays: displays_handle,
         updates: updates_handle,
+        cursor_catalog: cursor_catalog_handle,
         last_cycled: Arc::new(Mutex::new(HashMap::new())),
     });
 
@@ -2689,6 +2699,46 @@ pub extern "C" fn es_core_dispatch(
         }
         "updates.check" => {
             core.updates.check_updates_async(true);
+        }
+        "cursor.catalogRefresh" => {
+            core.cursor_catalog.emit_refresh();
+        }
+        "cursor.install" => {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                core.cursor_catalog.install(h, id.trim().to_string());
+            }
+        }
+        "cursor.uninstall" => {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                let cfg_arc = Arc::clone(&core.cfg);
+                let sink = core.sink.clone();
+                core.cursor_catalog.uninstall(
+                    h,
+                    id.trim().to_string(),
+                    move |removed_id, still_installed_elsewhere| {
+                        if still_installed_elsewhere {
+                            return;
+                        }
+                        let mut reset_size = None;
+                        if let Ok(mut c) = cfg_arc.lock()
+                            && c.appearance.cursor_theme == removed_id
+                        {
+                            c.appearance.cursor_theme.clear();
+                            let sz = c.appearance.cursor_size.clamp(16, 64);
+                            let _ = c.save();
+                            sink.emit("config", &config_json(&c));
+                            reset_size = Some(sz);
+                        }
+                        if let Some(sz) = reset_size {
+                            expressive_core::system_theme::sync_cursor_theme("", sz);
+                            let _ =
+                                expressive_core::compositor_config::apply_compositor_cursor("", sz);
+                            let st = expressive_core::compositor_config::read_compositor_state();
+                            sink.emit("compositor", &st);
+                        }
+                    },
+                );
+            }
         }
         "updates.fetchForks" => {
             core.updates.fetch_forks_async();

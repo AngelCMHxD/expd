@@ -15,6 +15,18 @@ ColumnLayout {
     readonly property string currentCursorTheme: String(cfg.cursorTheme || "")
     readonly property int currentCursorSize: Math.max(16, Math.min(64, Math.round(Number(cfg.cursorSize || 24))))
     property var installedCursorThemes: Core.availableCursorThemes()
+    readonly property var cursorCatalog: Core.cursorCatalog || ({})
+    readonly property var cursorCatalogItems: (cursorCatalog && cursorCatalog.items && cursorCatalog.items.length !== undefined) ? cursorCatalog.items : []
+    readonly property bool cursorCatalogBusy: Boolean(cursorCatalog && cursorCatalog.busy)
+    readonly property string cursorCatalogBusyId: String((cursorCatalog && cursorCatalog.busyId) || "")
+    readonly property string cursorCatalogPhase: String((cursorCatalog && cursorCatalog.phase) || "")
+    readonly property real cursorCatalogProgress: Number((cursorCatalog && cursorCatalog.progress) || 0)
+    readonly property string cursorCatalogError: String((cursorCatalog && cursorCatalog.error) || "")
+    readonly property int _cursorCatalogRev: Number((cursorCatalog && cursorCatalog.revision) || 0)
+    property bool cursorCatalogOpen: false
+    on_CursorCatalogRevChanged: {
+        installedCursorThemes = Core.availableCursorThemes();
+    }
     onCurrentCursorSizeChanged: {
         if (cursorSizeSlider && !cursorSizeSlider.pressed) {
             cursorSizeSlider.value = currentCursorSize;
@@ -590,6 +602,341 @@ ColumnLayout {
             font.family: Theme.fontSans
             font.pixelSize: 10
             opacity: 0.85
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: Theme.alpha(Theme.outlineVariant, 0.25)
+        }
+
+        // Collapsible curated cursor catalog ("Get more cursors")
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text {
+                    text: "Get more cursors"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: root.cursorCatalogBusy
+                        ? (root.cursorCatalogPhase === "downloading"
+                            ? ("Downloading " + root.cursorCatalogBusyId + " (" + Math.round(root.cursorCatalogProgress * 100) + "%)…")
+                            : (root.cursorCatalogPhase === "extracting"
+                                ? ("Extracting " + root.cursorCatalogBusyId + "…")
+                                : ("Removing " + root.cursorCatalogBusyId + "…")))
+                        : "Download curated cursor themes into ~/.local/share/icons"
+                    color: root.cursorCatalogBusy ? Theme.primary : Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+            }
+
+            Rectangle {
+                Layout.preferredHeight: 28
+                Layout.preferredWidth: catalogToggleRow.implicitWidth + 18
+                radius: catalogToggleM.pressed ? 10 : 14
+                color: root.cursorCatalogOpen
+                    ? Theme.primaryContainer
+                    : (catalogToggleM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                border.width: root.cursorCatalogOpen ? 1 : 0
+                border.color: Theme.primary
+
+                RowLayout {
+                    id: catalogToggleRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Text {
+                        text: root.cursorCatalogOpen ? "Hide catalog" : "Browse (" + root.cursorCatalogItems.length + ")"
+                        color: root.cursorCatalogOpen ? Theme.fgPrimaryContainer : Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                    Text {
+                        text: root.cursorCatalogOpen ? "▴" : "▾"
+                        color: root.cursorCatalogOpen ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 10
+                    }
+                }
+
+                MouseArea {
+                    id: catalogToggleM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: Core.playSound("hover", 0)
+                    onClicked: {
+                        Core.playSound("settingsButton", 0);
+                        root.cursorCatalogOpen = !root.cursorCatalogOpen;
+                        if (root.cursorCatalogOpen) {
+                            Core.dispatch("cursor.catalogRefresh", {});
+                        }
+                    }
+                }
+            }
+        }
+
+        // Error banner if network/extraction fails
+        Rectangle {
+            visible: root.cursorCatalogError.length > 0 && (root.cursorCatalogOpen || root.cursorCatalogBusy)
+            Layout.fillWidth: true
+            implicitHeight: catalogErrTxt.implicitHeight + 14
+            radius: 10
+            color: Theme.alpha(Theme.error, 0.14)
+            border.width: 1
+            border.color: Theme.alpha(Theme.error, 0.55)
+
+            Text {
+                id: catalogErrTxt
+                anchors.fill: parent
+                anchors.margins: 7
+                wrapMode: Text.WordWrap
+                text: root.cursorCatalogError
+                color: Theme.error
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+            }
+        }
+
+        ColumnLayout {
+            visible: root.cursorCatalogOpen
+            Layout.fillWidth: true
+            spacing: 6
+
+            Repeater {
+                model: root.cursorCatalogItems
+                delegate: Rectangle {
+                    id: catItem
+                    required property var modelData
+                    readonly property string itemId: String(modelData.id || "")
+                    readonly property string itemName: String(modelData.name || itemId)
+                    readonly property string itemDesc: String(modelData.description || "")
+                    readonly property string itemTone: String(modelData.tone || "dark")
+                    readonly property bool isInstalled: Boolean(modelData.installed)
+                    readonly property bool isLocal: Boolean(modelData.installedLocal)
+                    readonly property bool isActive: root.currentCursorTheme === itemId
+                    readonly property bool isWorking: root.cursorCatalogBusy && root.cursorCatalogBusyId === itemId
+
+                    Layout.fillWidth: true
+                    implicitHeight: catItemCol.implicitHeight + 16
+                    radius: 12
+                    color: Theme.surfaceContainerHigh
+                    border.width: isActive ? 1.5 : 1
+                    border.color: isActive ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.3)
+
+                    ColumnLayout {
+                        id: catItemCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 8
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            // Visual dark/light tone indicator dot
+                            Rectangle {
+                                Layout.preferredWidth: 18
+                                Layout.preferredHeight: 18
+                                radius: 9
+                                color: catItem.itemTone === "light" ? "#F4F6FA" : "#181A20"
+                                border.width: 1.5
+                                border.color: catItem.itemTone === "light" ? "#2E3440" : "#D8DEE9"
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Text {
+                                    text: catItem.itemName
+                                    color: Theme.fgSurface
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: catItem.itemDesc
+                                    color: Theme.fgSurfaceVariant
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 10
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+
+                            // Working status pill
+                            Rectangle {
+                                visible: catItem.isWorking
+                                Layout.preferredHeight: 26
+                                Layout.preferredWidth: workLbl.implicitWidth + 16
+                                radius: 13
+                                color: Theme.primaryContainer
+                                Text {
+                                    id: workLbl
+                                    anchors.centerIn: parent
+                                    text: root.cursorCatalogPhase === "downloading"
+                                        ? (Math.round(root.cursorCatalogProgress * 100) + "%")
+                                        : (root.cursorCatalogPhase === "extracting" ? "Installing…" : "Removing…")
+                                    color: Theme.fgPrimaryContainer
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+
+                            // Apply / Active button when installed
+                            Rectangle {
+                                visible: !catItem.isWorking && catItem.isInstalled
+                                Layout.preferredHeight: 26
+                                Layout.preferredWidth: applyLbl.implicitWidth + 18
+                                radius: applyM.pressed ? 9 : 13
+                                color: catItem.isActive
+                                    ? Theme.primaryContainer
+                                    : (applyM.containsMouse ? Theme.primary : Theme.surfaceContainerHighest)
+                                border.width: catItem.isActive ? 1 : 0
+                                border.color: Theme.primary
+
+                                Text {
+                                    id: applyLbl
+                                    anchors.centerIn: parent
+                                    text: catItem.isActive ? "Active" : "Apply"
+                                    color: catItem.isActive
+                                        ? Theme.fgPrimaryContainer
+                                        : (applyM.containsMouse ? Theme.fgPrimary : Theme.fgSurface)
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
+                                }
+
+                                MouseArea {
+                                    id: applyM
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    enabled: !catItem.isActive
+                                    cursorShape: catItem.isActive ? Qt.ArrowCursor : Qt.PointingHandCursor
+                                    onEntered: if (!catItem.isActive) Core.playSound("hover", 0)
+                                    onClicked: {
+                                        Core.playSound("settingsButton", 0);
+                                        Core.dispatch("config.set", { cursorTheme: catItem.itemId });
+                                    }
+                                }
+                            }
+
+                            // Remove button (ONLY for locally installed themes in ~/.local/share/icons/)
+                            Rectangle {
+                                visible: !catItem.isWorking && catItem.isLocal
+                                Layout.preferredHeight: 26
+                                Layout.preferredWidth: rmLbl.implicitWidth + 16
+                                radius: rmM.pressed ? 9 : 13
+                                opacity: root.cursorCatalogBusy ? 0.45 : 1.0
+                                color: rmM.containsMouse ? Theme.alpha(Theme.error, 0.18) : "transparent"
+                                border.width: 1
+                                border.color: rmM.containsMouse ? Theme.error : Theme.alpha(Theme.outlineVariant, 0.45)
+
+                                Text {
+                                    id: rmLbl
+                                    anchors.centerIn: parent
+                                    text: "Remove"
+                                    color: rmM.containsMouse ? Theme.error : Theme.fgSurfaceVariant
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 10
+                                    font.weight: Font.Medium
+                                }
+
+                                MouseArea {
+                                    id: rmM
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    enabled: !root.cursorCatalogBusy
+                                    cursorShape: Qt.PointingHandCursor
+                                    onEntered: Core.playSound("hover", 0)
+                                    onClicked: {
+                                        Core.playSound("settingsButton", 0);
+                                        Core.dispatch("cursor.uninstall", { id: catItem.itemId });
+                                    }
+                                }
+                            }
+
+                            // Install button when not installed
+                            Rectangle {
+                                visible: !catItem.isWorking && !catItem.isInstalled
+                                Layout.preferredHeight: 26
+                                Layout.preferredWidth: instLbl.implicitWidth + 18
+                                radius: instM.pressed ? 9 : 13
+                                opacity: root.cursorCatalogBusy ? 0.45 : 1.0
+                                color: instM.containsMouse ? Theme.primary : Theme.primaryContainer
+
+                                Text {
+                                    id: instLbl
+                                    anchors.centerIn: parent
+                                    text: "Install"
+                                    color: instM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
+                                }
+
+                                MouseArea {
+                                    id: instM
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    enabled: !root.cursorCatalogBusy
+                                    cursorShape: Qt.PointingHandCursor
+                                    onEntered: Core.playSound("hover", 0)
+                                    onClicked: {
+                                        Core.playSound("settingsButton", 0);
+                                        Core.dispatch("cursor.install", { id: catItem.itemId });
+                                    }
+                                }
+                            }
+                        }
+
+                        // Download / install progress bar
+                        Rectangle {
+                            visible: catItem.isWorking
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 4
+                            radius: 2
+                            color: Theme.alpha(Theme.outlineVariant, 0.35)
+                            clip: true
+
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                radius: 2
+                                color: Theme.primary
+                                width: parent.width * Math.max(0.08, root.cursorCatalogPhase === "downloading" ? root.cursorCatalogProgress : 1.0)
+                                Behavior on width { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Downloaded directly from official GitHub Releases into ~/.local/share/icons/ (no sudo)."
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontSans
+                font.pixelSize: 10
+                opacity: 0.75
+            }
         }
     }
 

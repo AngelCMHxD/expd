@@ -43,6 +43,7 @@ class ShellBridge : public QObject
     Q_PROPERTY(QVariantMap lockState READ lockState NOTIFY lockStateChanged)
     Q_PROPERTY(QVariantMap plugins READ plugins NOTIFY pluginsChanged)
     Q_PROPERTY(QVariantMap pluginCatalog READ pluginCatalog NOTIFY pluginCatalogChanged)
+    Q_PROPERTY(QVariantMap cursorCatalog READ cursorCatalog NOTIFY cursorCatalogChanged)
     Q_PROPERTY(QVariantMap sounds READ sounds NOTIFY soundsChanged)
     Q_PROPERTY(int iconThemeRev READ iconThemeRev NOTIFY iconThemeRevChanged)
     Q_PROPERTY(QString systemIconTheme READ systemIconTheme CONSTANT)
@@ -91,6 +92,7 @@ public:
     QVariantMap lockState() const { return m_lockState; }
     QVariantMap plugins() const { return m_plugins; }
     QVariantMap pluginCatalog() const { return m_pluginCatalog; }
+    QVariantMap cursorCatalog() const { return m_cursorCatalog; }
     QVariantMap sounds() const { return m_sounds; }
     int iconThemeRev() const { return m_iconThemeRev; }
     QString systemIconTheme() const { return m_systemIconTheme; }
@@ -146,6 +148,7 @@ signals:
     void lockStateChanged();
     void pluginsChanged();
     void pluginCatalogChanged();
+    void cursorCatalogChanged();
     void soundsChanged();
     void iconThemeRevChanged();
 
@@ -210,6 +213,7 @@ private:
     QVariantMap m_lockState;
     QVariantMap m_plugins;
     QVariantMap m_pluginCatalog;
+    QVariantMap m_cursorCatalog;
     QVariantMap m_sounds;
     QImage m_frozenFrame;
     QRect m_virtualBounds;

@@ -8,6 +8,7 @@ pub mod clipboard;
 pub mod compositor;
 pub mod compositor_config;
 pub mod config;
+pub mod cursor_catalog;
 pub mod deps;
 pub mod desktop;
 pub mod emoji;
