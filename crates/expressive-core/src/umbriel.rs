@@ -438,6 +438,36 @@ pub async fn center_window() -> anyhow::Result<()> {
     send_action("window-center").await
 }
 
+pub async fn move_focused_window_to_workspace(workspace: &str) -> anyhow::Result<()> {
+    send_action_payload(serde_json::json!({
+        "cmd": "action",
+        "action": "window-move-to-workspace",
+        "workspace": workspace,
+    }))
+    .await
+}
+
+async fn wait_for_window_focus(
+    rx: &mut watch::Receiver<UmbrielState>,
+    window_id: &str,
+    timeout: std::time::Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if rx.borrow().focused_window_id() == window_id {
+            return true;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        match tokio::time::timeout(deadline - now, rx.changed()).await {
+            Ok(Ok(())) => continue,
+            _ => return false,
+        }
+    }
+}
+
 pub fn find_settings_window<'a>(
     st: &'a UmbrielState,
     exclude_id: Option<&str>,
@@ -449,19 +479,21 @@ pub fn find_settings_window<'a>(
     })
 }
 
-/// Ensures the `expd Settings` window is floating, centered (when transitioned from tiled),
-/// raised above both tiled and floating windows, and focused.
-/// Waits briefly for newly mapped windows to appear in the compositor snapshot, optionally
-/// skipping a closing window ID (`exclude_id`) when recreating Settings on the active workspace.
+/// Ensures the `expd Settings` window is focused and optionally moved to the target workspace.
+/// Only floats and centers on `initial_present` (creation) so user tiling/placement is preserved
+/// on re-focus. Verifies snapshot focus before sending unscoped Umbriel actions.
 pub async fn present_settings_window(
     mut rx: watch::Receiver<UmbrielState>,
     exclude_id: Option<String>,
+    initial_present: bool,
+    move_to_workspace: Option<String>,
 ) {
     let exclude = exclude_id.filter(|s| !s.is_empty());
+    let target_ws = move_to_workspace.filter(|s| !s.is_empty());
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
     let target = loop {
         if let Some(w) = find_settings_window(&rx.borrow(), exclude.as_deref()) {
-            break Some((w.id.clone(), w.floating));
+            break Some((w.id.clone(), w.floating, w.workspace.clone()));
         }
         let now = tokio::time::Instant::now();
         if now >= deadline {
@@ -472,12 +504,23 @@ pub async fn present_settings_window(
             _ => break None,
         }
     };
-    if let Some((id, was_floating)) = target {
-        if !was_floating {
+    if let Some((id, was_floating, cur_ws)) = target {
+        if let Some(ws) = target_ws.as_deref()
+            && cur_ws != ws
+        {
+            let _ = focus_window(&id).await;
+            if wait_for_window_focus(&mut rx, &id, std::time::Duration::from_millis(200)).await {
+                let _ = move_focused_window_to_workspace(ws).await;
+            }
+        }
+        if initial_present && !was_floating {
             let _ = toggle_window_floating(&id).await;
         }
         let _ = focus_window(&id).await;
-        if !was_floating {
+        if initial_present
+            && !was_floating
+            && wait_for_window_focus(&mut rx, &id, std::time::Duration::from_millis(200)).await
+        {
             let _ = center_window().await;
         }
     }

@@ -496,6 +496,21 @@ QtObject {
         captureFreezeTimer.restart();
     }
 
+    property double settingsOpeningMs: 0
+
+    function normalizeSettingsTab(tab) {
+        let t = (tab && String(tab).trim().length > 0) ? String(tab).trim() : "general";
+        const low = t.toLowerCase();
+        if (low === "bardock" || low === "bar" || low === "topbar") return "bar";
+        if (low === "dock" || low === "taskbar") return "dock";
+        if (low === "nightlight" || low === "night") return "nightLight";
+        if (low === "sound" || low === "sounds" || low === "audio") return "sounds";
+        if (low === "screenshot" || low === "screenshots") return "screenshots";
+        if (low === "template" || low === "templates") return "templates";
+        if (low === "umbriel" || low === "compositor") return "compositor";
+        return t;
+    }
+
     function findSettingsCompositorWindow() {
         const wins = (Core.umbriel && Core.umbriel.windows) ? Core.umbriel.windows : [];
         for (let i = 0; i < wins.length; i++) {
@@ -510,50 +525,46 @@ QtObject {
     function openSettings(tab) {
         closeOverlay();
         if (menuWin) menuWin.closeMenu();
-        let t = (tab && tab.length > 0) ? String(tab) : "general";
-        const low = t.toLowerCase();
-        if (low === "bardock" || low === "bar" || low === "topbar") t = "bar";
-        else if (low === "dock" || low === "taskbar") t = "dock";
-        else if (low === "nightlight" || low === "night") t = "nightLight";
-        else if (low === "sound" || low === "sounds" || low === "audio") t = "sounds";
-        else if (low === "screenshot" || low === "screenshots") t = "screenshots";
-        else if (low === "template" || low === "templates") t = "templates";
-        else if (low === "umbriel" || low === "compositor") t = "compositor";
+        const t = normalizeSettingsTab(tab);
 
-        // If Settings is already open on a different workspace (or its compositor window vanished),
-        // recreate it on the currently focused workspace instead of yanking the user away.
-        let replacedId = "";
         if (settingsWin) {
             const w = findSettingsCompositorWindow();
             const focusedWs = String((Core.umbriel && Core.umbriel.focusedWorkspaceId) || "");
             const onOtherWorkspace = Boolean(w && focusedWs && w.workspace && String(w.workspace) !== focusedWs);
-            if (!w || onOtherWorkspace) {
-                if (w && w.id) replacedId = String(w.id);
-                const old = settingsWin;
-                settingsWin = null;
-                old.destroy();
-            }
-        }
+            const openingInFlight = (Date.now() - shellRoot.settingsOpeningMs) < 1500;
 
-        if (!settingsWin) {
-            const obj = createLazy("components/SettingsWindow.qml", { activeTab: t });
-            if (obj) {
-                obj.requestOpenOverlay.connect(name => shellRoot.openOverlay(name));
-                obj.requestOpenQsPage.connect(page => shellRoot.openQsPage(page));
-                obj.requestCapture.connect(mode => shellRoot.openCapture(mode));
-                obj.closedDone.connect(() => {
-                    if (shellRoot.settingsWin === obj) shellRoot.settingsWin = null;
-                    obj.destroy();
-                    Core.trimHeap();
-                });
-                settingsWin = obj;
-                Core.dispatch("umbriel.presentSettings", replacedId ? { excludeId: replacedId } : {});
-            }
-        } else {
             settingsWin.selectTab(t);
             settingsWin.raise();
             settingsWin.requestActivate();
-            Core.dispatch("umbriel.presentSettings", {});
+
+            if (!w && !openingInFlight) {
+                // Compositor window genuinely disappeared after initial map grace window; recreate.
+                const old = settingsWin;
+                settingsWin = null;
+                old.destroy();
+            } else {
+                const payload = { initialPresent: false };
+                if (onOtherWorkspace && focusedWs) {
+                    payload.moveToWorkspace = focusedWs;
+                }
+                Core.dispatch("umbriel.presentSettings", payload);
+                return;
+            }
+        }
+
+        const obj = createLazy("components/SettingsWindow.qml", { activeTab: t });
+        if (obj) {
+            shellRoot.settingsOpeningMs = Date.now();
+            obj.requestOpenOverlay.connect(name => shellRoot.openOverlay(name));
+            obj.requestOpenQsPage.connect(page => shellRoot.openQsPage(page));
+            obj.requestCapture.connect(mode => shellRoot.openCapture(mode));
+            obj.closedDone.connect(() => {
+                if (shellRoot.settingsWin === obj) shellRoot.settingsWin = null;
+                obj.destroy();
+                Core.trimHeap();
+            });
+            settingsWin = obj;
+            Core.dispatch("umbriel.presentSettings", { initialPresent: true });
         }
     }
 
@@ -563,8 +574,11 @@ QtObject {
             const focusedWs = String((Core.umbriel && Core.umbriel.focusedWorkspaceId) || "");
             const onSameWorkspace = !w || !focusedWs || !w.workspace || String(w.workspace) === focusedWs;
             const isVisibleOnScreen = w ? Boolean(w.visible && !w.minimized) : Boolean(settingsWin.visible);
-            const isFocused = Boolean((w && w.active) || settingsWin.active);
-            if (isFocused && onSameWorkspace && isVisibleOnScreen) {
+            const isFocused = Boolean((w && w.active && w.focused) || settingsWin.active);
+            const hasRequestedTab = Boolean(tab && String(tab).trim().length > 0);
+            const normalizedTab = hasRequestedTab ? normalizeSettingsTab(tab) : "";
+            const tabMatches = !hasRequestedTab || String(settingsWin.activeTab || "") === normalizedTab;
+            if (isFocused && onSameWorkspace && isVisibleOnScreen && tabMatches) {
                 const obj = settingsWin;
                 settingsWin = null;
                 obj.destroy();
@@ -1164,7 +1178,7 @@ QtObject {
             } else if (cmd === "toggle session" || cmd === "session") {
                 shellRoot.toggleOverlay("session");
             } else if (cmd === "toggle settings" || cmd === "settings") {
-                shellRoot.toggleSettings("general");
+                shellRoot.toggleSettings("");
             } else if (cmd.startsWith("toggle settings ")) {
                 shellRoot.toggleSettings(cmd.slice("toggle settings ".length).trim());
             } else if (cmd.startsWith("settings ")) {

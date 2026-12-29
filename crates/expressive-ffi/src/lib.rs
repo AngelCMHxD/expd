@@ -1703,9 +1703,18 @@ fn es_core_dispatch_inner(
                 .get("excludeId")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            let initial_present = payload
+                .get("initialPresent")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let move_to_workspace = payload
+                .get("moveToWorkspace")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             let rx = core.umbriel_rx.clone();
             h.spawn(async move {
-                umbriel::present_settings_window(rx, exclude_id).await;
+                umbriel::present_settings_window(rx, exclude_id, initial_present, move_to_workspace)
+                    .await;
             });
         }
         "umbriel.closeWindow" => {
