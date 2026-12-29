@@ -194,6 +194,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "dockAllMonitors": c.dock.all_monitors,
         "dockGameMode": c.dock.game_mode,
         "dockSuppressApps": c.dock.suppress_apps,
+        "openWindowsInNewWorkspace": c.compositor.open_windows_in_new_workspace,
         "launchCounts": c.launcher.launch_counts,
         "fileSearchRoots": c.launcher.file_search_roots,
         "fileSearchIgnores": c.launcher.file_search_ignores,
@@ -651,7 +652,10 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
     let dark_mode = Arc::new(AtomicBool::new(cfg.appearance.dark_mode));
     let viz_enabled = Arc::new(AtomicBool::new(cfg.media.visualizer_enabled));
     let palette_rx = theme::spawn_palette_watcher(cfg.appearance.dark_mode);
-    let compositor_handle = Arc::new(CompositorHandle::spawn(&h));
+    let compositor_handle = Arc::new(CompositorHandle::spawn_with_options(
+        &h,
+        cfg.compositor.open_windows_in_new_workspace,
+    ));
     let is_umbriel = compositor_handle.capabilities.id == "umbriel";
     let mpris_handle = mpris::spawn_mpris(&h);
     let viz_handle = Arc::new(audio_viz::spawn_audio_visualizer());
@@ -2678,6 +2682,13 @@ pub extern "C" fn es_core_dispatch(
                 }
                 if let Some(v) = payload.get("dockGameMode").and_then(Value::as_bool) {
                     c.dock.game_mode = v;
+                }
+                if let Some(v) = payload
+                    .get("openWindowsInNewWorkspace")
+                    .and_then(Value::as_bool)
+                {
+                    c.compositor.open_windows_in_new_workspace = v;
+                    core.compositor.set_open_windows_in_new_workspace(v);
                 }
                 if let Some(arr) = payload.get("dockSuppressApps").and_then(Value::as_array) {
                     let mut list = Vec::new();

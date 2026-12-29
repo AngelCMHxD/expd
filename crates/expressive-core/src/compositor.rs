@@ -4,6 +4,8 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
@@ -29,6 +31,7 @@ pub struct CompositorHandle {
     pub state_rx: watch::Receiver<UmbrielState>,
     pub capabilities: CompositorCapabilities,
     backend: CompositorBackend,
+    auto_new_workspace: Arc<AtomicBool>,
 }
 
 pub fn is_umbriel_active() -> bool {
@@ -91,9 +94,22 @@ fn detect_wlroots_identity() -> (String, String) {
 
 impl CompositorHandle {
     pub fn spawn(rt: &tokio::runtime::Handle) -> Self {
+        Self::spawn_with_options(rt, false)
+    }
+
+    pub fn spawn_with_options(
+        rt: &tokio::runtime::Handle,
+        open_windows_in_new_workspace: bool,
+    ) -> Self {
+        let auto_new_workspace = Arc::new(AtomicBool::new(open_windows_in_new_workspace));
         if is_umbriel_active() {
             info!("compositor: detected Umbriel session; using native Umbriel IPC backend");
             let state_rx = umbriel::spawn_umbriel_watcher(rt);
+            umbriel::spawn_auto_new_workspace_task(
+                rt,
+                state_rx.clone(),
+                Arc::clone(&auto_new_workspace),
+            );
             Self {
                 state_rx,
                 capabilities: CompositorCapabilities {
@@ -105,6 +121,7 @@ impl CompositorHandle {
                     supports_workspaces: true,
                 },
                 backend: CompositorBackend::Umbriel,
+                auto_new_workspace,
             }
         } else {
             let (id, name) = detect_wlroots_identity();
@@ -124,8 +141,13 @@ impl CompositorHandle {
                     supports_workspaces: true,
                 },
                 backend: CompositorBackend::Wlroots(wl.cmd_tx),
+                auto_new_workspace,
             }
         }
+    }
+
+    pub fn set_open_windows_in_new_workspace(&self, enabled: bool) {
+        self.auto_new_workspace.store(enabled, Ordering::Relaxed);
     }
 
     pub fn focus_window(&self, rt: &tokio::runtime::Handle, window_id: String) {
@@ -572,10 +594,13 @@ mod tests {
             fullscreen: false,
             windowed_fullscreen: false,
             floating: false,
+            pinned: false,
             minimized: false,
             tab_hidden: false,
             xwayland: false,
             content_type: String::new(),
+            parent: String::new(),
+            xdg_tag: String::new(),
             x: 0.0,
             y: 0.0,
             w: 800.0,

@@ -109,6 +109,7 @@ ColumnLayout {
         "autostart":    ["startup", "boot", "launch", "command"],
         "focus":        ["hover", "sloppy", "follows", "raise"],
         "overview":     ["workspace", "hot", "corner", "zoom", "spread"],
+        "workspace":    ["window", "empty", "new", "auto", "open"],
         "tiling":       ["layout", "scrolling", "dwindle", "master", "stacking"]
     })
 
@@ -1223,6 +1224,13 @@ ColumnLayout {
                 options: [{ id: "column", label: "Column" }, { id: "edges", label: "Edges" }]
                 currentValue: root.val("layout", "client_maximize", "column")
                 onSelected: v => root.setKey("layout", "client_maximize", v)
+            }
+            ToggleRow {
+                visible: root.isUmbriel && rowMatches
+                label: "Open new windows in empty workspace"
+                subtitle: "Automatically move newly opened tiled windows to a fresh empty workspace on the same monitor"
+                checked: Boolean(Core.config && Core.config.openWindowsInNewWorkspace)
+                onToggled: v => Core.dispatch("config.set", { openWindowsInNewWorkspace: v })
             }
         }
 

@@ -20,6 +20,14 @@ pub struct ShellConfig {
     pub plugins: PluginsConfig,
     pub sounds: SoundsConfig,
     pub updates: UpdatesConfig,
+    pub compositor: CompositorShellConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompositorShellConfig {
+    /// Automatically move newly opened tiled windows to a fresh empty workspace on the same output (Umbriel).
+    pub open_windows_in_new_workspace: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -515,6 +523,7 @@ impl Default for ShellConfig {
             plugins: PluginsConfig::default(),
             sounds: SoundsConfig::default(),
             updates: UpdatesConfig::default(),
+            compositor: CompositorShellConfig::default(),
         }
     }
 }

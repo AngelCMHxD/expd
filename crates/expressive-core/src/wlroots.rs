@@ -212,10 +212,13 @@ impl WlrootsApp {
                 fullscreen: t.fullscreen,
                 windowed_fullscreen: false,
                 floating: false,
+                pinned: false,
                 minimized: t.minimized,
                 tab_hidden: false,
                 xwayland: false,
                 content_type: String::new(),
+                parent: String::new(),
+                xdg_tag: String::new(),
                 x: 0.0,
                 y: 0.0,
                 w: 0.0,
@@ -258,6 +261,8 @@ impl WlrootsApp {
             overview_open: false,
             keyboard_layouts: Vec::new(),
             current_keyboard_layout_index: 0,
+            connection_epoch: 1,
+            synced: true,
         }
     }
 
