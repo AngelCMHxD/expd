@@ -154,6 +154,14 @@ int main(int argc, char *argv[])
         }
     }
 
+    // Default to Qt Quick's basic render loop on Wayland: QSGThreadedRenderLoop
+    // spawns one QSGRenderThread per LayerWindow and can deadlock the GUI thread
+    // in QWaitCondition::wait() during expose / VT-switch / LockScreen teardown
+    // (especially on NVIDIA EGL). Respect any explicit QSG_RENDER_LOOP override.
+    if (qEnvironmentVariableIsEmpty("QSG_RENDER_LOOP")) {
+        qputenv("QSG_RENDER_LOOP", "basic");
+    }
+
     QLoggingCategory::setFilterRules(QStringLiteral("qt.gui.imageio.warning=false"));
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     QGuiApplication app(argc, argv);
