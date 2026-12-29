@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
@@ -1032,6 +1032,135 @@ impl UpdatesHandle {
         true
     }
 
+    fn run_cargo_progress_build(&self, repo: &Path, jobs: &str) -> bool {
+        self.update_state(|st| {
+            st.stage = "compiling".into();
+            st.progress = 0.25;
+            st.status_text = "Compiling Rust core (shell stays active)…".into();
+            st.detail_text = "Starting Cargo release build…".into();
+        });
+
+        let mut cmd = Command::new("nice");
+        cmd.args([
+            "-n",
+            "15",
+            "ionice",
+            "-c",
+            "3",
+            "cargo",
+            "build",
+            "--release",
+            "-p",
+            "expressive-ffi",
+            "-j",
+            jobs,
+        ])
+        .current_dir(repo)
+        .env("CARGO_TERM_COLOR", "never")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+        let child = cmd.spawn().or_else(|_| {
+            Command::new("cargo")
+                .args([
+                    "build",
+                    "--release",
+                    "-p",
+                    "expressive-ffi",
+                    "-j",
+                    jobs,
+                ])
+                .current_dir(repo)
+                .env("CARGO_TERM_COLOR", "never")
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+        });
+
+        let Ok(mut child) = child else {
+            return false;
+        };
+
+        let done = Arc::new(AtomicBool::new(false));
+        let current_label = Arc::new(Mutex::new(String::from("Compiling Rust crates")));
+        let started_at = Instant::now();
+
+        let ticker_done = Arc::clone(&done);
+        let ticker_label = Arc::clone(&current_label);
+        let ticker_state = Arc::clone(&self.state_lock);
+        let ticker_tx = self.state_tx.clone();
+        let ticker_handle = std::thread::spawn(move || {
+            while !ticker_done.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(900));
+                if ticker_done.load(Ordering::Relaxed) {
+                    break;
+                }
+                let elapsed = started_at.elapsed().as_secs();
+                let label = ticker_label
+                    .lock()
+                    .ok()
+                    .map(|g| g.clone())
+                    .unwrap_or_else(|| "Compiling Rust crates".to_string());
+                let ceiling = cargo_phase_ceiling(&label);
+                if let Ok(mut st) = ticker_state.lock() {
+                    if st.progress < ceiling {
+                        st.progress = (st.progress + (ceiling - st.progress) * 0.08).min(ceiling);
+                    }
+                    st.detail_text = format!("{label} ({elapsed}s)");
+                    let _ = ticker_tx.send(st.clone());
+                }
+            }
+        });
+
+        if let Some(err_pipe) = child.stderr.take() {
+            let reader = BufReader::new(err_pipe);
+            let mut crates_compiled: usize = 0;
+            for line in reader.lines().map_while(Result::ok) {
+                let t = line.trim();
+                if t.starts_with("Compiling ")
+                    || t.starts_with("Checking ")
+                    || t.starts_with("Updating ")
+                    || t.starts_with("Downloading ")
+                    || t.starts_with("Finished ")
+                {
+                    if t.starts_with("Compiling ") {
+                        crates_compiled += 1;
+                    }
+                    if let Ok(mut lbl) = current_label.lock() {
+                        *lbl = t.to_string();
+                    }
+                    let elapsed = started_at.elapsed().as_secs();
+                    self.update_state(|st| {
+                        st.progress = compute_cargo_progress(st.progress, crates_compiled, t);
+                        if t.starts_with("Compiling ") {
+                            st.status_text = format!("Compiling Rust core ({crates_compiled} crate{})…", if crates_compiled == 1 { "" } else { "s" });
+                        } else if t.starts_with("Downloading ") {
+                            st.status_text = "Downloading Rust dependencies…".into();
+                        } else if t.starts_with("Finished ") {
+                            st.status_text = "Rust core built — compiling Qt host…".into();
+                        }
+                        st.detail_text = if elapsed > 0 && !t.starts_with("Finished ") {
+                            format!("{t} ({elapsed}s)")
+                        } else {
+                            t.to_string()
+                        };
+                    });
+                }
+            }
+        }
+
+        done.store(true, Ordering::Relaxed);
+        let _ = ticker_handle.join();
+        let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+        if ok {
+            self.update_state(|st| {
+                st.progress = st.progress.max(0.80);
+                st.status_text = "Compiling Qt host & linking expd…".into();
+            });
+        }
+        ok
+    }
+
     fn run_progress_build(&self, repo: &Path, build_dir: &Path) -> bool {
         let jobs = std::thread::available_parallelism()
             .map(|n| n.get().to_string())
@@ -1056,12 +1185,11 @@ impl UpdatesHandle {
             }
         }
 
-        self.update_state(|st| {
-            st.stage = "compiling".into();
-            st.progress = 0.25;
-            st.status_text = "Compiling expd (shell stays active)…".into();
-            st.detail_text = "Starting incremental build…".into();
-        });
+        // Run Cargo directly first so output streams live (Ninja otherwise buffers
+        // the entire Rust build until completion), covering progress 0.25 -> 0.80.
+        if !self.run_cargo_progress_build(repo, &jobs) {
+            return false;
+        }
 
         let mut cmd = Command::new("nice");
         cmd.args([
@@ -1100,17 +1228,9 @@ impl UpdatesHandle {
                 let reader = BufReader::new(err_pipe);
                 for line in reader.lines().map_while(Result::ok) {
                     let t = line.trim();
-                    if t.starts_with("Compiling ")
-                        || t.starts_with("Building ")
-                        || t.starts_with("Finished ")
-                    {
-                        if let Ok(mut st) = state_lock.lock() {
-                            st.detail_text = t.to_string();
-                            if st.progress < 0.70 {
-                                st.progress = (st.progress + 0.015).min(0.70);
-                            }
-                            let _ = state_tx.send(st.clone());
-                        }
+                    if !t.is_empty() && t.len() < 140 && let Ok(mut st) = state_lock.lock() {
+                        st.detail_text = t.to_string();
+                        let _ = state_tx.send(st.clone());
                     }
                 }
             })
@@ -1123,8 +1243,8 @@ impl UpdatesHandle {
                 if let Some((cur, total)) = parse_ninja_step(t) {
                     let frac = (cur as f64 / total.max(1) as f64).clamp(0.0, 1.0);
                     self.update_state(|st| {
-                        st.progress = 0.25 + 0.72 * frac;
-                        st.status_text = format!("Compiling expd ({cur}/{total})…");
+                        st.progress = st.progress.max(0.80 + 0.17 * frac);
+                        st.status_text = format!("Compiling Qt host ({cur}/{total})…");
                         st.detail_text = t.to_string();
                     });
                 } else if t.starts_with('[') && t.contains('%') {
@@ -1133,8 +1253,8 @@ impl UpdatesHandle {
                         && let Ok(pct) = t[1..pct_end].trim().parse::<f64>()
                     {
                         self.update_state(|st| {
-                            st.progress = 0.25 + 0.72 * (pct / 100.0).clamp(0.0, 1.0);
-                            st.status_text = format!("Compiling expd ({pct:.0}%)…");
+                            st.progress = st.progress.max(0.80 + 0.17 * (pct / 100.0).clamp(0.0, 1.0));
+                            st.status_text = format!("Compiling Qt host ({pct:.0}%)…");
                             st.detail_text = t.to_string();
                         });
                     }
@@ -1580,6 +1700,36 @@ fn restart_self(exe: &Path) {
     let _ = cmd.spawn();
 }
 
+fn cargo_phase_ceiling(current_label: &str) -> f64 {
+    if current_label.contains("expressive-ffi") {
+        0.79
+    } else if current_label.contains("expressive-core") {
+        0.70
+    } else if current_label.starts_with("Downloading ") || current_label.starts_with("Updating ") {
+        0.32
+    } else {
+        0.54
+    }
+}
+
+fn compute_cargo_progress(cur: f64, crates_compiled: usize, line: &str) -> f64 {
+    let target = if line.starts_with("Finished ") {
+        0.80
+    } else if line.contains("expressive-ffi") {
+        0.72
+    } else if line.contains("expressive-core") {
+        0.55
+    } else if line.starts_with("Compiling ") {
+        let n = crates_compiled as f64;
+        0.25 + 0.30 * (1.0 - (-n / 45.0).exp())
+    } else if line.starts_with("Downloading ") || line.starts_with("Updating ") {
+        (cur + 0.01).min(0.32)
+    } else {
+        cur
+    };
+    cur.max(target).min(0.80)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1605,6 +1755,21 @@ mod tests {
     fn parses_ninja_progress_steps() {
         assert_eq!(parse_ninja_step("[12/34] Building CXX object foo.o"), Some((12, 34)));
         assert_eq!(parse_ninja_step("Compiling expressive-core"), None);
+    }
+
+    #[test]
+    fn cargo_progress_advances_monotonically_across_phases() {
+        let p1 = compute_cargo_progress(0.25, 1, "Compiling serde v1.0.0");
+        let p2 = compute_cargo_progress(p1, 20, "Compiling tokio v1.40.0");
+        let p3 = compute_cargo_progress(p2, 21, "Compiling expressive-core v2.0.0");
+        let p4 = compute_cargo_progress(p3, 22, "Compiling expressive-ffi v2.0.0");
+        let p5 = compute_cargo_progress(p4, 22, "Finished `release` profile");
+        assert!(p1 > 0.25 && p2 > p1);
+        assert!(p3 >= 0.55 && p3 > p2);
+        assert!(p4 >= 0.72 && p4 > p3);
+        assert!((p5 - 0.80).abs() < f64::EPSILON);
+        assert!(cargo_phase_ceiling("Compiling expressive-core v2.0.0") < 0.72);
+        assert!(cargo_phase_ceiling("Compiling expressive-ffi v2.0.0") < 0.80);
     }
 
     #[test]
