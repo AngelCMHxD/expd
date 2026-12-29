@@ -508,6 +508,8 @@ Window {
         }
     }
 
+    Component.onCompleted: Qt.callLater(win.ensureActiveTabVisible)
+
     Item {
         anchors.fill: parent
         focus: true
