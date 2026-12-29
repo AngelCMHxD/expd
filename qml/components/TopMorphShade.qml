@@ -11,6 +11,7 @@ LayerWindow {
 
     property string activeShade: ""
     property string qsInitialPage: ""
+    readonly property string qsActivePage: qsContent.activePage
     property real mediaVolumeAnchorX: -1
     property var pluginPopupSpec: null
     property bool dockAlways: (Core.config && Core.config.dockMode === "always")

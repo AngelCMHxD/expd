@@ -1681,7 +1681,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                         } else {
                             match cmd.as_str() {
                                 "help" => {
-                                    "usage: expd <toggle|launcher|wallpapers|session|settings|qs|close|close-or-hide|screenshot|record|stop-record|colorpicker|clipboard|emoji|lock|dock|dock-mode|game-mode|widgets|widgets-edit|plugin|stats|test-notification|test-polkit|quit|help|completions>\n".to_string()
+                                    "usage: expd <toggle|launcher|wallpapers|session|settings|qs|sysmon|close|close-or-hide|screenshot|record|stop-record|colorpicker|clipboard|emoji|lock|dock|dock-mode|game-mode|widgets|widgets-edit|plugin|stats|test-notification|test-polkit|quit|help|completions>\n".to_string()
                                 }
                                 "close-or-hide" => {
                                     comp_c.close_or_hide_focused(&tokio::runtime::Handle::current());

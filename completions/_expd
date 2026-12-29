@@ -45,6 +45,7 @@ _expd() {
         'session:Toggle the power & session menu'
         'settings:Toggle Settings or open a tab'
         'qs:Open a Quick Settings subpage'
+        'sysmon:Toggle the System Monitor subpage'
         'close:Close active overlay, menu, or capture UI'
         'close-or-hide:Hide focused scratchpad window, or close focused window'
         'screenshot:Open screenshot capture overlay'
@@ -81,7 +82,7 @@ _expd() {
     case "${words[2]}" in
         toggle)
             local -a targets=(
-                qs quicksettings calendar media keyboard notifications notifs
+                qs quicksettings sysmon calendar media keyboard notifications notifs
                 launcher wallpapers session settings screenshot record
                 colorpicker clipboard emoji dock widgets
             )
