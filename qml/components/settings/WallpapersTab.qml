@@ -300,6 +300,13 @@ ColumnLayout {
                 Text { anchors.centerIn: parent; text: "Save"; color: wpSvM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.DemiBold }
                 MouseArea { id: wpSvM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("config.set", { wallpaperDir: wpDirIn.text }) }
             }
+            Rectangle {
+                Layout.preferredHeight: 34; Layout.preferredWidth: 34; radius: 10
+                color: wpOpenDirM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                VectorIcon { anchors.centerIn: parent; name: "folder"; iconSize: 15; color: Theme.fgSurface }
+                MouseArea { id: wpOpenDirM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("wallpaper.openDir", {}) }
+            }
         }
     }
 

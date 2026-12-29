@@ -1152,6 +1152,35 @@ Item {
         ctx.fill();
     }
 
+    function drawFolder(ctx, fg) {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.35;
+
+        function traceFolder() {
+            ctx.beginPath();
+            ctx.moveTo(-5.8, -3.5);
+            ctx.quadraticCurveTo(-5.8, -4.7, -4.6, -4.7);
+            ctx.lineTo(-1.4, -4.7);
+            ctx.lineTo(0.0, -3.2);
+            ctx.lineTo(4.6, -3.2);
+            ctx.quadraticCurveTo(5.8, -3.2, 5.8, -2.0);
+            ctx.lineTo(5.8, 3.6);
+            ctx.quadraticCurveTo(5.8, 4.8, 4.6, 4.8);
+            ctx.lineTo(-4.6, 4.8);
+            ctx.quadraticCurveTo(-5.8, 4.8, -5.8, 3.6);
+            ctx.closePath();
+        }
+
+        ctx.fillStyle = rgba(fg, 0.16);
+        traceFolder();
+        ctx.fill();
+
+        ctx.strokeStyle = rgba(fg, 0.90);
+        traceFolder();
+        ctx.stroke();
+    }
+
     function drawSounds(ctx, fg, accent, enabled) {
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
@@ -1257,6 +1286,7 @@ Item {
             else if (n === "power") iconRoot.drawPower(ctx, iconRoot.color);
             else if (n === "arrowLeft") iconRoot.drawArrowLeft(ctx, iconRoot.color);
             else if (n === "refresh") iconRoot.drawRefresh(ctx, iconRoot.color);
+            else if (n === "folder") iconRoot.drawFolder(ctx, iconRoot.color);
             else if (n === "chevronRight") iconRoot.drawChevronRight(ctx, iconRoot.color);
             else if (n === "chevronDown") iconRoot.drawChevronDown(ctx, iconRoot.color);
             else if (n === "close") iconRoot.drawClose(ctx, iconRoot.color);

@@ -301,6 +301,7 @@ LayerWindow {
                     transform: Translate { x: botWin.slideXFor("wallpapers", contentHost.width) }
                     active: botWin.activeOverlay === "wallpapers"
                     onRequestClose: botWin.requestClose()
+                    onRequestOpenSettings: tab => botWin.requestOpenSettings(tab)
                 }
 
                 SessionOverlayContent {

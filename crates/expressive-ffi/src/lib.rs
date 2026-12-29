@@ -1363,6 +1363,7 @@ pub extern "C" fn es_core_start(cb: EsEventCallback, user_data: *mut c_void) -> 
                 s.emit(
                     "wallpaper",
                     &json!({
+                        "dir": st.dir,
                         "current": st.current,
                         "wallpapers": st.wallpapers,
                         "hasAwww": st.has_awww,
@@ -4736,6 +4737,13 @@ pub extern "C" fn es_core_dispatch(
 
         // Wallpaper
         "wallpaper.refresh" => core.wallpaper.refresh_list(),
+        "wallpaper.openDir" => {
+            let dir = core.wallpaper.snapshot().dir;
+            if !dir.is_empty() {
+                let _ = std::fs::create_dir_all(&dir);
+                desktop::open_url(&dir);
+            }
+        }
         "wallpaper.apply" => {
             if let Some(p) = payload.get("path").and_then(Value::as_str) {
                 let dark = core.dark_mode.load(Ordering::Relaxed);

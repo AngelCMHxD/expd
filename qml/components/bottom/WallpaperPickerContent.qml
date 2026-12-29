@@ -10,6 +10,7 @@ Item {
 
     property bool active: false
     signal requestClose()
+    signal requestOpenSettings(string tab)
 
     readonly property var wp: Core.wallpaper || ({})
     readonly property string currentPath: String(wp.current || "")
@@ -19,6 +20,75 @@ Item {
     readonly property bool animate: wp.animate !== undefined ? Boolean(wp.animate) : true
     readonly property bool autoRotate: Boolean(wp.autoRotate)
 
+    // In-card floating context menu (right-click on a wallpaper or empty picker space)
+    property bool menuOpen: false
+    property real menuAnchorX: 0
+    property real menuAnchorY: 0
+    property var menuItems: []
+
+    onActiveChanged: {
+        if (!active) closeContextMenu();
+    }
+
+    function closeContextMenu() {
+        menuOpen = false;
+    }
+
+    function openContextMenu(px, py, items) {
+        menuAnchorX = px;
+        menuAnchorY = py;
+        menuItems = items || [];
+        menuOpen = true;
+    }
+
+    function openTileContextMenu(item, mouseX, mouseY, path, isCurrent) {
+        const pt = item.mapToItem(wpPicker, mouseX, mouseY);
+        const items = [];
+        if (!isCurrent) {
+            items.push({ id: "apply", label: "Set as wallpaper", glyph: "󰸉", path: path });
+        }
+        items.push({ id: "openItemFolder", label: "Show in folder", glyph: "󰉋", path: path });
+        items.push({ id: "copyPath", label: "Copy file path", glyph: "󰆏", path: path });
+        items.push({ isSeparator: true });
+        items.push({ id: "openDir", label: "Open wallpapers folder", glyph: "󰝰" });
+        items.push({ id: "settings", label: "Wallpaper settings", glyph: "󰒓" });
+        openContextMenu(pt.x, pt.y, items);
+    }
+
+    function openBgContextMenu(px, py) {
+        const items = [
+            { id: "openDir", label: "Open wallpapers folder", glyph: "󰝰" },
+            { id: "refresh", label: "Refresh list", glyph: "󰑐" },
+            { id: "random", label: "Shuffle wallpaper", glyph: "󰒝" },
+            { isSeparator: true },
+            { id: "settings", label: "Wallpaper settings", glyph: "󰒓" }
+        ];
+        openContextMenu(px, py, items);
+    }
+
+    function triggerMenuAction(entry) {
+        if (!entry) return;
+        closeContextMenu();
+        Core.playSound("tileClick", 0);
+        if (entry.id === "apply" && entry.path) {
+            Core.dispatch("wallpaper.apply", { path: entry.path });
+        } else if (entry.id === "openItemFolder" && entry.path) {
+            Core.dispatch("files.openFolder", { path: entry.path });
+            wpPicker.requestClose();
+        } else if (entry.id === "copyPath" && entry.path) {
+            Core.dispatch("clipboard.copyText", { text: entry.path });
+        } else if (entry.id === "openDir") {
+            Core.dispatch("wallpaper.openDir", {});
+            wpPicker.requestClose();
+        } else if (entry.id === "refresh") {
+            Core.dispatch("wallpaper.refresh", {});
+        } else if (entry.id === "random") {
+            Core.dispatch("wallpaper.random", {});
+        } else if (entry.id === "settings") {
+            wpPicker.requestOpenSettings("wallpapers");
+        }
+    }
+
     function focusView() {
         grid.forceActiveFocus();
     }
@@ -27,6 +97,16 @@ Item {
         if (!path) return "";
         const slash = path.lastIndexOf("/");
         return slash >= 0 ? path.slice(slash + 1) : path;
+    }
+
+    // Background right-click opens picker menu instead of closing the bottom shade
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.RightButton
+        onClicked: mouse => {
+            Core.playSound("tileClick", 0);
+            wpPicker.openBgContextMenu(mouse.x, mouse.y);
+        }
     }
 
     ColumnLayout {
@@ -152,6 +232,47 @@ Item {
                 }
             }
 
+            // Open wallpapers folder button
+            Rectangle {
+                Layout.preferredHeight: 30
+                Layout.preferredWidth: dirRow.implicitWidth + 18
+                radius: 15
+                color: dirM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                RowLayout {
+                    id: dirRow
+                    anchors.centerIn: parent
+                    spacing: 6
+
+                    VectorIcon {
+                        name: "folder"
+                        iconSize: 13
+                        color: Theme.fgSurface
+                    }
+                    Text {
+                        text: "Folder"
+                        color: Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                }
+
+                MouseArea {
+                    id: dirM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: Core.playSound("hover", 0)
+                    onClicked: {
+                        Core.playSound("tileClick", 0);
+                        Core.dispatch("wallpaper.openDir", {});
+                        wpPicker.requestClose();
+                    }
+                }
+            }
+
             // Refresh button
             Rectangle {
                 Layout.preferredWidth: 30
@@ -199,7 +320,17 @@ Item {
 
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                Keys.onEscapePressed: wpPicker.requestClose()
+                onContentYChanged: {
+                    if (wpPicker.menuOpen) wpPicker.closeContextMenu();
+                }
+
+                Keys.onEscapePressed: {
+                    if (wpPicker.menuOpen) {
+                        wpPicker.closeContextMenu();
+                    } else {
+                        wpPicker.requestClose();
+                    }
+                }
 
                 delegate: Item {
                     id: thumbCell
@@ -318,11 +449,23 @@ Item {
                             id: tM
                             anchors.fill: parent
                             hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
                             cursorShape: Qt.PointingHandCursor
                             onEntered: Core.playSound("hover", 0)
-                            onClicked: {
+                            onClicked: mouse => {
                                 Core.playSound("tileClick", 0);
-                                Core.dispatch("wallpaper.apply", { path: thumbCell.modelData });
+                                if (mouse.button === Qt.RightButton) {
+                                    wpPicker.openTileContextMenu(
+                                        tM,
+                                        mouse.x,
+                                        mouse.y,
+                                        thumbCell.modelData,
+                                        thumbCell.isCurrent
+                                    );
+                                } else {
+                                    wpPicker.closeContextMenu();
+                                    Core.dispatch("wallpaper.apply", { path: thumbCell.modelData });
+                                }
                             }
                         }
                     }
@@ -355,6 +498,162 @@ Item {
                     color: Theme.alpha(Theme.fgSurfaceVariant, 0.7)
                     font.family: Theme.fontMono
                     font.pixelSize: 11
+                }
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 4
+                    Layout.preferredHeight: 30
+                    Layout.preferredWidth: emptyDirRow.implicitWidth + 22
+                    radius: 15
+                    color: emptyDirM.containsMouse ? Theme.primary : Theme.primaryContainer
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                    RowLayout {
+                        id: emptyDirRow
+                        anchors.centerIn: parent
+                        spacing: 6
+
+                        VectorIcon {
+                            name: "folder"
+                            iconSize: 13
+                            color: emptyDirM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                        }
+                        Text {
+                            text: "Open folder"
+                            color: emptyDirM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    MouseArea {
+                        id: emptyDirM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onEntered: Core.playSound("hover", 0)
+                        onClicked: {
+                            Core.playSound("tileClick", 0);
+                            Core.dispatch("wallpaper.openDir", {});
+                            wpPicker.requestClose();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── In-card Floating Context Menu ──
+    Item {
+        id: wpMenuOverlay
+        anchors.fill: parent
+        z: 100
+        visible: wpPicker.menuOpen
+
+        // Click outside the menu dismisses only the menu (keeps wallpaper picker open)
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onClicked: wpPicker.closeContextMenu()
+        }
+
+        readonly property real menuW: 214
+        readonly property real menuH: Math.max(40, wpMenuCol.implicitHeight + 12)
+        readonly property bool openLeft: (wpPicker.menuAnchorX + menuW + 10) > wpPicker.width
+        readonly property bool openUp: (wpPicker.menuAnchorY + menuH + 10) > wpPicker.height
+
+        Rectangle {
+            id: wpMenuCard
+            x: Math.max(10, Math.min(wpPicker.width - width - 10,
+                wpMenuOverlay.openLeft ? (wpPicker.menuAnchorX - width) : wpPicker.menuAnchorX))
+            y: Math.max(10, Math.min(wpPicker.height - height - 10,
+                wpMenuOverlay.openUp ? (wpPicker.menuAnchorY - height) : wpPicker.menuAnchorY))
+            width: wpMenuOverlay.menuW
+            height: wpMenuOverlay.menuH
+            radius: 16
+            color: Theme.glassSurfaceHigh
+            border.width: 1
+            border.color: Theme.glassBorder
+            clip: true
+
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.AllButtons
+            }
+
+            ColumnLayout {
+                id: wpMenuCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 6
+                spacing: 2
+
+                Repeater {
+                    model: wpPicker.menuItems
+                    delegate: Item {
+                        id: mRow
+                        required property var modelData
+                        readonly property bool isSep: Boolean(modelData.isSeparator)
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: isSep ? 9 : 32
+
+                        Rectangle {
+                            visible: mRow.isSep
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            height: 1
+                            color: Theme.glassBorder
+                        }
+
+                        Rectangle {
+                            visible: !mRow.isSep
+                            anchors.fill: parent
+                            radius: 10
+                            color: mRowM.containsMouse
+                                ? Theme.surfaceContainerHighest
+                                : Theme.alpha(Theme.surfaceContainerHighest, 0.0)
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                spacing: 8
+
+                                Text {
+                                    Layout.preferredWidth: 16
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: String(mRow.modelData.glyph || "")
+                                    color: Theme.fgSurfaceVariant
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 13
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    text: String(mRow.modelData.label || "")
+                                    color: Theme.fgSurface
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                }
+                            }
+
+                            MouseArea {
+                                id: mRowM
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onEntered: Core.playSound("hover", 0)
+                                onClicked: wpPicker.triggerMenuAction(mRow.modelData)
+                            }
+                        }
+                    }
                 }
             }
         }
