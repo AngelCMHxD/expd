@@ -98,12 +98,15 @@ Item {
 
     function _cleanupMeters() {
         const keys = Object.keys(_activeMeters);
+        if (keys.length === 0) return;
         for (let i = 0; i < keys.length; i++) {
             Core.dispatch("plugin.pw.unsubscribeMeter", { subId: keys[i] });
         }
         _activeMeters = ({});
     }
 
+    onPluginIdChanged: _cleanupMeters()
+    onSlotIdChanged: _cleanupMeters()
     Component.onDestruction: _cleanupMeters()
 
     Connections {

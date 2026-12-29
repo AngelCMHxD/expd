@@ -860,14 +860,22 @@ pub fn validate_plugin_dir(path: &Path) -> Result<String, String> {
     let m = rec.manifest.as_ref().ok_or("missing parsed manifest")?;
     let bars: Vec<&str> = m.slots.bar.iter().map(|s| s.id.as_str()).collect();
     let widgets: Vec<&str> = m.slots.widgets.iter().map(|s| s.id.as_str()).collect();
+    let qs_tiles: Vec<&str> = m.slots.qs_tiles.iter().map(|s| s.id.as_str()).collect();
     let ipcs: Vec<&str> = m.ipc.iter().map(|c| c.name.as_str()).collect();
     let mode = m
         .data_source
         .as_ref()
         .map(|d| d.mode.as_str())
         .unwrap_or("none");
+    let mut extras = String::new();
+    if !qs_tiles.is_empty() {
+        extras.push_str(&format!(" qs=[{}]", qs_tiles.join(",")));
+    }
+    if m.slots.settings.is_some() {
+        extras.push_str(" settings=yes");
+    }
     Ok(format!(
-        "ok: {} v{} (api={}) bar=[{}] widgets=[{}] ipc=[{}] dataMode={}",
+        "ok: {} v{} (api={}) bar=[{}] widgets=[{}]{extras} ipc=[{}] dataMode={}",
         m.id,
         m.version,
         m.api_version,
@@ -1335,6 +1343,9 @@ fn desired_runners(
         let (slot_ds, has_slot) = if kind == "bar" {
             let found = manifest.slots.bar.iter().find(|s| s.id == sid);
             (found.and_then(|s| s.data_source.as_ref()), found.is_some())
+        } else if kind == "qs" {
+            let found = manifest.slots.qs_tiles.iter().find(|s| s.id == sid);
+            (found.and_then(|s| s.data_source.as_ref()), found.is_some())
         } else {
             let found = manifest.slots.widgets.iter().find(|s| s.id == sid);
             (found.and_then(|s| s.data_source.as_ref()), found.is_some())
@@ -1373,6 +1384,12 @@ fn desired_runners(
     {
         if let Some((pid, sid)) = parse_slot_ref(item) {
             register(pid, "bar", sid, Some(item.clone()));
+        }
+    }
+
+    for item in &shell_cfg.bar.qs_tiles {
+        if let Some((pid, sid)) = parse_slot_ref(item) {
+            register(pid, "qs", sid, Some(item.clone()));
         }
     }
 
@@ -1614,6 +1631,28 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                             .map(|p| format!("file://{}", p.to_string_lossy()))
                             .or_else(|| t.icon.clone().filter(|s| !s.is_empty()))
                             .unwrap_or_else(|| icon_spec.clone());
+                        let rkey = RunnerKey {
+                            plugin_id: rec.id.clone(),
+                            slot_key: if t.data_source.is_some() {
+                                format!("qs:{}", t.id)
+                            } else {
+                                "shared".into()
+                            },
+                        };
+                        let (tile_data, tile_error) = inner
+                            .runner_states
+                            .get(&rkey)
+                            .map(|st| {
+                                (
+                                    if st.data.is_object() {
+                                        st.data.clone()
+                                    } else {
+                                        Value::Object(Map::new())
+                                    },
+                                    st.error.clone(),
+                                )
+                            })
+                            .unwrap_or_else(|| (Value::Object(Map::new()), String::new()));
                         json!({
                             "id": t.id,
                             "name": if t.name.is_empty() { &t.id } else { &t.name },
@@ -1622,8 +1661,8 @@ fn build_snapshot(inner: &PluginInner) -> Value {
                             "entryUrl": entry_url,
                             "menuEntryUrl": menu_entry_url,
                             "onToggle": t.on_toggle,
-                            "data": shared_data,
-                            "error": shared_error,
+                            "data": tile_data,
+                            "error": tile_error,
                         })
                     })
                     .collect()
@@ -1927,6 +1966,7 @@ impl PluginManager {
                         Some(sid) => {
                             k.slot_key == "shared"
                                 || k.slot_key == format!("bar:{sid}")
+                                || k.slot_key == format!("qs:{sid}")
                                 || k.slot_key == format!("widget:{sid}")
                                 || k.slot_key.starts_with(&format!("widget:{sid}:"))
                         }
@@ -2311,6 +2351,104 @@ mod tests {
         assert_eq!(w.manifest.as_ref().unwrap().slots.widgets.len(), 2);
         let o = recs.iter().find(|r| r.id == "old").unwrap();
         assert_eq!(o.status, "incompatible");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn schedules_qs_tile_data_source_runners_and_exposes_per_tile_data() {
+        let root = std::env::temp_dir().join(format!("expd-plugin-qs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let p = root.join("micdsp");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("Settings.qml"), "import QtQuick\nItem {}").unwrap();
+        std::fs::write(p.join("QsMenu.qml"), "import QtQuick\nItem {}").unwrap();
+        std::fs::write(
+            p.join("manifest.json"),
+            r#"{
+                "id": "micdsp",
+                "name": "Mic DSP",
+                "version": "1.0.0",
+                "apiVersion": 1,
+                "dataSource": { "mode": "oneshot", "intervalSec": 10, "command": ["echo", "{\"shared\":true}"] },
+                "slots": {
+                    "settings": "Settings.qml",
+                    "qsTiles": [
+                        {
+                            "id": "dsp",
+                            "name": "Mic DSP",
+                            "style": "menu",
+                            "menuEntry": "QsMenu.qml",
+                            "dataSource": { "mode": "oneshot", "intervalSec": 5, "command": ["echo", "{\"active\":true}"] }
+                        },
+                        {
+                            "id": "bypass",
+                            "name": "Bypass",
+                            "style": "toggle"
+                        }
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let validation = validate_plugin_dir(&p).expect("manifest should validate");
+        assert!(validation.contains("qs=[dsp,bypass]"));
+        assert!(validation.contains("settings=yes"));
+
+        let mut pcfg = PluginsConfig::default();
+        pcfg.enabled.push("micdsp".into());
+        let recs = discover_plugins_in(&root, &pcfg);
+        let mut scfg = ShellConfig::default();
+        scfg.bar.qs_tiles.push("plugin:micdsp:dsp".into());
+        scfg.bar.qs_tiles.push("plugin:micdsp:bypass".into());
+
+        let runners = desired_runners(&recs, &scfg);
+        assert!(runners.contains_key(&RunnerKey {
+            plugin_id: "micdsp".into(),
+            slot_key: "qs:dsp".into(),
+        }));
+        assert!(runners.contains_key(&RunnerKey {
+            plugin_id: "micdsp".into(),
+            slot_key: "shared".into(),
+        }));
+
+        let mut inner = PluginInner {
+            records: recs,
+            runner_states: HashMap::new(),
+            runners: HashMap::new(),
+            plugins_cfg: pcfg,
+            logs: HashMap::new(),
+            plugin_reload_seqs: HashMap::new(),
+            reload_seq: 0,
+        };
+        inner.runner_states.insert(
+            RunnerKey {
+                plugin_id: "micdsp".into(),
+                slot_key: "qs:dsp".into(),
+            },
+            RunnerState {
+                data: json!({ "active": true, "sublabel": "Gate -38 dB" }),
+                error: String::new(),
+            },
+        );
+        inner.runner_states.insert(
+            RunnerKey {
+                plugin_id: "micdsp".into(),
+                slot_key: "shared".into(),
+            },
+            RunnerState {
+                data: json!({ "active": false, "sublabel": "Shared" }),
+                error: String::new(),
+            },
+        );
+
+        let snap = build_snapshot(&inner);
+        let tiles = snap["items"]["micdsp"]["qsTiles"].as_array().unwrap();
+        let dsp = tiles.iter().find(|t| t["id"] == "dsp").unwrap();
+        let bypass = tiles.iter().find(|t| t["id"] == "bypass").unwrap();
+        assert_eq!(dsp["data"]["sublabel"], "Gate -38 dB");
+        assert_eq!(bypass["data"]["sublabel"], "Shared");
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

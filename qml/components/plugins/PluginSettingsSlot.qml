@@ -16,6 +16,7 @@ Item {
     visible: active
 
     property string _loadError: ""
+    property string _loadedSource: ""
 
     PluginHost {
         id: host
@@ -26,13 +27,21 @@ Item {
 
     function syncSource() {
         if (!root.active || !host.isAvailable || host.settingsUrl.length === 0) {
-            loader.source = "";
+            if (root._loadedSource.length > 0 || loader.source.toString().length > 0) {
+                loader.source = "";
+                root._loadedSource = "";
+            }
             host._cleanupMeters();
             root._loadError = "";
             return;
         }
+        const nextSource = host.settingsUrl + "?r=" + host.reloadSeq;
+        if (nextSource === root._loadedSource) return;
+        loader.source = "";
+        host._cleanupMeters();
         root._loadError = "";
-        loader.setSource(host.settingsUrl + "?r=" + host.reloadSeq, { api: host.api });
+        root._loadedSource = nextSource;
+        loader.setSource(nextSource, { api: host.api });
     }
 
     onActiveChanged: syncSource()
