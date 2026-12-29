@@ -23,6 +23,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef __linux__
+#include <malloc.h>
+#endif
+
 namespace {
 
 std::mutex g_workerCountMu;
@@ -320,14 +324,24 @@ private:
 
     void runVideoLoop()
     {
+        auto trimAfterClose = []() {
+#ifdef __linux__
+            malloc_trim(0);
+#endif
+        };
+
         VideoDecoder decoder;
         if (!decoder.open(m_path, m_targetSize)) {
             return;
         }
+        bool decoderOpen = true;
+        double resumePtsSec = 0.0;
 
         QImage first;
         int delayMs = 33;
         if (!decoder.readNextFrame(first, delayMs) || first.isNull()) {
+            decoder.close();
+            trimAfterClose();
             return;
         }
         publishFrame(std::move(first), true, true);
@@ -336,18 +350,58 @@ private:
         frameTimer.start();
 
         while (true) {
+            bool needReopen = false;
             {
                 std::unique_lock<std::mutex> lock(m_mu);
                 if (m_stop || g_shuttingDown.load(std::memory_order_acquire)) {
-                    return;
+                    break;
                 }
-                while (!m_stop && !g_shuttingDown.load(std::memory_order_acquire) && m_playingConsumers.empty()) {
-                    m_cv.wait(lock);
+                if (m_playingConsumers.empty()) {
+                    // Brief grace period before releasing FFmpeg's DPB + scaler so quick Alt-Tabs
+                    // resume instantaneously while sustained pauses (Static mode or fullscreen apps)
+                    // drop RAM back to a single frozen frame.
+                    if (decoderOpen) {
+                        m_cv.wait_for(
+                            lock,
+                            std::chrono::seconds(3),
+                            [this]() {
+                                return m_stop
+                                    || g_shuttingDown.load(std::memory_order_acquire)
+                                    || !m_playingConsumers.empty();
+                            }
+                        );
+                        if (m_stop || g_shuttingDown.load(std::memory_order_acquire)) {
+                            break;
+                        }
+                        if (m_playingConsumers.empty()) {
+                            lock.unlock();
+                            resumePtsSec = decoder.currentTimestampSec();
+                            decoder.close();
+                            decoderOpen = false;
+                            trimAfterClose();
+                            lock.lock();
+                        }
+                    }
+                    while (!m_stop && !g_shuttingDown.load(std::memory_order_acquire) && m_playingConsumers.empty()) {
+                        m_cv.wait(lock);
+                    }
                     frameTimer.restart();
+                    if (m_stop || g_shuttingDown.load(std::memory_order_acquire)) {
+                        break;
+                    }
+                    needReopen = !decoderOpen;
                 }
-                if (m_stop || g_shuttingDown.load(std::memory_order_acquire)) {
-                    return;
+            }
+
+            if (needReopen) {
+                if (!decoder.open(m_path, m_targetSize)) {
+                    break;
                 }
+                decoderOpen = true;
+                if (resumePtsSec > 0.2) {
+                    decoder.seekSeconds(resumePtsSec);
+                }
+                frameTimer.restart();
             }
 
             const qint64 elapsed = frameTimer.elapsed();
@@ -360,7 +414,7 @@ private:
                     [this]() { return m_stop || g_shuttingDown.load(std::memory_order_acquire) || m_playingConsumers.empty(); }
                 );
                 if (m_stop || g_shuttingDown.load(std::memory_order_acquire)) {
-                    return;
+                    break;
                 }
                 if (m_playingConsumers.empty()) {
                     continue;
@@ -371,9 +425,14 @@ private:
 
             QImage next;
             if (!decoder.readNextFrame(next, delayMs) || next.isNull()) {
-                return;
+                break;
             }
             publishFrame(std::move(next), true, false);
+        }
+
+        if (decoderOpen) {
+            decoder.close();
+            trimAfterClose();
         }
     }
 

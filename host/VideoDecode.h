@@ -27,6 +27,10 @@ public:
     bool open(const QString &path, const QSize &maxSize);
     void close();
 
+    // Seeks near `seconds` (keyframe-aligned backward seek) for resuming after a paused close.
+    bool seekSeconds(double seconds);
+    double currentTimestampSec() const;
+
     // Decodes the next video frame into `outImage` (QImage::Format_RGB32) and sets `outDelayMs`
     // to the recommended presentation duration before the next frame.
     // Automatically loops back to timestamp 0 on EOF.
