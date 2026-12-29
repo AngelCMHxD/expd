@@ -60,24 +60,22 @@ void ShellBridge::resetPointerMotionBudget()
     m_motionSinceReset = 0.0;
 }
 
-void ShellBridge::noteLayerPointerEnter(const void *win, const QString &screenName)
+void ShellBridge::noteLayerPointerEnter(const void * /*win*/, const QString &screenName)
 {
     if (screenName.isEmpty()) {
         return;
     }
-    m_hoveredLayerWin = win;
     m_needMotionToReclaim = false;
     m_motionSinceReset = 0.0;
     m_lastPointerScreen = screenName;
     emit pointerScreenActivated(screenName);
 }
 
-void ShellBridge::noteLayerPointerMotion(const void *win, const QString &screenName, double movedPx)
+void ShellBridge::noteLayerPointerMotion(const void * /*win*/, const QString &screenName, double movedPx)
 {
     if (screenName.isEmpty()) {
         return;
     }
-    m_hoveredLayerWin = win;
     if (screenName != m_lastPointerScreen) {
         m_needMotionToReclaim = false;
         m_motionSinceReset = 0.0;
@@ -95,23 +93,19 @@ void ShellBridge::noteLayerPointerMotion(const void *win, const QString &screenN
     }
 }
 
-void ShellBridge::noteLayerPointerClick(const void *win, const QString &screenName)
+void ShellBridge::noteLayerPointerClick(const void * /*win*/, const QString &screenName)
 {
     if (screenName.isEmpty()) {
         return;
     }
-    m_hoveredLayerWin = win;
     m_needMotionToReclaim = false;
     m_motionSinceReset = 0.0;
     m_lastPointerScreen = screenName;
     emit pointerScreenActivated(screenName);
 }
 
-void ShellBridge::noteLayerPointerLeave(const void *win, const QString &predictedScreenName)
+void ShellBridge::noteLayerPointerLeave(const void * /*win*/, const QString &predictedScreenName)
 {
-    if (m_hoveredLayerWin == win) {
-        m_hoveredLayerWin = nullptr;
-    }
     if (!predictedScreenName.isEmpty()
         && (predictedScreenName != m_lastPointerScreen || m_needMotionToReclaim)) {
         m_needMotionToReclaim = false;
@@ -121,11 +115,8 @@ void ShellBridge::noteLayerPointerLeave(const void *win, const QString &predicte
     }
 }
 
-void ShellBridge::noteLayerDestroyed(const void *win)
+void ShellBridge::noteLayerDestroyed(const void * /*win*/)
 {
-    if (m_hoveredLayerWin == win) {
-        m_hoveredLayerWin = nullptr;
-    }
 }
 
 void ShellBridge::rustCallback(

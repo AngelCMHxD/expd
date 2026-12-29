@@ -2283,10 +2283,14 @@ fn es_core_dispatch_inner(
             }
         }
         "dock.toggleGameMode" => {
-            if let Ok(mut c) = core.cfg.lock() {
+            let res = core.cfg.lock().ok().map(|mut c| {
                 c.dock.game_mode = !c.dock.game_mode;
                 let _ = c.save();
-                core.sink.emit("config", &config_json(&c));
+                let ev = config_json(&c);
+                (c.clone(), ev)
+            });
+            if let Some((c, ev)) = res {
+                core.sink.emit("config", &ev);
                 core.plugins.sync_runners(&c);
             }
         }
