@@ -717,14 +717,24 @@ ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 10
 
-                            // Visual dark/light tone indicator dot
+                            // Live Xcursor preview (from installed theme or styled vector preview)
                             Rectangle {
-                                Layout.preferredWidth: 18
-                                Layout.preferredHeight: 18
-                                radius: 9
-                                color: catItem.itemTone === "light" ? "#F4F6FA" : "#181A20"
-                                border.width: 1.5
-                                border.color: catItem.itemTone === "light" ? "#2E3440" : "#D8DEE9"
+                                Layout.preferredWidth: 32
+                                Layout.preferredHeight: 32
+                                radius: 8
+                                color: Theme.surfaceContainerHighest
+                                border.width: 1
+                                border.color: Theme.alpha(Theme.outlineVariant, 0.3)
+
+                                Image {
+                                    anchors.centerIn: parent
+                                    width: 22
+                                    height: 22
+                                    source: "image://expressive/cursor/" + encodeURIComponent(catItem.itemId) + "?v=" + root._cursorCatalogRev
+                                    sourceSize: Qt.size(44, 44)
+                                    smooth: true
+                                    asynchronous: true
+                                }
                             }
 
                             ColumnLayout {
