@@ -970,6 +970,7 @@ ColumnLayout {
 
     // Interactive motion spring sliders
     SettingCard {
+        id: motionCard
         readonly property bool springsOn: root.cfg.springsEnabled !== undefined ? Boolean(root.cfg.springsEnabled) : true
         readonly property real curMorphStiff: Number(root.cfg.morphStiffness || 420)
         readonly property real curMorphDamp: Number(root.cfg.morphDampingRatio || 0.72)
@@ -1006,7 +1007,7 @@ ColumnLayout {
                     font.weight: Font.Medium
                 }
                 Text {
-                    text: parent.parent.parent.springsOn
+                    text: motionCard.springsOn
                         ? "Tune M3 Expressive morph and pop spring physics live"
                         : "Springs & transitions are instant while disabled"
                     color: Theme.fgSurfaceVariant
@@ -1041,22 +1042,22 @@ ColumnLayout {
                 }
             }
             TogglePill {
-                checked: parent.parent.springsOn
-                onToggled: Core.dispatch("config.set", { springsEnabled: !parent.parent.springsOn })
+                checked: motionCard.springsOn
+                onToggled: Core.dispatch("config.set", { springsEnabled: !motionCard.springsOn })
             }
         }
 
         Flow {
             Layout.fillWidth: true
             spacing: 6
-            opacity: parent.springsOn ? 1.0 : 0.45
-            enabled: parent.springsOn
+            opacity: motionCard.springsOn ? 1.0 : 0.45
+            enabled: motionCard.springsOn
 
             Repeater {
-                model: parent.parent.motionPresets
+                model: motionCard.motionPresets
                 delegate: Rectangle {
                     required property var modelData
-                    readonly property bool sel: parent.parent.activePresetId === modelData.id
+                    readonly property bool sel: motionCard.activePresetId === modelData.id
                     height: 28
                     width: mpTxt.implicitWidth + 18
                     radius: 14
@@ -1091,7 +1092,7 @@ ColumnLayout {
             }
 
             Rectangle {
-                visible: parent.parent.activePresetId === "custom"
+                visible: motionCard.activePresetId === "custom"
                 height: 28
                 width: custTxt.implicitWidth + 18
                 radius: 14
@@ -1118,8 +1119,8 @@ ColumnLayout {
         }
         M3ESlider {
             Layout.fillWidth: true
-            enabled: parent.springsOn
-            opacity: parent.springsOn ? 1.0 : 0.45
+            enabled: motionCard.springsOn
+            opacity: motionCard.springsOn ? 1.0 : 0.45
             from: 180; to: 800; stepSize: 10
             value: Number(root.cfg.morphStiffness || 420)
             onMoved: Core.dispatch("config.set", { morphStiffness: value })
@@ -1133,8 +1134,8 @@ ColumnLayout {
         }
         M3ESlider {
             Layout.fillWidth: true
-            enabled: parent.springsOn
-            opacity: parent.springsOn ? 1.0 : 0.45
+            enabled: motionCard.springsOn
+            opacity: motionCard.springsOn ? 1.0 : 0.45
             from: 0.40; to: 1.20; stepSize: 0.02
             value: Number(root.cfg.morphDampingRatio || 0.72)
             onMoved: Core.dispatch("config.set", { morphDampingRatio: value })
@@ -1148,8 +1149,8 @@ ColumnLayout {
         }
         M3ESlider {
             Layout.fillWidth: true
-            enabled: parent.springsOn
-            opacity: parent.springsOn ? 1.0 : 0.45
+            enabled: motionCard.springsOn
+            opacity: motionCard.springsOn ? 1.0 : 0.45
             from: 180; to: 800; stepSize: 10
             value: Number(root.cfg.popStiffness || 480)
             onMoved: Core.dispatch("config.set", { popStiffness: value })
@@ -1163,8 +1164,8 @@ ColumnLayout {
         }
         M3ESlider {
             Layout.fillWidth: true
-            enabled: parent.springsOn
-            opacity: parent.springsOn ? 1.0 : 0.45
+            enabled: motionCard.springsOn
+            opacity: motionCard.springsOn ? 1.0 : 0.45
             from: 0.40; to: 1.20; stepSize: 0.02
             value: Number(root.cfg.popDampingRatio || 0.68)
             onMoved: Core.dispatch("config.set", { popDampingRatio: value })

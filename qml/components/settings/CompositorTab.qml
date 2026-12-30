@@ -295,6 +295,13 @@ ColumnLayout {
         searchQuery = "";
     }
 
+    function setBindQuery(q) {
+        bindQuery = String(q || "");
+        if (bindSearch && bindSearch.text !== bindQuery) {
+            bindSearch.text = bindQuery;
+        }
+    }
+
     function switchSubTab(nextId) {
         if (nextId === activeSubTab) return;
         let oldIdx = 0;

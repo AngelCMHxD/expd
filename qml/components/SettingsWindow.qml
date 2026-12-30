@@ -1178,7 +1178,7 @@ Window {
                                     win.selectTab("compositor");
                                     compositorTab.clearSearch();
                                     compositorTab.switchSubTab("binds");
-                                    compositorTab.bindQuery = query;
+                                    compositorTab.setBindQuery(query);
                                 }
                             }
 
