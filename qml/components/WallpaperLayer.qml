@@ -17,9 +17,31 @@ QtObject {
     readonly property bool isVideoWallpaper: /\.(mp4|m4v|webm|mov|mkv)$/i.test(currentPath)
     readonly property bool animate: wp.animate !== undefined ? Boolean(wp.animate) : true
     readonly property string transitionMode: String(cfg.wallpaperTransition || "grow")
-    readonly property bool shouldShow: !Core.sideBySide && (!Boolean(wp.useAwww) || isVideoWallpaper) && currentPath.length > 0
+    property string previousPath: ""
+    property string _trackedPath: ""
+    property bool exitTransitionActive: false
+    readonly property bool shouldShow: !Core.sideBySide && ((!Boolean(wp.useAwww) || isVideoWallpaper || exitTransitionActive) && currentPath.length > 0)
     property int activeTransitions: 0
     readonly property bool anyTransitioning: activeTransitions > 0
+
+    onCurrentPathChanged: {
+        if (_trackedPath !== currentPath) {
+            const wasVideo = /\.(mp4|m4v|webm|mov|mkv)$/i.test(_trackedPath);
+            const nowVideo = /\.(mp4|m4v|webm|mov|mkv)$/i.test(currentPath);
+            previousPath = _trackedPath;
+            _trackedPath = currentPath;
+            if (Boolean(wp.useAwww) && wasVideo && !nowVideo && currentPath.length > 0) {
+                exitTransitionActive = true;
+                exitSettleTimer.stop();
+            }
+        }
+    }
+
+    property Timer exitSettleTimer: Timer {
+        interval: 120
+        repeat: false
+        onTriggered: wpMgr.exitTransitionActive = false
+    }
 
     property Timer heapTrimTimer: Timer {
         interval: 1200
@@ -108,6 +130,9 @@ QtObject {
                 if (nextA) wpWin.slotBSource = "";
                 else wpWin.slotASource = "";
                 wpMgr.heapTrimTimer.restart();
+                if (wpMgr.exitTransitionActive) {
+                    wpMgr.exitSettleTimer.restart();
+                }
             }
 
             function startTransition(toA) {
@@ -167,8 +192,15 @@ QtObject {
 
             Component.onCompleted: {
                 if (wpMgr.shouldShow && wpMgr.currentPath.length > 0) {
-                    slotASource = "file://" + wpMgr.currentPath;
-                    activeIsA = true;
+                    const prev = wpMgr.previousPath;
+                    if (wpMgr.isVideoWallpaper && prev.length > 0 && !/\.(mp4|m4v|webm|mov|mkv)$/i.test(prev)) {
+                        slotASource = "file://" + prev;
+                        activeIsA = true;
+                        loadSource(wpMgr.currentPath);
+                    } else {
+                        slotASource = "file://" + wpMgr.currentPath;
+                        activeIsA = true;
+                    }
                 }
             }
 
@@ -197,6 +229,10 @@ QtObject {
                 WallpaperSurface {
                     anchors.fill: parent
                     source: mediaItem.sourceUrl
+                    targetSize: Qt.size(
+                        Math.max(1, Math.round(wpWin.width * (wpWin.screen ? wpWin.screen.devicePixelRatio : 1.0))),
+                        Math.max(1, Math.round(wpWin.height * (wpWin.screen ? wpWin.screen.devicePixelRatio : 1.0)))
+                    )
                     smooth: !mediaItem.sourceUrl.toLowerCase().endsWith(".gif")
                     playing: mediaItem.isSlotActive && wpMgr.animate && !wpWin.monitorFullscreen && !(Core.lockState && Core.lockState.locked)
                     onFrameReady: mediaItem.mediaReady()

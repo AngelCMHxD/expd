@@ -18,6 +18,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/rational.h>
 #include <libswscale/swscale.h>
@@ -104,13 +105,17 @@ bool isVideoWallpaperPath(const QString &path)
 struct VideoDecoder::Impl {
     AVFormatContext *fmt = nullptr;
     AVCodecContext *codec = nullptr;
+    AVBufferRef *hwDeviceCtx = nullptr;
+    AVPixelFormat hwPixFmt = AV_PIX_FMT_NONE;
     AVPacket *pkt = nullptr;
     AVFrame *frame = nullptr;
+    AVFrame *swFrame = nullptr;
     SwsContext *sws = nullptr;
 
     int streamIdx = -1;
     AVRational timeBase{1, 1000};
     int fallbackDelayMs = 33;
+    int minFrameDelayMs = 12;
     int64_t lastPts = AV_NOPTS_VALUE;
     double lastPtsSec = 0.0;
 
@@ -136,6 +141,9 @@ struct VideoDecoder::Impl {
             sws_freeContext(sws);
             sws = nullptr;
         }
+        if (swFrame) {
+            av_frame_free(&swFrame);
+        }
         if (frame) {
             av_frame_free(&frame);
         }
@@ -145,9 +153,14 @@ struct VideoDecoder::Impl {
         if (codec) {
             avcodec_free_context(&codec);
         }
+        if (hwDeviceCtx) {
+            av_buffer_unref(&hwDeviceCtx);
+        }
         if (fmt) {
             avformat_close_input(&fmt);
         }
+        hwPixFmt = AV_PIX_FMT_NONE;
+        minFrameDelayMs = 12;
         streamIdx = -1;
         lastPts = AV_NOPTS_VALUE;
         lastPtsSec = 0.0;
@@ -219,6 +232,41 @@ struct VideoDecoder::Impl {
         // - >1080p (1440p/4K) keeps 2-thread frame+slice decoding for smooth high-res playback.
         const int srcW = stream->codecpar ? stream->codecpar->width : 0;
         const int srcH = stream->codecpar ? stream->codecpar->height : 0;
+        // Pace high-res (>1080p) ambient video wallpapers at a 30fps floor to halve GPU/scaler bandwidth.
+        minFrameDelayMs = (!singleFrame && (srcW > 1920 || srcH > 1080)) ? 33 : 12;
+
+        if (!singleFrame) {
+            static const AVHWDeviceType kHwTypes[] = {
+                AV_HWDEVICE_TYPE_CUDA,
+                AV_HWDEVICE_TYPE_VAAPI,
+                AV_HWDEVICE_TYPE_VULKAN,
+            };
+            for (AVHWDeviceType hwType : kHwTypes) {
+                for (int i = 0;; ++i) {
+                    const AVCodecHWConfig *cfg = avcodec_get_hw_config(dec, i);
+                    if (!cfg) break;
+                    if ((cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) && cfg->device_type == hwType) {
+                        if (av_hwdevice_ctx_create(&hwDeviceCtx, hwType, nullptr, nullptr, 0) >= 0 && hwDeviceCtx) {
+                            hwPixFmt = cfg->pix_fmt;
+                            codec->hw_device_ctx = av_buffer_ref(hwDeviceCtx);
+                            codec->opaque = this;
+                            codec->get_format = [](AVCodecContext *ctx, const enum AVPixelFormat *pixFmts) -> enum AVPixelFormat {
+                                auto *self = static_cast<Impl *>(ctx->opaque);
+                                for (const enum AVPixelFormat *p = pixFmts; *p != AV_PIX_FMT_NONE; ++p) {
+                                    if (self && *p == self->hwPixFmt) {
+                                        return *p;
+                                    }
+                                }
+                                return pixFmts[0];
+                            };
+                        }
+                        break;
+                    }
+                }
+                if (hwDeviceCtx) break;
+            }
+        }
+
         if (singleFrame) {
             codec->thread_count = 1;
         } else if (srcW > 1920 || srcH > 1080) {
@@ -236,7 +284,8 @@ struct VideoDecoder::Impl {
 
         pkt = av_packet_alloc();
         frame = av_frame_alloc();
-        if (!pkt || !frame) {
+        swFrame = av_frame_alloc();
+        if (!pkt || !frame || !swFrame) {
             close();
             return false;
         }
@@ -363,8 +412,20 @@ struct VideoDecoder::Impl {
 
     bool convertCurrentFrame(QImage &outImage, int &outDelayMs)
     {
-        const auto pixFmt = static_cast<AVPixelFormat>(frame->format);
-        if (!ensureScaler(frame->width, frame->height, pixFmt, frame->colorspace, frame->color_range)) {
+        AVFrame *srcFrame = frame;
+        if (hwPixFmt != AV_PIX_FMT_NONE && frame->format == hwPixFmt) {
+            av_frame_unref(swFrame);
+            if (av_hwframe_transfer_data(swFrame, frame, 0) < 0) {
+                return false;
+            }
+            swFrame->pts = frame->pts;
+            swFrame->best_effort_timestamp = frame->best_effort_timestamp;
+            swFrame->colorspace = frame->colorspace;
+            swFrame->color_range = frame->color_range;
+            srcFrame = swFrame;
+        }
+        const auto pixFmt = static_cast<AVPixelFormat>(srcFrame->format);
+        if (!ensureScaler(srcFrame->width, srcFrame->height, pixFmt, srcFrame->colorspace, srcFrame->color_range)) {
             return false;
         }
 
@@ -394,7 +455,7 @@ struct VideoDecoder::Impl {
             if (reusable) {
                 uint8_t *dstData[4] = {reusable->bits(), nullptr, nullptr, nullptr};
                 int dstLinesize[4] = {static_cast<int>(reusable->bytesPerLine()), 0, 0, 0};
-                sws_scale(sws, frame->data, frame->linesize, 0, frame->height, dstData, dstLinesize);
+                sws_scale(sws, srcFrame->data, srcFrame->linesize, 0, srcFrame->height, dstData, dstLinesize);
                 img = *reusable;
             }
         }
@@ -406,10 +467,10 @@ struct VideoDecoder::Impl {
             }
             uint8_t *dstData[4] = {img.bits(), nullptr, nullptr, nullptr};
             int dstLinesize[4] = {static_cast<int>(img.bytesPerLine()), 0, 0, 0};
-            sws_scale(sws, frame->data, frame->linesize, 0, frame->height, dstData, dstLinesize);
+            sws_scale(sws, srcFrame->data, srcFrame->linesize, 0, srcFrame->height, dstData, dstLinesize);
         }
 
-        outDelayMs = computeDelayMs();
+        outDelayMs = std::max(minFrameDelayMs, computeDelayMs());
         outImage = std::move(img);
         return true;
     }

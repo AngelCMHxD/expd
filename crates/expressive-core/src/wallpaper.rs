@@ -275,24 +275,40 @@ impl WallpaperHandle {
         if path.is_empty() {
             return;
         }
-        let (use_awww, animate, path_owned, scheme, transition) = {
+        let (use_awww, animate, was_video, path_owned, scheme, transition) = {
             let mut s = self.state.lock().unwrap();
+            let prev_is_video = WallpaperState::is_video_file(&s.current);
             s.current = path.to_string();
             let _ = self.tx.send(s.clone());
             (
                 s.use_awww && s.has_awww,
                 s.animate,
+                prev_is_video,
                 path.to_string(),
                 s.color_scheme.clone(),
                 s.transition.clone(),
             )
         };
 
-        if use_awww && !WallpaperState::is_video_file(&path_owned) {
-            let p = path_owned.clone();
-            self.rt.spawn(async move {
-                run_awww(&p, &transition, animate).await;
-            });
+        let is_video = WallpaperState::is_video_file(&path_owned);
+        if use_awww {
+            if is_video {
+                // Pause awww-daemon after WallpaperLayer's transition completes so it uses 0% CPU.
+                self.rt.spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+                    set_awww_paused(true).await;
+                });
+            } else {
+                let p = path_owned.clone();
+                let tx = if was_video {
+                    "none".to_string()
+                } else {
+                    transition
+                };
+                self.rt.spawn(async move {
+                    run_awww(&p, &tx, animate).await;
+                });
+            }
         }
 
         if update_colors {

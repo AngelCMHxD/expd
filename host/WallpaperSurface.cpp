@@ -13,6 +13,7 @@
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
 #include <QUrl>
+#include <rhi/qrhi.h>
 
 #include <algorithm>
 #include <atomic>
@@ -764,6 +765,70 @@ void WallpaperSurface::releaseResources()
     m_forceTextureUpload = true;
 }
 
+// Persistent QRhiTexture-backed QSGTexture so animated/video wallpapers update GPU memory
+// in-place without allocating & freeing a brand-new texture every frame.
+class ReusableRhiWallpaperTexture final : public QSGTexture
+{
+public:
+    ReusableRhiWallpaperTexture() = default;
+    ~ReusableRhiWallpaperTexture() override
+    {
+        delete m_rhiTex;
+        m_rhiTex = nullptr;
+    }
+
+    qint64 comparisonKey() const override
+    {
+        return m_rhiTex ? reinterpret_cast<qint64>(m_rhiTex) : reinterpret_cast<qint64>(this);
+    }
+    QRhiTexture *rhiTexture() const override { return m_rhiTex; }
+    QSize textureSize() const override { return m_size; }
+    bool hasAlphaChannel() const override { return m_hasAlpha; }
+    bool hasMipmaps() const override { return false; }
+
+    void setPendingImage(const QImage &img, QRhi *rhi)
+    {
+        if (img.isNull() || !rhi) return;
+        const QSize sz = img.size();
+        const bool alpha = img.hasAlphaChannel();
+        const QRhiTexture::Format fmt = QRhiTexture::BGRA8;
+        if (!m_rhiTex || m_rhi != rhi || m_size != sz || m_format != fmt) {
+            delete m_rhiTex;
+            m_rhiTex = rhi->newTexture(fmt, sz, 1, {});
+            if (m_rhiTex && !m_rhiTex->create()) {
+                delete m_rhiTex;
+                m_rhiTex = nullptr;
+            }
+            m_rhi = rhi;
+            m_size = sz;
+            m_format = fmt;
+        }
+        m_hasAlpha = alpha;
+        m_pendingImage = img;
+        m_dirty = true;
+    }
+
+    void commitTextureOperations(QRhi * /*rhi*/, QRhiResourceUpdateBatch *resourceUpdates) override
+    {
+        if (!m_dirty || !m_rhiTex || !resourceUpdates || m_pendingImage.isNull()) {
+            return;
+        }
+        QRhiTextureSubresourceUploadDescription sub(m_pendingImage);
+        resourceUpdates->uploadTexture(m_rhiTex, QRhiTextureUploadDescription(QRhiTextureUploadEntry(0, 0, sub)));
+        m_dirty = false;
+        m_pendingImage = QImage();
+    }
+
+private:
+    QRhi *m_rhi = nullptr;
+    QRhiTexture *m_rhiTex = nullptr;
+    QRhiTexture::Format m_format = QRhiTexture::BGRA8;
+    QSize m_size;
+    bool m_hasAlpha = false;
+    bool m_dirty = false;
+    QImage m_pendingImage;
+};
+
 QSGNode *WallpaperSurface::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 {
     auto *node = static_cast<QSGSimpleTextureNode *>(oldNode);
@@ -785,17 +850,32 @@ QSGNode *WallpaperSurface::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData
     }
 
     if (needNewTexture) {
-        const auto opts = frame.hasAlphaChannel()
-            ? QQuickWindow::TextureHasAlphaChannel
-            : QQuickWindow::TextureIsOpaque;
-        QSGTexture *tex = window()->createTextureFromImage(frame, opts);
-        if (tex) {
-            tex->setFiltering(m_smooth ? QSGTexture::Linear : QSGTexture::Nearest);
-            node->setTexture(tex);
+        if (QRhi *rhi = window()->rhi()) {
+            auto *rhiTex = dynamic_cast<ReusableRhiWallpaperTexture *>(node->texture());
+            if (!rhiTex) {
+                rhiTex = new ReusableRhiWallpaperTexture();
+                rhiTex->setFiltering(m_smooth ? QSGTexture::Linear : QSGTexture::Nearest);
+                node->setTexture(rhiTex);
+            }
+            rhiTex->setPendingImage(frame, rhi);
+            node->markDirty(QSGNode::DirtyMaterial);
             m_uploadedSeq = seq;
             m_lastFrame = frame;
             m_lastSmooth = m_smooth;
             m_forceTextureUpload = false;
+        } else {
+            const auto opts = frame.hasAlphaChannel()
+                ? QQuickWindow::TextureHasAlphaChannel
+                : QQuickWindow::TextureIsOpaque;
+            QSGTexture *tex = window()->createTextureFromImage(frame, opts);
+            if (tex) {
+                tex->setFiltering(m_smooth ? QSGTexture::Linear : QSGTexture::Nearest);
+                node->setTexture(tex);
+                m_uploadedSeq = seq;
+                m_lastFrame = frame;
+                m_lastSmooth = m_smooth;
+                m_forceTextureUpload = false;
+            }
         }
     } else if (m_lastSmooth != m_smooth && node->texture()) {
         node->texture()->setFiltering(m_smooth ? QSGTexture::Linear : QSGTexture::Nearest);
