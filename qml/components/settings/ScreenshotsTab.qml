@@ -7,6 +7,19 @@ ColumnLayout {
     spacing: 16
 
     signal startCapture(string mode)
+    signal openKeybinds(string query)
+
+    readonly property var captureKeybinds: {
+        const list = (Core.compositor && Core.compositor.keybinds) ? Core.compositor.keybinds : [];
+        const out = [];
+        for (let i = 0; i < list.length; i++) {
+            const b = list[i];
+            if (b && /screenshot|capture|record|colorpicker/i.test(String(b.action || ""))) {
+                out.push(b);
+            }
+        }
+        return out;
+    }
 
     readonly property var cfg: Core.config || ({})
     readonly property var deps: Core.deps || ({})
@@ -226,6 +239,96 @@ ColumnLayout {
                     onClicked: Core.dispatch("config.set", { screenshotMoveKey: root.moveKey === "ctrl" ? "shift" : "ctrl" })
                 }
             }
+        }
+    }
+
+    // Quick link to compositor keybinds for screenshot/capture shortcuts
+    SettingCard {
+        visible: Boolean(Core.compositor && Core.compositor.available)
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text { text: "Keyboard shortcuts"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+                Text { text: "Configured in Umbriel Keybinds"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+
+            Rectangle {
+                Layout.preferredHeight: 30
+                Layout.preferredWidth: kbJumpTxt.implicitWidth + 20
+                radius: 15
+                color: kbJumpM.containsMouse ? Theme.primary : Theme.primaryContainer
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                Text {
+                    id: kbJumpTxt
+                    anchors.centerIn: parent
+                    text: "Configure in Umbriel Keybinds →"
+                    color: kbJumpM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+
+                MouseArea {
+                    id: kbJumpM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        Core.playSound("settingsButton", 0);
+                        const hasCap = root.captureKeybinds.some(b => /capture/i.test(String(b.action || "")));
+                        const hasShot = root.captureKeybinds.some(b => /screenshot/i.test(String(b.action || "")));
+                        root.openKeybinds(hasCap ? "capture" : (hasShot ? "screenshot" : ""));
+                    }
+                }
+            }
+        }
+
+        Repeater {
+            model: root.captureKeybinds
+            delegate: RowLayout {
+                required property var modelData
+                Layout.fillWidth: true
+                spacing: 8
+
+                Rectangle {
+                    Layout.preferredHeight: 22
+                    Layout.preferredWidth: kbKeyTxt.implicitWidth + 14
+                    radius: 8
+                    color: Theme.surfaceContainerHigh
+                    Text {
+                        id: kbKeyTxt
+                        anchors.centerIn: parent
+                        text: String(modelData.key || "")
+                        color: Theme.primary
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    text: String(modelData.action || "")
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontMono
+                    font.pixelSize: 11
+                }
+            }
+        }
+
+        Text {
+            visible: root.captureKeybinds.length === 0
+            Layout.fillWidth: true
+            text: "No screenshot or capture shortcuts found yet — click above to add one."
+            color: Theme.fgSurfaceVariant
+            font.family: Theme.fontSans
+            font.pixelSize: 11
         }
     }
 

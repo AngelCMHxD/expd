@@ -1174,6 +1174,12 @@ Window {
                                 visible: win.searching ? (win._matchedTabIds.indexOf("screenshots") !== -1) : (win.activeTab === "screenshots")
                                 Layout.fillWidth: true
                                 onStartCapture: mode => win.requestCapture(mode)
+                                onOpenKeybinds: query => {
+                                    win.selectTab("compositor");
+                                    compositorTab.clearSearch();
+                                    compositorTab.switchSubTab("binds");
+                                    compositorTab.bindQuery = query;
+                                }
                             }
 
                             PowerTab {
