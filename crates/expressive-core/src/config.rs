@@ -218,11 +218,28 @@ impl BarConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct NightLightStop {
+    pub time: String,
+    pub intensity: u8,
+}
+
+impl Default for NightLightStop {
+    fn default() -> Self {
+        Self {
+            time: "20:00".to_string(),
+            intensity: 40,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NightLightConfig {
     pub enabled: bool,
     pub temperature_k: u32,
+    pub schedule: Vec<NightLightStop>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -615,6 +632,20 @@ impl Default for NightLightConfig {
         Self {
             enabled: false,
             temperature_k: 4000,
+            schedule: vec![
+                NightLightStop {
+                    time: "07:00".to_string(),
+                    intensity: 0,
+                },
+                NightLightStop {
+                    time: "20:00".to_string(),
+                    intensity: 40,
+                },
+                NightLightStop {
+                    time: "23:00".to_string(),
+                    intensity: 80,
+                },
+            ],
         }
     }
 }

@@ -1,3 +1,6 @@
+use crate::config::NightLightStop;
+use chrono::Timelike;
+use serde::Serialize;
 use std::ffi::CString;
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -10,6 +13,144 @@ use wayland_protocols_wlr::gamma_control::v1::client::{
     zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1,
     zwlr_gamma_control_v1::{self, ZwlrGammaControlV1},
 };
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NightLightStatus {
+    pub enabled: bool,
+    pub current_kelvin: u32,
+    pub current_intensity: f64,
+    pub direction: i32,
+    pub schedule: Vec<NightLightStop>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NightLightEval {
+    pub intensity: f64,
+    pub kelvin: u32,
+    pub direction: i32,
+}
+
+pub fn parse_time_minutes(time_str: &str) -> u32 {
+    let mut parts = time_str.trim().split(':');
+    let h = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0)
+        .min(23);
+    let m = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0)
+        .min(59);
+    h * 60 + m
+}
+
+pub fn format_time_str(time_str: &str) -> String {
+    let mins = parse_time_minutes(time_str);
+    format!("{:02}:{:02}", mins / 60, mins % 60)
+}
+
+pub fn quantize_kelvin(kelvin: f64, step: u32) -> u32 {
+    if kelvin >= 6450.0 {
+        return 6500;
+    }
+    let s = step.max(1) as f64;
+    let rounded = (kelvin / s).round() * s;
+    (rounded as u32).clamp(2200, 6500)
+}
+
+pub fn kelvin_for_intensity(intensity: f64) -> u32 {
+    let val = intensity.clamp(0.0, 100.0);
+    quantize_kelvin(6500.0 - (val / 100.0) * 4300.0, 50)
+}
+
+pub fn normalize_schedule(schedule: &[NightLightStop]) -> Vec<NightLightStop> {
+    let mut items: Vec<NightLightStop> = schedule
+        .iter()
+        .map(|s| NightLightStop {
+            time: format_time_str(&s.time),
+            intensity: s.intensity.min(100),
+        })
+        .collect();
+    items.sort_by_key(|s| parse_time_minutes(&s.time));
+    items.dedup_by(|a, b| a.time == b.time);
+    if items.is_empty() {
+        items.push(NightLightStop {
+            time: "20:00".to_string(),
+            intensity: 40,
+        });
+    }
+    items
+}
+
+pub fn evaluate_schedule(schedule: &[NightLightStop], now_minutes: f64) -> NightLightEval {
+    let stops = normalize_schedule(schedule);
+    if stops.len() == 1 {
+        let intensity = stops[0].intensity as f64;
+        return NightLightEval {
+            intensity,
+            kelvin: kelvin_for_intensity(intensity),
+            direction: 0,
+        };
+    }
+
+    let mins: Vec<f64> = stops
+        .iter()
+        .map(|s| parse_time_minutes(&s.time) as f64)
+        .collect();
+    let n = stops.len();
+
+    let mut prev_idx = n - 1;
+    let mut next_idx = 0;
+    let mut prev_m = mins[n - 1] - 1440.0;
+    let mut next_m = mins[0];
+
+    for i in 0..n {
+        if mins[i] <= now_minutes {
+            prev_idx = i;
+            prev_m = mins[i];
+            if i + 1 < n {
+                next_idx = i + 1;
+                next_m = mins[i + 1];
+            } else {
+                next_idx = 0;
+                next_m = mins[0] + 1440.0;
+            }
+        }
+    }
+
+    let span = (next_m - prev_m).max(1.0);
+    let t = ((now_minutes - prev_m) / span).clamp(0.0, 1.0);
+    let p_int = stops[prev_idx].intensity as f64;
+    let n_int = stops[next_idx].intensity as f64;
+    let intensity = (p_int + (n_int - p_int) * t).clamp(0.0, 100.0);
+    let direction = if n_int > p_int {
+        1
+    } else if n_int < p_int {
+        -1
+    } else {
+        0
+    };
+
+    NightLightEval {
+        intensity,
+        kelvin: kelvin_for_intensity(intensity),
+        direction,
+    }
+}
+
+fn current_local_minutes() -> f64 {
+    let now = chrono::Local::now();
+    now.hour() as f64 * 60.0 + now.minute() as f64 + now.second() as f64 / 60.0
+}
+
+#[derive(Clone)]
+struct NightLightDesired {
+    enabled: bool,
+    schedule: Vec<NightLightStop>,
+    override_temp_k: Option<u32>,
+}
 
 #[derive(Clone, Copy)]
 struct NightLightState {
@@ -286,10 +427,13 @@ fn create_gamma_memfd(size: usize, r_mul: f64, g_mul: f64, b_mul: f64) -> Option
     Some(file.into())
 }
 
+pub type StatusFn = Arc<dyn Fn(&NightLightStatus) + Send + Sync>;
+
 pub struct NightLightHandle {
-    desired: Arc<Mutex<NightLightState>>,
+    desired: Arc<Mutex<NightLightDesired>>,
     stop: Arc<AtomicBool>,
     wake_fd: i32,
+    on_status: StatusFn,
 }
 
 impl Drop for NightLightHandle {
@@ -301,34 +445,45 @@ impl Drop for NightLightHandle {
 }
 
 impl NightLightHandle {
-    pub fn spawn(initial_enabled: bool, initial_temp_k: u32) -> Arc<Self> {
+    pub fn spawn(
+        initial_enabled: bool,
+        initial_schedule: Vec<NightLightStop>,
+        on_status: impl Fn(&NightLightStatus) + Send + Sync + 'static,
+    ) -> Arc<Self> {
         let mut fds = [0i32; 2];
         let pipe_ok = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == 0;
         let (wake_rd, wake_wr) = if pipe_ok { (fds[0], fds[1]) } else { (-1, -1) };
 
-        let desired = Arc::new(Mutex::new(NightLightState {
+        let schedule = normalize_schedule(&initial_schedule);
+        let desired = Arc::new(Mutex::new(NightLightDesired {
             enabled: initial_enabled,
-            temp_k: initial_temp_k.clamp(2000, 6500),
+            schedule,
+            override_temp_k: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
+        let on_status: StatusFn = Arc::new(on_status);
 
         let desired_t = Arc::clone(&desired);
         let stop_t = Arc::clone(&stop);
+        let status_t = Arc::clone(&on_status);
 
         let _ = std::thread::Builder::new()
             .name("nightlight".into())
             .spawn(move || {
-                run_loop(wake_rd, desired_t, stop_t);
+                run_loop(wake_rd, desired_t, stop_t, status_t);
                 if wake_rd >= 0 {
                     unsafe { libc::close(wake_rd) };
                 }
             });
 
-        Arc::new(Self {
+        let handle = Arc::new(Self {
             desired,
             stop,
             wake_fd: wake_wr,
-        })
+            on_status,
+        });
+        handle.emit_status();
+        handle
     }
 
     fn wake(&self) {
@@ -338,16 +493,97 @@ impl NightLightHandle {
         }
     }
 
+    pub fn snapshot_status(&self) -> NightLightStatus {
+        let d = self
+            .desired
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or(NightLightDesired {
+                enabled: false,
+                schedule: Vec::new(),
+                override_temp_k: None,
+            });
+        let eval = evaluate_schedule(&d.schedule, current_local_minutes());
+        if let Some(k) = d.override_temp_k {
+            let clamped = k.clamp(2200, 6500);
+            let intensity = ((6500.0 - clamped as f64) / 4300.0 * 100.0).clamp(0.0, 100.0);
+            NightLightStatus {
+                enabled: d.enabled,
+                current_kelvin: if d.enabled { clamped } else { 6500 },
+                current_intensity: if d.enabled { intensity } else { 0.0 },
+                direction: 0,
+                schedule: d.schedule,
+            }
+        } else {
+            NightLightStatus {
+                enabled: d.enabled,
+                current_kelvin: if d.enabled { eval.kelvin } else { 6500 },
+                current_intensity: if d.enabled { eval.intensity } else { 0.0 },
+                direction: if d.enabled { eval.direction } else { 0 },
+                schedule: d.schedule,
+            }
+        }
+    }
+
+    fn emit_status(&self) {
+        let st = self.snapshot_status();
+        (self.on_status)(&st);
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        if let Ok(mut g) = self.desired.lock() {
+            g.enabled = enabled;
+            g.override_temp_k = None;
+        }
+        self.emit_status();
+        self.wake();
+    }
+
+    pub fn set_schedule(&self, schedule: Vec<NightLightStop>) {
+        if let Ok(mut g) = self.desired.lock() {
+            g.schedule = normalize_schedule(&schedule);
+            g.override_temp_k = None;
+        }
+        self.emit_status();
+        self.wake();
+    }
+
     pub fn apply(&self, enabled: bool, temp_k: u32) {
         if let Ok(mut g) = self.desired.lock() {
             g.enabled = enabled;
-            g.temp_k = temp_k.clamp(2000, 6500);
+            g.override_temp_k = Some(temp_k.clamp(2200, 6500));
         }
+        self.emit_status();
         self.wake();
     }
 }
 
-fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<AtomicBool>) {
+fn eval_desired_state(d: &NightLightDesired) -> NightLightState {
+    if !d.enabled {
+        return NightLightState {
+            enabled: false,
+            temp_k: 6500,
+        };
+    }
+    if let Some(k) = d.override_temp_k {
+        return NightLightState {
+            enabled: true,
+            temp_k: k.clamp(2200, 6500),
+        };
+    }
+    let eval = evaluate_schedule(&d.schedule, current_local_minutes());
+    NightLightState {
+        enabled: eval.kelvin < 6500,
+        temp_k: eval.kelvin,
+    }
+}
+
+fn run_loop(
+    wake_rd: i32,
+    desired: Arc<Mutex<NightLightDesired>>,
+    stop: Arc<AtomicBool>,
+    on_status: StatusFn,
+) {
     let conn = match Connection::connect_to_env() {
         Ok(c) => c,
         Err(err) => {
@@ -360,13 +596,15 @@ fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<Atomic
     let display = conn.display();
     let _registry = display.get_registry(&qh, ());
 
-    let initial = desired
+    let initial_d = desired
         .lock()
-        .map(|g| *g)
-        .unwrap_or(NightLightState {
+        .map(|g| g.clone())
+        .unwrap_or(NightLightDesired {
             enabled: false,
-            temp_k: 4000,
+            schedule: Vec::new(),
+            override_temp_k: None,
         });
+    let initial = eval_desired_state(&initial_d);
     let init_temp = if initial.enabled {
         initial.temp_k.clamp(2000, 6500) as f64
     } else {
@@ -391,6 +629,8 @@ fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<Atomic
     }
     info!("nightlight: native wlr-gamma-control ready ({} output(s))", state.outputs.len());
 
+    let mut last_eval_at = std::time::Instant::now();
+
     loop {
         let _ = eq.flush();
         let wl_fd = conn.as_fd().as_raw_fd();
@@ -406,9 +646,11 @@ fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<Atomic
                 revents: 0,
             },
         ];
-        // Sleep indefinitely when settled (0% CPU); tick at ~60fps only during a fade.
+        let is_enabled = desired.lock().map(|g| g.enabled).unwrap_or(false);
         let timeout_ms = if state.fade_start.is_some() {
             FADE_TICK_MS
+        } else if is_enabled {
+            30_000
         } else {
             -1
         };
@@ -423,9 +665,28 @@ fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<Atomic
             let mut buf = [0u8; 64];
             unsafe { libc::read(wake_rd, buf.as_mut_ptr().cast(), buf.len()) };
             if let Ok(g) = desired.lock() {
-                state.begin_fade(*g, &qh);
+                let next_st = eval_desired_state(&g);
+                state.begin_fade(next_st, &qh);
             }
+            last_eval_at = std::time::Instant::now();
             let _ = eq.flush();
+        } else if is_enabled && last_eval_at.elapsed() >= std::time::Duration::from_secs(30) {
+            last_eval_at = std::time::Instant::now();
+            if let Ok(g) = desired.lock() {
+                let next_st = eval_desired_state(&g);
+                if next_st.enabled != state.target.enabled || next_st.temp_k != state.target.temp_k {
+                    state.begin_fade(next_st, &qh);
+                    let _ = eq.flush();
+                }
+                let eval = evaluate_schedule(&g.schedule, current_local_minutes());
+                on_status(&NightLightStatus {
+                    enabled: g.enabled,
+                    current_kelvin: if g.enabled { eval.kelvin } else { 6500 },
+                    current_intensity: if g.enabled { eval.intensity } else { 0.0 },
+                    direction: if g.enabled { eval.direction } else { 0 },
+                    schedule: g.schedule.clone(),
+                });
+            }
         }
         if state.fade_start.is_some() {
             state.step_fade();
@@ -443,6 +704,22 @@ fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<Atomic
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cyclic_schedule_interpolates_across_midnight() {
+        let sched = vec![
+            NightLightStop { time: "07:00".into(), intensity: 0 },
+            NightLightStop { time: "20:00".into(), intensity: 40 },
+            NightLightStop { time: "23:00".into(), intensity: 80 },
+        ];
+        let e1 = evaluate_schedule(&sched, 21.5 * 60.0);
+        assert_eq!(e1.direction, 1);
+        assert!((e1.intensity - 60.0).abs() < 0.5);
+
+        let e2 = evaluate_schedule(&sched, 3.0 * 60.0);
+        assert_eq!(e2.direction, -1);
+        assert!((e2.intensity - 40.0).abs() < 0.5);
+    }
 
     #[test]
     fn kelvin_warm_reduces_blue_more_than_red() {

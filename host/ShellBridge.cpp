@@ -263,6 +263,9 @@ void ShellBridge::handleEventOnMain(const QByteArray &topic, const QByteArray &j
     } else if (topic == "displays") {
         m_displays = doc.object().toVariantMap();
         emit displaysChanged();
+    } else if (topic == "nightlight") {
+        m_nightLight = doc.object().toVariantMap();
+        emit nightLightChanged();
     } else if (topic == "umbriel") {
         m_umbriel = doc.object().toVariantMap();
         emit umbrielChanged();

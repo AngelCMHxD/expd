@@ -233,6 +233,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "popStiffness": c.motion.pop_stiffness,
         "nightLightEnabled": c.night_light.enabled,
         "nightLightTemp": c.night_light.temperature_k,
+        "nightLightSchedule": c.night_light.schedule,
         "screenshotDir": c.screenshots.dir,
         "screenshotFormat": c.screenshots.format,
         "screenshotCopyClipboard": c.screenshots.copy_to_clipboard,
@@ -763,9 +764,13 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
             .await;
         });
     }
+    let nightlight_sink = sink.clone();
     let nightlight_handle = expressive_core::nightlight::NightLightHandle::spawn(
         if side_by_side { false } else { cfg.night_light.enabled },
-        cfg.night_light.temperature_k,
+        cfg.night_light.schedule.clone(),
+        move |st| {
+            nightlight_sink.emit("nightlight", &serde_json::to_value(st).unwrap_or_default());
+        },
     );
     let sounds_handle = expressive_core::sounds::SoundsHandle::spawn(if side_by_side {
         expressive_core::config::SoundsConfig {
@@ -3429,7 +3434,6 @@ fn es_core_dispatch_inner(
                 }
                 if let Some(v) = payload.get("springsEnabled").and_then(Value::as_bool) {
                     c.motion.springs_enabled = v;
-                    changed = true;
                 }
                 if let Some(v) = payload.get("morphStiffness").and_then(Value::as_f64) {
                     c.motion.morph_stiffness = v.clamp(120.0, 900.0);
@@ -4277,13 +4281,163 @@ fn es_core_dispatch_inner(
                 }
             });
         }
+        "nightlight.setEnabled" => {
+            let enabled = payload
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| {
+                    core.cfg.lock().map(|c| !c.night_light.enabled).unwrap_or(true)
+                });
+            let ev = if let Ok(mut c) = core.cfg.lock() {
+                c.night_light.enabled = enabled;
+                let _ = c.save();
+                Some(config_json(&c))
+            } else {
+                None
+            };
+            if let Some(ev) = ev {
+                core.sink.emit("config", &ev);
+            }
+            core.nightlight.set_enabled(enabled);
+        }
+        "nightlight.setSchedule" => {
+            if let Some(raw_sched) = payload.get("schedule")
+                && let Ok(parsed) = serde_json::from_value::<Vec<expressive_core::config::NightLightStop>>(raw_sched.clone())
+            {
+                let norm = expressive_core::nightlight::normalize_schedule(&parsed);
+                let ev = if let Ok(mut c) = core.cfg.lock() {
+                    c.night_light.schedule = norm.clone();
+                    let _ = c.save();
+                    Some(config_json(&c))
+                } else {
+                    None
+                };
+                if let Some(ev) = ev {
+                    core.sink.emit("config", &ev);
+                }
+                core.nightlight.set_schedule(norm);
+            }
+        }
+        "nightlight.addStop" => {
+            let time = payload
+                .get("time")
+                .and_then(Value::as_str)
+                .unwrap_or("21:00");
+            let intensity = payload
+                .get("intensity")
+                .and_then(Value::as_u64)
+                .unwrap_or(50)
+                .min(100) as u8;
+            let formatted = expressive_core::nightlight::format_time_str(time);
+            let mut next_sched = None;
+            let ev = if let Ok(mut c) = core.cfg.lock() {
+                c.night_light.schedule.retain(|s| expressive_core::nightlight::format_time_str(&s.time) != formatted);
+                c.night_light.schedule.push(expressive_core::config::NightLightStop {
+                    time: formatted,
+                    intensity,
+                });
+                c.night_light.schedule = expressive_core::nightlight::normalize_schedule(&c.night_light.schedule);
+                next_sched = Some(c.night_light.schedule.clone());
+                let _ = c.save();
+                Some(config_json(&c))
+            } else {
+                None
+            };
+            if let Some(ev) = ev {
+                core.sink.emit("config", &ev);
+            }
+            if let Some(sched) = next_sched {
+                core.nightlight.set_schedule(sched);
+            }
+        }
+        "nightlight.updateStop" => {
+            if let Some(idx) = payload.get("index").and_then(Value::as_u64).map(|i| i as usize) {
+                let mut next_sched = None;
+                let ev = if let Ok(mut c) = core.cfg.lock() {
+                    if idx < c.night_light.schedule.len() {
+                        if let Some(t) = payload.get("time").and_then(Value::as_str) {
+                            c.night_light.schedule[idx].time = expressive_core::nightlight::format_time_str(t);
+                        }
+                        if let Some(iv) = payload.get("intensity").and_then(Value::as_u64) {
+                            c.night_light.schedule[idx].intensity = iv.min(100) as u8;
+                        }
+                        c.night_light.schedule = expressive_core::nightlight::normalize_schedule(&c.night_light.schedule);
+                        next_sched = Some(c.night_light.schedule.clone());
+                        let _ = c.save();
+                        Some(config_json(&c))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(ev) = ev {
+                    core.sink.emit("config", &ev);
+                }
+                if let Some(sched) = next_sched {
+                    core.nightlight.set_schedule(sched);
+                }
+            }
+        }
+        "nightlight.setStopIntensity" => {
+            if let Some(idx) = payload.get("index").and_then(Value::as_u64).map(|i| i as usize)
+                && let Some(iv) = payload.get("intensity").and_then(Value::as_u64)
+            {
+                let mut next_sched = None;
+                let ev = if let Ok(mut c) = core.cfg.lock() {
+                    if idx < c.night_light.schedule.len() {
+                        c.night_light.schedule[idx].intensity = iv.min(100) as u8;
+                        next_sched = Some(c.night_light.schedule.clone());
+                        let _ = c.save();
+                        Some(config_json(&c))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(ev) = ev {
+                    core.sink.emit("config", &ev);
+                }
+                if let Some(sched) = next_sched {
+                    core.nightlight.set_schedule(sched);
+                }
+            }
+        }
+        "nightlight.removeStop" => {
+            if let Some(idx) = payload.get("index").and_then(Value::as_u64).map(|i| i as usize) {
+                let mut next_sched = None;
+                let ev = if let Ok(mut c) = core.cfg.lock() {
+                    if c.night_light.schedule.len() > 1 && idx < c.night_light.schedule.len() {
+                        c.night_light.schedule.remove(idx);
+                        next_sched = Some(c.night_light.schedule.clone());
+                        let _ = c.save();
+                        Some(config_json(&c))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(ev) = ev {
+                    core.sink.emit("config", &ev);
+                }
+                if let Some(sched) = next_sched {
+                    core.nightlight.set_schedule(sched);
+                }
+            }
+        }
         "nightlight.apply" => {
+            let explicit_temp = payload
+                .get("temp")
+                .and_then(Value::as_u64)
+                .map(|t| (t as u32).clamp(2000, 6500));
             let (enabled, temp, cfg_ev) = if let Ok(mut c) = core.cfg.lock() {
                 if let Some(v) = payload.get("enabled").and_then(Value::as_bool) {
                     c.night_light.enabled = v;
                 }
-                if let Some(v) = payload.get("temp").and_then(Value::as_u64) {
-                    c.night_light.temperature_k = (v as u32).clamp(2000, 6500);
+                if let Some(t) = explicit_temp {
+                    c.night_light.temperature_k = t;
                 }
                 let _ = c.save();
                 let ev = config_json(&c);
@@ -4294,7 +4448,11 @@ fn es_core_dispatch_inner(
             if let Some(ev) = cfg_ev {
                 core.sink.emit("config", &ev);
             }
-            core.nightlight.apply(enabled, temp);
+            if explicit_temp.is_some() {
+                core.nightlight.apply(enabled, temp);
+            } else {
+                core.nightlight.set_enabled(enabled);
+            }
         }
 
         // Procedural UI Sounds (DSP + custom packs + evdev)

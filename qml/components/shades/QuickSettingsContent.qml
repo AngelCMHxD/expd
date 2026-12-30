@@ -84,8 +84,16 @@ Item {
     }
 
     readonly property bool isDark: Boolean(Core.config && Core.config.darkMode)
-    readonly property bool nightLightOn: Boolean(Core.config && Core.config.nightLightEnabled)
-    readonly property int nightLightTemp: Number((Core.config && Core.config.nightLightTemp) || 4000)
+    readonly property var nlState: Core.nightLight || ({})
+    readonly property bool nightLightOn: nlState.enabled !== undefined ? Boolean(nlState.enabled) : Boolean(Core.config && Core.config.nightLightEnabled)
+    readonly property int nightLightTemp: Number(nlState.currentKelvin || (nightLightOn ? ((Core.config && Core.config.nightLightTemp) || 4000) : 6500))
+    readonly property real nightLightIntensity: Number(nlState.currentIntensity || 0)
+    readonly property int nightLightDirection: Number(nlState.direction || 0)
+    readonly property var nightLightSchedule: (nlState.schedule && nlState.schedule.length > 0)
+        ? nlState.schedule
+        : ((Core.config && Core.config.nightLightSchedule && Core.config.nightLightSchedule.length > 0)
+            ? Core.config.nightLightSchedule
+            : [{ time: "07:00", intensity: 0 }, { time: "20:00", intensity: 40 }, { time: "23:00", intensity: 80 }])
     readonly property bool soundsOn: Boolean(Core.config && Core.config.soundsEnabled)
     readonly property real soundsVolume: (Core.config && Core.config.soundsVolume !== undefined) ? Number(Core.config.soundsVolume) : 0.45
     readonly property string soundsProfile: (Core.config && Core.config.soundsProfile) ? String(Core.config.soundsProfile) : "tactile"
@@ -953,7 +961,7 @@ Item {
                         else if (modelData === "bluetooth") Core.dispatch("bluetooth.togglePower", {});
                         else if (modelData === "mic") Core.dispatch("audio.toggleMicMute", {});
                         else if (modelData === "theme") Core.dispatch("theme.toggleDark", {});
-                        else if (modelData === "nightlight") Core.dispatch("nightlight.apply", { enabled: !qsRoot.nightLightOn, temp: qsRoot.nightLightTemp });
+                        else if (modelData === "nightlight") Core.dispatch("nightlight.setEnabled", { enabled: !qsRoot.nightLightOn });
                         else if (modelData === "dnd") Core.dispatch("notifications.toggleDnd", {});
                         else if (modelData === "ppd") Core.dispatch("power.cycle", {});
                         else if (modelData === "audio") Core.dispatch("audio.toggleMute", {});
@@ -2940,87 +2948,304 @@ Item {
             }
         }
 
-        // ── Night Light Subpage ──
+        // ── Night Light Subpage (ported from v1) ──
         ColumnLayout {
             visible: qsRoot.activePage === "nightlight"
             Layout.fillWidth: true
-            spacing: 10
+            spacing: 8
 
+            // Master toggle + live Kelvin readout
             Rectangle {
                 Layout.fillWidth: true
-                implicitHeight: nlCardCol.implicitHeight + 24
-                radius: 20
+                Layout.preferredHeight: 46
+                radius: 16
                 color: Theme.surfaceContainerHigh
 
-                ColumnLayout {
-                    id: nlCardCol
+                RowLayout {
                     anchors.fill: parent
-                    anchors.margins: 12
-                    spacing: 10
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 12
+                    spacing: 8
+
+                    Text {
+                        text: "󰖔"
+                        color: qsRoot.nightLightOn ? "#F59E0B" : Theme.fgSurfaceVariant
+                        font.family: Theme.fontMono
+                        font.pixelSize: 16
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsRoot.nightLightOn ? ("Active · " + qsRoot.nightLightTemp + "K") : "Off"
+                        color: Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+                    Rectangle {
+                        Layout.preferredWidth: 44
+                        Layout.preferredHeight: 24
+                        radius: 12
+                        color: qsRoot.nightLightOn ? Theme.primary : Theme.surfaceContainerHighest
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: qsRoot.nightLightOn ? (parent.width - width - 3) : 3
+                            width: 18; height: 18; radius: 9
+                            color: qsRoot.nightLightOn ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                            Behavior on x { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Core.dispatch("nightlight.setEnabled", { enabled: !qsRoot.nightLightOn })
+                        }
+                    }
+                }
+            }
+
+            // Live Kelvin & intensity status bar
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 54
+                radius: 16
+                color: Theme.surfaceContainerHigh
+
+                readonly property real ratio: qsRoot.nightLightOn
+                    ? Math.max(0.0, Math.min(1.0, qsRoot.nightLightIntensity / 100.0))
+                    : 0.0
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 14
+                    anchors.topMargin: 9
+                    anchors.bottomMargin: 9
+                    spacing: 6
 
                     RowLayout {
                         Layout.fillWidth: true
+                        Text { text: "6500K"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 10 }
+                        Item { Layout.fillWidth: true }
                         Text {
-                            Layout.fillWidth: true
-                            text: "Color temperature"
-                            color: Theme.fgSurface
-                            font.family: Theme.fontSans
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                        }
-                        Text {
-                            text: qsRoot.nightLightTemp + "K"
-                            color: qsRoot.nightLightOn ? Theme.primary : Theme.fgSurfaceVariant
+                            text: qsRoot.nightLightOn
+                                ? (qsRoot.nightLightTemp + "K · " + Math.round(qsRoot.nightLightIntensity) + "%")
+                                : "6500K · 0%"
+                            color: qsRoot.nightLightOn ? "#F59E0B" : Theme.fgSurfaceVariant
                             font.family: Theme.fontMono
-                            font.pixelSize: 12
-                            font.weight: Font.Bold
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
                         }
+                        Item { Layout.fillWidth: true }
+                        Text { text: "2200K"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 10 }
                     }
 
-                    A17Slider {
+                    Rectangle {
+                        id: qsNlTrack
                         Layout.fillWidth: true
-                        iconName: "moon"
-                        value: Math.max(0.0, Math.min(1.0, (qsRoot.nightLightTemp - 2000) / 4500.0))
-                        onValueEdited: v => {
-                            const k = Math.round((2000 + v * 4500) / 100) * 100;
-                            Core.dispatch("nightlight.apply", { enabled: qsRoot.nightLightOn, temp: k });
-                        }
-                    }
+                        Layout.preferredHeight: 8
+                        radius: 4
+                        color: Theme.surfaceContainerHighest
+                        clip: true
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        Repeater {
-                            model: [2700, 3500, 4000, 4500, 5500]
-                            delegate: Rectangle {
-                                required property int modelData
-                                readonly property bool sel: Math.abs(qsRoot.nightLightTemp - modelData) <= 100
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 28
-                                radius: 14
-                                color: sel ? Theme.primary : Theme.surfaceContainerHighest
-                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Rectangle {
+                            id: qsNlFill
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: Math.max(parent.parent.parent.ratio > 0.01 ? 8 : 0, qsNlTrack.width * parent.parent.parent.ratio)
+                            radius: 4
+                            clip: true
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0.0; color: "#FBBF24" }
+                                GradientStop { position: 1.0; color: "#EA580C" }
+                            }
+                            Behavior on width { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
 
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: modelData + "K"
-                                    color: sel ? Theme.fgPrimary : Theme.fgSurface
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: 10
-                                    font.weight: Font.DemiBold
+                            Rectangle {
+                                id: qsNlShimmer
+                                visible: qsRoot.nightLightOn && qsRoot.nightLightDirection !== 0 && qsNlFill.width > 16
+                                width: 36
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                opacity: 0.48
+                                property real progress: 0.0
+                                x: qsRoot.nightLightDirection > 0
+                                    ? (-width + progress * (qsNlFill.width + width))
+                                    : (qsNlFill.width - progress * (qsNlFill.width + width))
+                                gradient: Gradient {
+                                    orientation: Gradient.Horizontal
+                                    GradientStop { position: 0.0; color: "transparent" }
+                                    GradientStop { position: 0.5; color: "#FFFFFF" }
+                                    GradientStop { position: 1.0; color: "transparent" }
                                 }
 
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        Core.playSound("tileClick", 0);
-                                        Core.dispatch("nightlight.apply", { enabled: true, temp: modelData });
-                                    }
+                                NumberAnimation on progress {
+                                    running: qsNlShimmer.visible && qsRoot.activePage === "nightlight"
+                                    loops: Animation.Infinite
+                                    from: 0.0
+                                    to: 1.0
+                                    duration: 1100
+                                    easing.type: Easing.InOutSine
                                 }
                             }
                         }
                     }
+                }
+            }
+
+            // Editable schedule stops
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+
+                Repeater {
+                    model: qsRoot.nightLightSchedule
+
+                    delegate: Rectangle {
+                        id: qsNlStopRow
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 38
+                        radius: 12
+                        color: Theme.surfaceContainerHigh
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 8
+                            spacing: 6
+
+                            Rectangle {
+                                Layout.preferredWidth: 58
+                                Layout.preferredHeight: 26
+                                radius: 8
+                                color: qsNlTimeEdit.activeFocus ? Theme.surfaceContainerHighest : Theme.surfaceContainer
+                                border.width: qsNlTimeEdit.activeFocus ? 1 : 0
+                                border.color: Theme.primary
+
+                                TextInput {
+                                    id: qsNlTimeEdit
+                                    anchors.fill: parent
+                                    horizontalAlignment: TextInput.AlignHCenter
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    text: String(qsNlStopRow.modelData.time || "20:00")
+                                    color: Theme.fgSurface
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
+                                    maximumLength: 5
+                                    selectByMouse: true
+                                    onEditingFinished: Core.dispatch("nightlight.updateStop", {
+                                        index: qsNlStopRow.index,
+                                        time: text,
+                                        intensity: Number(qsNlStopRow.modelData.intensity || 0)
+                                    })
+                                    Keys.onReturnPressed: { focus = false; editingFinished(); }
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Rectangle {
+                                Layout.preferredWidth: 24; Layout.preferredHeight: 24; radius: 8
+                                color: qsNlMinusM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainer
+                                Text { anchors.centerIn: parent; text: "−"; color: Theme.fgSurface; font.pixelSize: 12; font.weight: Font.Bold }
+                                MouseArea {
+                                    id: qsNlMinusM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: Core.dispatch("nightlight.setStopIntensity", {
+                                        index: qsNlStopRow.index,
+                                        intensity: Math.max(0, Number(qsNlStopRow.modelData.intensity || 0) - 10)
+                                    })
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.preferredWidth: 50
+                                Layout.preferredHeight: 26
+                                radius: 8
+                                color: qsNlPctEdit.activeFocus ? Theme.surfaceContainerHighest : Theme.surfaceContainer
+                                border.width: qsNlPctEdit.activeFocus ? 1 : 0
+                                border.color: Theme.primary
+
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 1
+                                    TextInput {
+                                        id: qsNlPctEdit
+                                        width: 26
+                                        horizontalAlignment: TextInput.AlignRight
+                                        text: String(qsNlStopRow.modelData.intensity !== undefined ? qsNlStopRow.modelData.intensity : 0)
+                                        color: "#F59E0B"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        maximumLength: 3
+                                        selectByMouse: true
+                                        validator: IntValidator { bottom: 0; top: 100 }
+                                        onEditingFinished: Core.dispatch("nightlight.updateStop", {
+                                            index: qsNlStopRow.index,
+                                            time: String(qsNlStopRow.modelData.time || "20:00"),
+                                            intensity: parseInt(text, 10) || 0
+                                        })
+                                        Keys.onReturnPressed: { focus = false; editingFinished(); }
+                                    }
+                                    Text { text: "%"; color: Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 11 }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.preferredWidth: 24; Layout.preferredHeight: 24; radius: 8
+                                color: qsNlPlusM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainer
+                                Text { anchors.centerIn: parent; text: "+"; color: Theme.fgSurface; font.pixelSize: 12; font.weight: Font.Bold }
+                                MouseArea {
+                                    id: qsNlPlusM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: Core.dispatch("nightlight.setStopIntensity", {
+                                        index: qsNlStopRow.index,
+                                        intensity: Math.min(100, Number(qsNlStopRow.modelData.intensity || 0) + 10)
+                                    })
+                                }
+                            }
+
+                            Rectangle {
+                                visible: qsRoot.nightLightSchedule.length > 1
+                                Layout.preferredWidth: 24; Layout.preferredHeight: 24; radius: 8
+                                color: qsNlDelM.containsMouse ? Theme.alpha("#EF4444", 0.25) : "transparent"
+                                Text { anchors.centerIn: parent; text: "󰅖"; color: qsNlDelM.containsMouse ? "#EF4444" : Theme.fgSurfaceVariant; font.family: Theme.fontMono; font.pixelSize: 11 }
+                                MouseArea {
+                                    id: qsNlDelM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: Core.dispatch("nightlight.removeStop", { index: qsNlStopRow.index })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 34
+                Layout.topMargin: 4
+                radius: 12
+                color: qsNlAddM.containsMouse ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "+ Add schedule"
+                    color: qsNlAddM.containsMouse ? Theme.fgPrimaryContainer : Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                }
+
+                MouseArea {
+                    id: qsNlAddM
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: Core.dispatch("nightlight.addStop", { time: "21:00", intensity: 50 })
                 }
             }
         }
