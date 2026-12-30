@@ -60,27 +60,7 @@ Window {
         if (hasDisplays) {
             list.push({ id: "displays", label: "Displays", icon: "display" });
         }
-        if (hasCompositor) {
-            list.push({
-                id: "compositor",
-                label: compositorLabel,
-                icon: compositorLabel.toLowerCase().indexOf("umbriel") !== -1 ? "umbriel" : "customize"
-            });
-        }
         list.push({ id: "plugins", label: "Plugins", icon: "plugin" });
-        const pItems = (Core.plugins && Core.plugins.items) ? Core.plugins.items : ({});
-        const pIds = Object.keys(pItems).sort();
-        for (let i = 0; i < pIds.length; i++) {
-            const p = pItems[pIds[i]];
-            if (p && p.status === "ok" && String(p.settingsUrl || "").length > 0) {
-                list.push({
-                    id: "plugin:" + p.id,
-                    label: String(p.name || p.id),
-                    icon: "plugin",
-                    pluginId: String(p.id)
-                });
-            }
-        }
         list.push({ id: "system", label: "System", icon: "sysmon" });
         return list;
     }
@@ -499,7 +479,7 @@ Window {
         for (let i = 0; i < tabs.length; i++) {
             if (tabs[i].id === activeTab) return i;
         }
-        return 0;
+        return -1;
     }
 
     function selectTab(tabId) {
@@ -518,6 +498,15 @@ Window {
         else if (low === "template" || low === "templates") id = "templates";
         else if (low === "display" || low === "displays" || low === "monitor" || low === "monitors" || low === "outputs") id = hasDisplays ? "displays" : "general";
         else if (low === "umbriel" || low === "compositor") id = hasCompositor ? "compositor" : "general";
+        if (id.startsWith("plugin:")) {
+            const pid = id.slice(7);
+            activeTab = "plugins";
+            if (tabPlugins) tabPlugins.openPluginSubTab(pid);
+            if (pageScroll) pageScroll.contentY = 0;
+            Qt.callLater(win.ensureActiveTabVisible);
+            pageFade.restart();
+            return;
+        }
         if (id === activeTab) return;
         activeTab = id;
         if (pageScroll) {
@@ -528,20 +517,20 @@ Window {
     }
 
     function validateActiveTab() {
-        for (let i = 0; i < tabs.length; i++) {
-            if (tabs[i].id === activeTab) return;
-        }
-        if (activeTab.startsWith("plugin:")) {
-            if (Core.plugins && Core.plugins.items !== undefined) {
-                activeTab = "plugins";
-            }
-            return;
-        }
         if (activeTab === "compositor") {
-            if (Core.compositor && Core.compositor.available !== undefined) {
+            if (!hasCompositor && Core.compositor && Core.compositor.available !== undefined) {
                 activeTab = "general";
             }
             return;
+        }
+        if (activeTab.startsWith("plugin:")) {
+            const pid = activeTab.slice(7);
+            activeTab = "plugins";
+            if (tabPlugins) tabPlugins.openPluginSubTab(pid);
+            return;
+        }
+        for (let i = 0; i < tabs.length; i++) {
+            if (tabs[i].id === activeTab) return;
         }
         if (activeTab === "displays") {
             if (Core.displays && Core.displays.available !== undefined
@@ -554,7 +543,7 @@ Window {
     }
 
     function ensureActiveTabVisible() {
-        if (!navFlick || navFlick.height <= 0) return;
+        if (!navFlick || navFlick.height <= 0 || activeTabIndex < 0) return;
         const itemY = activeTabIndex * 44;
         const itemBottom = itemY + 38;
         const maxY = Math.max(0, navFlick.contentHeight - navFlick.height);
@@ -773,13 +762,13 @@ Window {
                                 id: activeNavPill
                                 z: 0
                                 visible: opacity > 0.01
-                                opacity: win.searching ? 0.0 : 1.0
-                                scale: win.searching ? 0.94 : 1.0
+                                opacity: (win.searching || win.activeTabIndex < 0) ? 0.0 : 1.0
+                                scale: (win.searching || win.activeTabIndex < 0) ? 0.94 : 1.0
                                 width: parent.width
                                 height: 38
                                 radius: 19
                                 color: Theme.primaryContainer
-                                y: win.activeTabIndex * 44
+                                y: Math.max(0, win.activeTabIndex) * 44
                                 Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                                 Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.002 } }
 
@@ -860,6 +849,56 @@ Window {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Dedicated compositor settings button in bottom-left footer
+                    Rectangle {
+                        id: compositorFooterBtn
+                        visible: win.hasCompositor
+                        readonly property bool selected: !win.searching && win.activeTab === "compositor"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 36
+                        radius: 18
+                        color: selected
+                            ? Theme.primaryContainer
+                            : (compFooterM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                        scale: compFooterM.pressed ? 0.96 : 1.0
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            spacing: 8
+
+                            VectorIcon {
+                                name: win.compositorLabel.toLowerCase().indexOf("umbriel") !== -1 ? "umbriel" : "customize"
+                                iconSize: 15
+                                color: compositorFooterBtn.selected ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: win.compositorLabel + " Settings"
+                                color: compositorFooterBtn.selected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: compositorFooterBtn.selected ? Font.DemiBold : Font.Medium
+                            }
+                        }
+
+                        MouseArea {
+                            id: compFooterM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onEntered: Core.playSound("hover", 0)
+                            onClicked: {
+                                Core.playSound("settingsButton", 0);
+                                win.selectTab("compositor");
                             }
                         }
                     }
@@ -1153,13 +1192,6 @@ Window {
                                 id: tabPlugins
                                 visible: win.searching ? (win._matchedTabIds.indexOf("plugins") !== -1) : (win.activeTab === "plugins")
                                 Layout.fillWidth: true
-                                onOpenPluginSettings: pid => win.selectTab("plugin:" + pid)
-                            }
-
-                            PluginSettingsSlot {
-                                id: tabPluginSettings
-                                pluginId: win.activeTab.startsWith("plugin:") ? win.activeTab.slice(7) : ""
-                                active: !win.searching && win.activeTab.startsWith("plugin:")
                             }
 
                             CompositorTab {
