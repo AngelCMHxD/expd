@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Effects
 import ".."
+import "../plugins"
 import "../../theme"
 
 ColumnLayout {
@@ -159,6 +160,46 @@ ColumnLayout {
     }
     readonly property var pluginsCfg: (Core.config && Core.config.plugins) ? Core.config.plugins : ({})
     readonly property var pluginItemsMap: pluginsRoot.items || ({})
+    readonly property var settingsPlugins: {
+        const out = [];
+        for (let i = 0; i < pluginList.length; i++) {
+            const p = pluginList[i];
+            if (p && p.status === "ok" && String(p.settingsUrl || "").length > 0) {
+                out.push(p);
+            }
+        }
+        return out;
+    }
+    readonly property var subTabs: {
+        const list = [
+            { id: "installed", label: "Installed (" + root.pluginList.length + ")" },
+            { id: "discover", label: "Discover (" + root.catalogItems.length + ")" }
+        ];
+        for (let i = 0; i < settingsPlugins.length; i++) {
+            const p = settingsPlugins[i];
+            list.push({
+                id: "plugin:" + String(p.id),
+                label: String(p.name || p.id),
+                pluginId: String(p.id)
+            });
+        }
+        return list;
+    }
+
+    function openPluginSubTab(pluginId) {
+        const pid = String(pluginId || "");
+        if (!pid) return;
+        activeView = "plugin:" + pid;
+    }
+
+    onSettingsPluginsChanged: {
+        if (activeView.startsWith("plugin:")) {
+            const pid = activeView.slice(7);
+            const found = settingsPlugins.some(p => String(p.id || "") === pid);
+            if (!found) activeView = "installed";
+        }
+    }
+
     readonly property var pluginList: {
         const out = [];
         for (const id in pluginItemsMap) {
@@ -349,51 +390,51 @@ ColumnLayout {
         }
     }
 
-    // Installed vs Discover switcher
+    // Installed, Discover, and per-plugin settings sub-tabs (matching Umbriel sub-tab strip)
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
 
-        Repeater {
-            model: [
-                { id: "installed", label: "Installed (" + root.pluginList.length + ")" },
-                { id: "discover", label: "Discover (" + root.catalogItems.length + ")" }
-            ]
-            delegate: Rectangle {
-                required property var modelData
-                readonly property bool selected: root.activeView === modelData.id
-                Layout.preferredHeight: 30
-                Layout.preferredWidth: tabTxt.implicitWidth + 24
-                radius: 15
-                color: selected ? Theme.primaryContainer : (tabMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
-                Behavior on color { ColorAnimation { duration: Motion.fast } }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
 
-                Text {
-                    id: tabTxt
-                    anchors.centerIn: parent
-                    text: modelData.label
-                    color: selected ? Theme.fgPrimaryContainer : Theme.fgSurface
-                    font.family: Theme.fontSans
-                    font.pixelSize: 12
-                    font.weight: selected ? Font.DemiBold : Font.Medium
-                }
+            Repeater {
+                model: root.subTabs
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool selected: root.activeView === modelData.id
+                    height: 30
+                    width: tabTxt.implicitWidth + 24
+                    radius: 15
+                    color: selected ? Theme.primaryContainer : (tabMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
 
-                MouseArea {
-                    id: tabMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        root.activeView = modelData.id;
-                        if (modelData.id === "discover" && root.catalogItems.length === 0) {
-                            Core.dispatch("plugin.catalog.refresh", { force: false });
+                    Text {
+                        id: tabTxt
+                        anchors.centerIn: parent
+                        text: modelData.label
+                        color: selected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: selected ? Font.DemiBold : Font.Medium
+                    }
+
+                    MouseArea {
+                        id: tabMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.activeView = modelData.id;
+                            if (modelData.id === "discover" && root.catalogItems.length === 0) {
+                                Core.dispatch("plugin.catalog.refresh", { force: false });
+                            }
                         }
                     }
                 }
             }
         }
-
-        Item { Layout.fillWidth: true }
 
         Rectangle {
             visible: root.activeView === "discover"
@@ -1390,7 +1431,7 @@ ColumnLayout {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.openPluginSettings(pCard.pid)
+                        onClicked: root.openPluginSubTab(pCard.pid)
                     }
                 }
 
@@ -1733,5 +1774,10 @@ ColumnLayout {
                 }
             }
         }
+    PluginSettingsSlot {
+        id: inlinePluginSettings
+        Layout.fillWidth: true
+        pluginId: root.activeView.startsWith("plugin:") ? root.activeView.slice(7) : ""
+        active: root.visible && root.activeView.startsWith("plugin:")
     }
 }
