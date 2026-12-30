@@ -136,12 +136,15 @@ ColumnLayout {
         Layout.fillWidth: true
         columns: 7
         columnSpacing: 2
+        uniformCellWidths: true
         Repeater {
             model: ["S", "M", "T", "W", "T", "F", "S"]
             delegate: Text {
                 required property string modelData
                 required property int index
                 Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.minimumWidth: 0
                 horizontalAlignment: Text.AlignHCenter
                 text: modelData
                 color: (index === 0 || index === 6) ? Theme.alpha(Theme.primary, 0.8) : Theme.fgSurfaceVariant
@@ -167,6 +170,7 @@ ColumnLayout {
             columns: 7
             columnSpacing: 2
             rowSpacing: 2
+            uniformCellWidths: true
             transform: Translate { id: calWGridSlide; x: 0 }
 
             Repeater {
@@ -177,6 +181,8 @@ ColumnLayout {
                         ? calWCol.eventsForDate(calWCol.viewYear, calWCol.viewMonth, modelData.day)
                         : []
                     Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    Layout.minimumWidth: 0
                     Layout.fillHeight: true
 
                     Rectangle {

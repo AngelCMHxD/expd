@@ -329,12 +329,15 @@ Item {
             Layout.fillWidth: true
             columns: 7
             columnSpacing: 2
+            uniformCellWidths: true
             Repeater {
                 model: ["S", "M", "T", "W", "T", "F", "S"]
                 delegate: Text {
                     required property string modelData
                     required property int index
                     Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    Layout.minimumWidth: 0
                     horizontalAlignment: Text.AlignHCenter
                     text: modelData
                     color: (index === 0 || index === 6) ? Theme.alpha(Theme.primary, 0.8) : Theme.fgSurfaceVariant
@@ -395,6 +398,7 @@ Item {
                 columns: 7
                 columnSpacing: 2
                 rowSpacing: 3
+                uniformCellWidths: true
                 transform: Translate { id: gridSlide; x: 0 }
 
                 Repeater {
@@ -409,6 +413,8 @@ Item {
                             ? root.eventsForDate(root.viewYear, root.viewMonth, modelData.day)
                             : []
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Layout.minimumWidth: 0
                         Layout.preferredHeight: 34
 
                         Rectangle {
