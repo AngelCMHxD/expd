@@ -536,7 +536,7 @@ ColumnLayout {
             Text {
                 visible: tr.subtitle.length > 0
                 Layout.fillWidth: true
-                elide: Text.ElideRight
+                wrapMode: Text.WordWrap
                 textFormat: Text.StyledText
                 text: root.highlightText(tr.subtitle)
                 color: Theme.fgSurfaceVariant
@@ -2484,6 +2484,7 @@ ColumnLayout {
                 }
                 ToggleRow {
                     label: "Allow tearing (fullscreen)"
+                    subtitle: "Bypass VSync for fullscreen apps/games that request immediate presentation — lowers input latency but may show horizontal screen tearing."
                     checked: Boolean(modelData.tearing)
                     onToggled: v => root.sendPatch({
                         action: "set_output", config_name: modelData.config_name, tearing: v
@@ -2491,6 +2492,7 @@ ColumnLayout {
                 }
                 ToggleRow {
                     label: "Direct scanout"
+                    subtitle: "Present fullscreen windows directly to the display hardware without compositing, reducing GPU overhead and latency."
                     checked: modelData.direct_scanout !== undefined ? Boolean(modelData.direct_scanout) : true
                     onToggled: v => root.sendPatch({
                         action: "set_output", config_name: modelData.config_name, direct_scanout: v
@@ -2498,6 +2500,7 @@ ColumnLayout {
                 }
                 ToggleRow {
                     label: "Cyclic workspaces"
+                    subtitle: "Wrap around from the last workspace back to the first (and vice versa) when cycling workspaces on this monitor."
                     checked: Boolean(modelData.cyclic_workspaces)
                     onToggled: v => root.sendPatch({
                         action: "set_output", config_name: modelData.config_name, cyclic_workspaces: v
@@ -2505,6 +2508,7 @@ ColumnLayout {
                 }
                 ToggleRow {
                     label: "Focus at startup"
+                    subtitle: "Move initial keyboard and pointer focus to this monitor when Umbriel launches."
                     checked: Boolean(modelData.focus_at_startup)
                     onToggled: v => root.sendPatch({
                         action: "set_output", config_name: modelData.config_name, focus_at_startup: v

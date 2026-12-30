@@ -688,7 +688,13 @@ ColumnLayout {
             RowLayout {
                 visible: root.isUmbriel
                 Layout.fillWidth: true
-                Text { Layout.fillWidth: true; text: "Allow tearing (fullscreen)"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text { Layout.fillWidth: true; text: "Allow tearing (fullscreen)"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Bypass VSync for fullscreen apps/games that request immediate presentation — lowers input latency but may show horizontal screen tearing."; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+                }
                 DispToggle {
                     checked: Boolean(monCard.modelData.tearing)
                     onToggled: v => Core.dispatch("compositor.patch", { action: "set_output", config_name: monCard.cname, tearing: v })
@@ -697,7 +703,13 @@ ColumnLayout {
             RowLayout {
                 visible: root.isUmbriel
                 Layout.fillWidth: true
-                Text { Layout.fillWidth: true; text: "Direct scanout"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text { Layout.fillWidth: true; text: "Direct scanout"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Present fullscreen windows directly to the display hardware without compositing, reducing GPU overhead and latency."; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+                }
                 DispToggle {
                     checked: monCard.modelData.direct_scanout !== undefined ? Boolean(monCard.modelData.direct_scanout) : true
                     onToggled: v => Core.dispatch("compositor.patch", { action: "set_output", config_name: monCard.cname, direct_scanout: v })
@@ -706,7 +718,13 @@ ColumnLayout {
             RowLayout {
                 visible: root.isUmbriel
                 Layout.fillWidth: true
-                Text { Layout.fillWidth: true; text: "Cyclic workspaces"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text { Layout.fillWidth: true; text: "Cyclic workspaces"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Wrap around from the last workspace back to the first (and vice versa) when cycling workspaces on this monitor."; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+                }
                 DispToggle {
                     checked: Boolean(monCard.modelData.cyclic_workspaces)
                     onToggled: v => Core.dispatch("compositor.patch", { action: "set_output", config_name: monCard.cname, cyclic_workspaces: v })
@@ -715,7 +733,13 @@ ColumnLayout {
             RowLayout {
                 visible: root.isUmbriel
                 Layout.fillWidth: true
-                Text { Layout.fillWidth: true; text: "Focus at startup"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text { Layout.fillWidth: true; text: "Focus at startup"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Move initial keyboard and pointer focus to this monitor when Umbriel launches."; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+                }
                 DispToggle {
                     checked: Boolean(monCard.modelData.focus_at_startup)
                     onToggled: v => Core.dispatch("compositor.patch", { action: "set_output", config_name: monCard.cname, focus_at_startup: v })

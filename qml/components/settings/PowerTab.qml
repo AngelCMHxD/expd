@@ -376,7 +376,7 @@ ColumnLayout {
                 Text {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: "Use native ext-session-lock-v1 locker instead of Qt/QML (may lock to a blank screen if it disconnects)"
+                    text: "Use the compositor-enforced ext-session-lock-v1 protocol instead of the Qt/QML overlay lock. More secure against input leaks, but if the locker crashes or disconnects the compositor may remain on a blank screen."
                     color: Theme.fgSurfaceVariant
                     font.family: Theme.fontSans
                     font.pixelSize: 11
