@@ -13,8 +13,11 @@ LayerWindow {
     signal toggleLauncher()
     signal requestAppMenu(string appId, bool pinned, var wins, real anchorX)
     signal unpinnedOrderEdited(var order)
+    signal tooltipRequested(string text, real anchorX, int dockHeight, string screenName)
+    signal tooltipHidden(bool immediate)
 
     readonly property string dockMode: (Core.config && Core.config.dockMode) ? Core.config.dockMode : "popup"
+    readonly property string dockTooltips: (Core.config && Core.config.dockTooltips) ? String(Core.config.dockTooltips) : "name"
     readonly property bool isPopupMode: dockMode === "popup"
     readonly property bool isOff: dockMode === "off"
     readonly property bool gameMode: Boolean(Core.config && Core.config.dockGameMode)
@@ -121,6 +124,7 @@ LayerWindow {
                 finishDrag(true);
             }
             hovered = false;
+            tooltipHidden(true);
         }
     }
 
@@ -153,6 +157,9 @@ LayerWindow {
         && (!isSuppressed || bottomOverlayOpen)
 
     onRevealedChanged: {
+        if (!revealed) {
+            tooltipHidden(true);
+        }
         if (_soundReady && isPopupMode) {
             Core.playSound(revealed ? "panelExpand" : "panelCollapse", 0);
         }
@@ -310,8 +317,21 @@ LayerWindow {
             property real pressContainerX: 0
             property real grabOffsetX: 0
 
-            onEntered: if (dock.revealed && !dock.dragActive) Core.playSound("hover", 0)
+            onEntered: {
+                if (dock.revealed && !dock.dragActive) {
+                    Core.playSound("hover", 0);
+                    if (dock.dockTooltips !== "none") {
+                        const txt = dock.tooltipTextForSlot(slot.appId, slot.wins);
+                        if (txt.length > 0) {
+                            const pt = slot.mapToItem(null, slot.width / 2, 0);
+                            dock.tooltipRequested(txt, pt.x, dock.isPopupMode ? 68 : 54, dock.myScreenName);
+                        }
+                    }
+                }
+            }
+            onExited: dock.tooltipHidden(false)
             onPressed: mouse => {
+                dock.tooltipHidden(true);
                 draggedThisPress = false;
                 if (mouse.button === Qt.LeftButton && slot.sectionCount > 1) {
                     const p = mapToItem(slot.sectionContainer, mouse.x, mouse.y);
@@ -366,6 +386,41 @@ LayerWindow {
     readonly property var allWindows: (Core.umbriel && Core.umbriel.windows) ? Core.umbriel.windows : []
     property var lastCycledWindowByApp: ({})
 
+    function appDisplayName(appId) {
+        const lo = String(appId || "").trim().toLowerCase();
+        if (!lo) return "";
+        const apps = Core.apps || [];
+        for (let i = 0; i < apps.length; i++) {
+            const a = apps[i];
+            if (!a) continue;
+            const aid = String(a.id || a.appId || "").trim().toLowerCase();
+            if (aid === lo && a.name) return String(a.name);
+        }
+        return String(appId);
+    }
+
+    function tooltipTextForSlot(appId, wins) {
+        if (dockTooltips === "none") return "";
+        const name = appDisplayName(appId);
+        if (dockTooltips === "window" && wins && wins.length > 0) {
+            if (wins.length === 1) {
+                const t = String(wins[0].title || "").trim();
+                return t.length > 0 ? t : name;
+            }
+            const lines = [name];
+            const cap = Math.min(4, wins.length);
+            for (let i = 0; i < cap; i++) {
+                const t = String(wins[i].title || "").trim();
+                lines.push("• " + (t.length > 0 ? t : name));
+            }
+            if (wins.length > cap) {
+                lines.push("+" + (wins.length - cap) + " more");
+            }
+            return lines.join("\n");
+        }
+        return name;
+    }
+
     function visualIndexFor(section, idx) {
         if (!dragActive || dragSection !== section || dragFromIdx < 0 || dragToIdx < 0)
             return idx;
@@ -378,6 +433,7 @@ LayerWindow {
     }
 
     function beginDrag(section, idx, appId, containerX, grabOffsetX) {
+        tooltipHidden(true);
         dragSection = section;
         dragFromIdx = idx;
         dragToIdx = idx;
@@ -723,8 +779,18 @@ LayerWindow {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onEntered: if (dock.revealed) Core.playSound("hover", 0)
+                        onEntered: {
+                            if (dock.revealed) {
+                                Core.playSound("hover", 0);
+                                if (dock.dockTooltips !== "none") {
+                                    const pt = parent.mapToItem(null, parent.width / 2, 0);
+                                    dock.tooltipRequested("Launcher", pt.x, dock.isPopupMode ? 68 : 54, dock.myScreenName);
+                                }
+                            }
+                        }
+                        onExited: dock.tooltipHidden(false)
                         onClicked: {
+                            dock.tooltipHidden(true);
                             Core.playSound("tileClick", 0);
                             dock.toggleLauncher();
                         }

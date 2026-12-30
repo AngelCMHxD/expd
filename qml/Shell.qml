@@ -236,6 +236,8 @@ QtObject {
             });
             obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX, desired));
             obj.unpinnedOrderEdited.connect(order => { shellRoot.unpinnedDockOrder = order; });
+            obj.tooltipRequested.connect((text, anchorX, dockH, scrName) => shellRoot.showBarTooltip(text, anchorX, true, dockH, scrName));
+            obj.tooltipHidden.connect(imm => shellRoot.hideBarTooltip(imm));
             shellRoot.bottomDock = obj;
         }
     }
@@ -280,6 +282,8 @@ QtObject {
                 });
                 obj.requestAppMenu.connect((appId, pinned, wins, anchorX) => shellRoot.openDockAppMenu(appId, pinned, wins, anchorX, scrName));
                 obj.unpinnedOrderEdited.connect(order => { shellRoot.unpinnedDockOrder = order; });
+                obj.tooltipRequested.connect((text, anchorX, dockH, scrName2) => shellRoot.showBarTooltip(text, anchorX, true, dockH, scrName2));
+                obj.tooltipHidden.connect(imm => shellRoot.hideBarTooltip(imm));
                 created.push(obj);
             }
         }
