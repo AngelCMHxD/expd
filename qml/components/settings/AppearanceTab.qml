@@ -960,9 +960,33 @@ ColumnLayout {
 
     // Interactive motion spring sliders
     SettingCard {
+        readonly property bool springsOn: root.cfg.springsEnabled !== undefined ? Boolean(root.cfg.springsEnabled) : true
+        readonly property real curMorphStiff: Number(root.cfg.morphStiffness || 420)
+        readonly property real curMorphDamp: Number(root.cfg.morphDampingRatio || 0.72)
+        readonly property real curPopStiff: Number(root.cfg.popStiffness || 480)
+        readonly property real curPopDamp: Number(root.cfg.popDampingRatio || 0.68)
+        readonly property var motionPresets: [
+            { id: "expressive", label: "Expressive", ms: 420, md: 0.72, ps: 480, pd: 0.68 },
+            { id: "snappy",     label: "Snappy",     ms: 660, md: 0.88, ps: 700, pd: 0.85 },
+            { id: "smooth",     label: "Smooth",     ms: 380, md: 1.05, ps: 420, pd: 1.05 },
+            { id: "gentle",     label: "Gentle",     ms: 240, md: 0.82, ps: 280, pd: 0.78 }
+        ]
+        readonly property string activePresetId: {
+            for (let i = 0; i < motionPresets.length; i++) {
+                const p = motionPresets[i];
+                if (Math.abs(curMorphStiff - p.ms) <= 1 && Math.abs(curMorphDamp - p.md) <= 0.015
+                    && Math.abs(curPopStiff - p.ps) <= 1 && Math.abs(curPopDamp - p.pd) <= 0.015) {
+                    return p.id;
+                }
+            }
+            return "custom";
+        }
+
         RowLayout {
             Layout.fillWidth: true
+            spacing: 10
             ColumnLayout {
+                Layout.fillWidth: true
                 spacing: 1
                 Text {
                     text: "Motion springs"
@@ -972,13 +996,14 @@ ColumnLayout {
                     font.weight: Font.Medium
                 }
                 Text {
-                    text: "Tune M3 Expressive morph and pop spring physics live"
+                    text: parent.parent.parent.springsOn
+                        ? "Tune M3 Expressive morph and pop spring physics live"
+                        : "Springs & transitions are instant while disabled"
                     color: Theme.fgSurfaceVariant
                     font.family: Theme.fontSans
                     font.pixelSize: 11
                 }
             }
-            Item { Layout.fillWidth: true }
             Rectangle {
                 Layout.preferredHeight: 30
                 Layout.preferredWidth: resetTxt.implicitWidth + 20
@@ -1005,6 +1030,74 @@ ColumnLayout {
                     }
                 }
             }
+            TogglePill {
+                checked: parent.parent.springsOn
+                onToggled: Core.dispatch("config.set", { springsEnabled: !parent.parent.springsOn })
+            }
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: 6
+            opacity: parent.springsOn ? 1.0 : 0.45
+            enabled: parent.springsOn
+
+            Repeater {
+                model: parent.parent.motionPresets
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool sel: parent.parent.activePresetId === modelData.id
+                    height: 28
+                    width: mpTxt.implicitWidth + 18
+                    radius: 14
+                    color: sel ? Theme.primaryContainer : (mpM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    border.width: sel ? 1 : 0
+                    border.color: Theme.alpha(Theme.primary, 0.45)
+                    Text {
+                        id: mpTxt
+                        anchors.centerIn: parent
+                        text: modelData.label
+                        color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: sel ? Font.DemiBold : Font.Medium
+                    }
+                    MouseArea {
+                        id: mpM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            Core.playSound("settingsButton", 0);
+                            Core.dispatch("config.set", {
+                                morphStiffness: modelData.ms,
+                                morphDampingRatio: modelData.md,
+                                popStiffness: modelData.ps,
+                                popDampingRatio: modelData.pd
+                            });
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                visible: parent.parent.activePresetId === "custom"
+                height: 28
+                width: custTxt.implicitWidth + 18
+                radius: 14
+                color: Theme.primaryContainer
+                border.width: 1
+                border.color: Theme.alpha(Theme.primary, 0.45)
+                Text {
+                    id: custTxt
+                    anchors.centerIn: parent
+                    text: "Custom"
+                    color: Theme.fgPrimaryContainer
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+            }
         }
 
         RowLayout {
@@ -1015,6 +1108,8 @@ ColumnLayout {
         }
         M3ESlider {
             Layout.fillWidth: true
+            enabled: parent.springsOn
+            opacity: parent.springsOn ? 1.0 : 0.45
             from: 180; to: 800; stepSize: 10
             value: Number(root.cfg.morphStiffness || 420)
             onMoved: Core.dispatch("config.set", { morphStiffness: value })
@@ -1028,6 +1123,8 @@ ColumnLayout {
         }
         M3ESlider {
             Layout.fillWidth: true
+            enabled: parent.springsOn
+            opacity: parent.springsOn ? 1.0 : 0.45
             from: 0.40; to: 1.20; stepSize: 0.02
             value: Number(root.cfg.morphDampingRatio || 0.72)
             onMoved: Core.dispatch("config.set", { morphDampingRatio: value })
@@ -1041,6 +1138,8 @@ ColumnLayout {
         }
         M3ESlider {
             Layout.fillWidth: true
+            enabled: parent.springsOn
+            opacity: parent.springsOn ? 1.0 : 0.45
             from: 180; to: 800; stepSize: 10
             value: Number(root.cfg.popStiffness || 480)
             onMoved: Core.dispatch("config.set", { popStiffness: value })
@@ -1054,6 +1153,8 @@ ColumnLayout {
         }
         M3ESlider {
             Layout.fillWidth: true
+            enabled: parent.springsOn
+            opacity: parent.springsOn ? 1.0 : 0.45
             from: 0.40; to: 1.20; stepSize: 0.02
             value: Number(root.cfg.popDampingRatio || 0.68)
             onMoved: Core.dispatch("config.set", { popDampingRatio: value })

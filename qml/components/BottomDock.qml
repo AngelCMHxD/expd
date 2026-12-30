@@ -735,9 +735,9 @@ LayerWindow {
                 Transition {
                     from: "hidden"; to: "shown"
                     ParallelAnimation {
-                        SpringAnimation { target: dockTranslate; property: "y"; spring: 7.8; damping: 0.34; epsilon: 0.05 }
-                        SpringAnimation { target: surface; property: "scale"; spring: 7.8; damping: 0.34; epsilon: 0.004 }
-                        SpringAnimation { target: iconsTranslate; property: "y"; spring: 9.0; damping: 0.38; epsilon: 0.05 }
+                        SpringAnimation { target: dockTranslate; property: "y"; spring: Motion.springsEnabled ? 7.8 : 0; damping: 0.34; epsilon: 0.05 }
+                        SpringAnimation { target: surface; property: "scale"; spring: Motion.springsEnabled ? 7.8 : 0; damping: 0.34; epsilon: 0.004 }
+                        SpringAnimation { target: iconsTranslate; property: "y"; spring: Motion.springsEnabled ? 9.0 : 0; damping: 0.38; epsilon: 0.05 }
                     }
                 },
                 Transition {

@@ -354,6 +354,8 @@ pub struct AppearanceConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MotionConfig {
+    /// Enable M3E spring physics and UI animations (false = instant transitions).
+    pub springs_enabled: bool,
     /// Damping ratio for M3E morph springs (< 1.0 gives expressive overshoot).
     pub morph_damping_ratio: f64,
     /// Stiffness for M3E morph springs.
@@ -714,6 +716,7 @@ impl Default for AppearanceConfig {
 impl Default for MotionConfig {
     fn default() -> Self {
         Self {
+            springs_enabled: true,
             morph_damping_ratio: 0.72,
             morph_stiffness: 420.0,
             pop_damping_ratio: 0.68,

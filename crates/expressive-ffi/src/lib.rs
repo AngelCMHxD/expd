@@ -226,6 +226,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "rotateOrder": c.wallpaper.rotate_order,
         "colorScheme": c.wallpaper.color_scheme,
         "enabledTemplates": c.appearance.enabled_templates,
+        "springsEnabled": c.motion.springs_enabled,
         "morphDampingRatio": c.motion.morph_damping_ratio,
         "morphStiffness": c.motion.morph_stiffness,
         "popDampingRatio": c.motion.pop_damping_ratio,
@@ -3425,6 +3426,10 @@ fn es_core_dispatch_inner(
                 }
                 if let Some(v) = payload.get("morphDampingRatio").and_then(Value::as_f64) {
                     c.motion.morph_damping_ratio = v.clamp(0.35, 1.5);
+                }
+                if let Some(v) = payload.get("springsEnabled").and_then(Value::as_bool) {
+                    c.motion.springs_enabled = v;
+                    changed = true;
                 }
                 if let Some(v) = payload.get("morphStiffness").and_then(Value::as_f64) {
                     c.motion.morph_stiffness = v.clamp(120.0, 900.0);
