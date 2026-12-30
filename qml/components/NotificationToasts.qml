@@ -22,6 +22,16 @@ LayerWindow {
 
     property bool stackExpanded: false
     property int layoutRev: 0
+    property bool _layoutQueued: false
+
+    function scheduleLayout() {
+        if (_layoutQueued) return;
+        _layoutQueued = true;
+        Qt.callLater(() => {
+            toastWin._layoutQueued = false;
+            toastWin.layoutRev++;
+        });
+    }
 
     layerVisible: !suppressed && toastModel.count > 0
     anchorTop: true
@@ -142,7 +152,7 @@ LayerWindow {
     ListModel {
         id: toastModel
         onCountChanged: {
-            toastWin.layoutRev++;
+            toastWin.scheduleLayout();
             if (count <= 2) toastWin.stackExpanded = false;
         }
     }
@@ -166,7 +176,8 @@ LayerWindow {
 
         function cardH(idx) {
             const it = toastRepeater.itemAt(idx);
-            return it ? it.cardHeight : 68;
+            if (!it || it.cardHeight <= 0) return 68;
+            return it.cardHeight;
         }
 
         function expandedY(idx) {
@@ -247,9 +258,9 @@ LayerWindow {
                 readonly property bool isCollapsedOverflow: !toastWin.stackExpanded && index >= 2
                 readonly property real cardHeight: Math.max(58, cardCol.implicitHeight + 20)
 
-                onCardHeightChanged: toastWin.layoutRev++
+                onCardHeightChanged: toastWin.scheduleLayout()
                 Component.onCompleted: {
-                    toastWin.layoutRev++;
+                    toastWin.scheduleLayout();
                     appeared = true;
                 }
 
@@ -272,6 +283,7 @@ LayerWindow {
                 }
 
                 Behavior on y {
+                    enabled: toastCard.appeared
                     SpringAnimation { spring: 10.5; damping: 0.62; epsilon: 0.5 }
                 }
 
