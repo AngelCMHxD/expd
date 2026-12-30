@@ -25,6 +25,7 @@
 
 #ifdef __linux__
 #include <malloc.h>
+#include <sys/resource.h>
 #endif
 
 static QString findQmlRoot(const QString &appDir)
@@ -54,6 +55,13 @@ int main(int argc, char *argv[])
 #ifdef __linux__
     mallopt(M_ARENA_MAX, 2);
     mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+    {
+        struct rlimit rl {};
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < 65536) {
+            rl.rlim_cur = std::min<rlim_t>(rl.rlim_max, 65536);
+            setrlimit(RLIMIT_NOFILE, &rl);
+        }
+    }
 #endif
 
     // Offline CLI help (`expd -h`, `expd --help`, `expd help [topic]`)

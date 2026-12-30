@@ -579,7 +579,9 @@ QtObject {
             });
             obj.closedDone.connect(() => {
                 if (shellRoot.settingsWin === obj) shellRoot.settingsWin = null;
-                obj.destroy();
+                obj.visible = false;
+                obj.close();
+                Qt.callLater(() => obj.destroy());
                 Core.trimHeap();
             });
             settingsWin = obj;
@@ -600,7 +602,9 @@ QtObject {
             if (isFocused && onSameWorkspace && isVisibleOnScreen && tabMatches) {
                 const obj = settingsWin;
                 settingsWin = null;
-                obj.destroy();
+                obj.visible = false;
+                obj.close();
+                Qt.callLater(() => obj.destroy());
                 Core.trimHeap();
             } else {
                 openSettings(tab);
@@ -637,20 +641,23 @@ QtObject {
         activeOverlay = name;
     }
 
-    function showBarTooltip(text, anchorX, fromBottom, barH) {
+    function showBarTooltip(text, anchorX, fromBottom, barH, screenName) {
         if (!text || String(text).trim().length === 0) {
             hideBarTooltip(true);
             return;
         }
-        if (activeOverlay.length > 0) return;
+        if (activeOverlay.length > 0 && !fromBottom) return;
+        const targetScr = screenName ? String(screenName) : "";
+        if (barTipWin && String(barTipWin.targetScreenName || "") !== targetScr) {
+            const old = barTipWin;
+            barTipWin = null;
+            old.destroy();
+        }
         if (!barTipWin) {
-            const obj = createLazy("components/ShellToolTip.qml", {});
+            const props = {};
+            if (targetScr.length > 0) props.targetScreenName = targetScr;
+            const obj = createLazy("components/ShellToolTip.qml", props);
             if (obj) {
-                obj.hiddenDone.connect(() => {
-                    if (shellRoot.barTipWin === obj) shellRoot.barTipWin = null;
-                    obj.destroy();
-                    Core.trimHeap();
-                });
                 barTipWin = obj;
             }
         }
