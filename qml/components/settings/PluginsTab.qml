@@ -13,6 +13,7 @@ ColumnLayout {
 
     readonly property var pluginsRoot: Core.plugins || ({})
     Component.onCompleted: {
+        _syncSubTabsModel();
         if (catalogItems.length === 0) {
             Core.dispatch("plugin.catalog.refresh", { force: false });
         }
@@ -185,6 +186,20 @@ ColumnLayout {
         }
         return list;
     }
+
+    property string _subTabsSig: ""
+    property var subTabsModel: []
+
+    function _syncSubTabsModel() {
+        const list = subTabs;
+        const sig = list.map(t => t.id + "\x1f" + t.label).join("\x1e");
+        if (sig !== _subTabsSig) {
+            _subTabsSig = sig;
+            subTabsModel = list;
+        }
+    }
+
+    onSubTabsChanged: _syncSubTabsModel()
 
     function openPluginSubTab(pluginId) {
         const pid = String(pluginId || "");
@@ -400,7 +415,7 @@ ColumnLayout {
             spacing: 8
 
             Repeater {
-                model: root.subTabs
+                model: root.subTabsModel
                 delegate: Rectangle {
                     required property var modelData
                     readonly property bool selected: root.activeView === modelData.id
