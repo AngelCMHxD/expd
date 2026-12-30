@@ -520,8 +520,8 @@ Window {
         else if (low === "umbriel" || low === "compositor") id = hasCompositor ? "compositor" : "general";
         if (id === activeTab) return;
         activeTab = id;
-        if (pageScroll && pageScroll.contentItem) {
-            pageScroll.contentItem.contentY = 0;
+        if (pageScroll) {
+            pageScroll.contentY = 0;
         }
         Qt.callLater(win.ensureActiveTabVisible);
         pageFade.restart();
@@ -960,28 +960,33 @@ Window {
                     NumberAnimation { target: pageScroll; property: "opacity"; from: 0.45; to: 1.0; duration: 170; easing.type: Easing.OutCubic }
                 }
 
-                ScrollView {
+                Flickable {
                     id: pageScroll
                     anchors.fill: parent
-                    contentWidth: availableWidth
                     clip: true
+                    contentWidth: width
+                    contentHeight: tabHost.implicitHeight + 48
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+                    readonly property bool needsScroll: contentHeight > height + 1
+                    interactive: !(win.activeTab === "compositor" && compositorTab.draggingMonitor)
+                        && !(win.activeTab === "displays" && tabDisplays.draggingMonitor)
                     transform: Translate { id: pageSlide; y: 0 }
 
-                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                     ScrollBar.vertical: ScrollBar {
                         id: pageScrollBar
-                        policy: (size > 0 && size < 0.999) ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                        policy: pageScroll.needsScroll ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
                         interactive: true
                         hoverEnabled: true
                         minimumSize: 0.12
-                        implicitWidth: 12
+                        implicitWidth: 10
                         topPadding: 8
                         bottomPadding: 8
-                        leftPadding: 3
-                        rightPadding: 3
+                        leftPadding: 2
+                        rightPadding: 2
 
                         background: Rectangle {
-                            radius: 6
+                            radius: 5
                             color: (pageScrollBar.hovered || pageScrollBar.pressed)
                                 ? Theme.alpha(Theme.fgSurfaceVariant, 0.10)
                                 : "transparent"
@@ -1000,16 +1005,10 @@ Window {
                         }
                     }
 
-                    Binding {
-                        target: pageScroll.contentItem
-                        property: "interactive"
-                        value: !(win.activeTab === "compositor" && compositorTab.draggingMonitor)
-                            && !(win.activeTab === "displays" && tabDisplays.draggingMonitor)
-                    }
-
                     Item {
-                        width: pageScroll.availableWidth
+                        width: pageScroll.width - 14
                         implicitHeight: tabHost.implicitHeight + 48
+                        height: implicitHeight
 
                         ColumnLayout {
                             id: tabHost

@@ -248,7 +248,6 @@ ColumnLayout {
         border.color: Theme.alpha(Theme.outlineVariant, 0.35)
         implicitHeight: col.implicitHeight + 28
         clip: true
-        Behavior on implicitHeight { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
         ColumnLayout {
             id: col
             anchors.left: parent.left
@@ -766,6 +765,7 @@ ColumnLayout {
                             font.family: Theme.fontSans
                             font.pixelSize: 11
                         }
+                        }
                     }
                 }
 
@@ -987,9 +987,9 @@ ColumnLayout {
                         }
                     }
 
-                    ColumnLayout {
+                    Item {
                         Layout.fillWidth: true
-                        spacing: 2
+                        implicitHeight: dCardTextCol.implicitHeight
 
                         MouseArea {
                             anchors.fill: parent
@@ -997,6 +997,13 @@ ColumnLayout {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: root.openCatalogDetail(dCard.modelData)
                         }
+
+                        ColumnLayout {
+                            id: dCardTextCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            spacing: 2
 
                         RowLayout {
                             spacing: 8
@@ -1029,6 +1036,7 @@ ColumnLayout {
                             color: Theme.fgSurfaceVariant
                             font.family: Theme.fontSans
                             font.pixelSize: 11
+                        }
                         }
                     }
 

@@ -58,8 +58,8 @@ Item {
 
     Loader {
         id: loader
+        width: root.width
         anchors.left: parent.left
-        anchors.right: parent.right
         anchors.top: parent.top
         onStatusChanged: {
             if (status === Loader.Error) {
