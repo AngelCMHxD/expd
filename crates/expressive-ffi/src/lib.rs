@@ -253,6 +253,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "updatesAutoCompile": c.updates.auto_compile,
         "updatesRepoPath": c.updates.repo_path,
         "updatesSourceRepo": c.updates.source_repo,
+        "updatesBranch": c.updates.branch,
         "soundsEnabled": c.sounds.enabled,
         "soundsVolume": c.sounds.volume,
         "soundsProfile": c.sounds.profile,
@@ -2935,8 +2936,27 @@ fn es_core_dispatch_inner(
                 );
             }
         }
-        "updates.fetchForks" => {
-            core.updates.fetch_forks_async();
+        "updates.fetchBranches" | "updates.fetchForks" => {
+            core.updates.fetch_branches_async();
+        }
+        "updates.selectBranch" => {
+            if let Some(raw) = payload.get("branch").and_then(Value::as_str) {
+                let b = raw.trim().to_string();
+                if !b.is_empty() {
+                    let ev = if let Ok(mut c) = core.cfg.lock() {
+                        c.updates.branch = b;
+                        let _ = c.save();
+                        Some(config_json(&c))
+                    } else {
+                        None
+                    };
+                    if let Some(ev) = ev {
+                        core.sink.emit("config", &ev);
+                    }
+                    core.updates.refresh_local();
+                    core.updates.check_updates_async(true);
+                }
+            }
         }
         "updates.selectSource" => {
             if let Some(raw) = payload.get("source").and_then(Value::as_str)

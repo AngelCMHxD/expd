@@ -39,8 +39,10 @@ pub struct UpdatesConfig {
     pub dev_mode: bool,
     pub auto_compile: bool,
     pub repo_path: String,
-    /// Selected GitHub source repo (`owner/repo`, e.g. `"AngelCMHxD/expd"` or `"TheBrunoRM/expd"`).
+    /// Selected GitHub source repo (`owner/repo`, kept for backward-compatible TOML deserialization).
     pub source_repo: String,
+    /// Selected branch inside `AngelCMHxD/expd` (e.g. `"main"` or `"bruno"`).
+    pub branch: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

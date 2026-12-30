@@ -23,15 +23,18 @@ ColumnLayout {
     readonly property bool localDirty: Boolean(upd.localDirty)
     readonly property string activeSource: String(upd.activeSource || "AngelCMHxD/expd")
     readonly property string selectedSource: String(upd.selectedSource || activeSource)
-    readonly property bool forkSwitchRequired: Boolean(upd.forkSwitchRequired)
+    readonly property string activeBranch: String(upd.activeBranch || (repoBranch.length > 0 ? repoBranch : "main"))
+    readonly property string selectedBranch: String(upd.selectedBranch || activeBranch)
+    readonly property bool branchSwitchRequired: Boolean(upd.branchSwitchRequired)
+    readonly property bool forkSwitchRequired: branchSwitchRequired
     readonly property bool updateAvailable: Boolean(upd.updateAvailable)
     readonly property int commitsBehind: Number(upd.commitsBehind || 0)
     readonly property int commitsAhead: Number(upd.commitsAhead || 0)
     readonly property string remoteCommit: String(upd.remoteCommit || "")
     readonly property bool hasPrebuiltRelease: Boolean(upd.hasPrebuiltRelease)
     readonly property string releaseTag: String(upd.releaseTag || "")
-    readonly property var forksList: (upd.forks && upd.forks.length !== undefined) ? upd.forks : []
-    readonly property bool forksLoading: Boolean(upd.forksLoading)
+    readonly property var branchesList: (upd.branches && upd.branches.length !== undefined) ? upd.branches : []
+    readonly property bool branchesLoading: Boolean(upd.branchesLoading)
     readonly property bool updChecking: Boolean(upd.checking)
     readonly property bool updBusy: Boolean(upd.busy)
     readonly property string updStage: String(upd.stage || "idle")
@@ -39,13 +42,13 @@ ColumnLayout {
     readonly property string updStatusText: String(upd.statusText || "")
     readonly property string updDetailText: String(upd.detailText || "")
     readonly property string updError: String(upd.error || "")
-    property bool forkDropdownOpen: false
+    property bool branchDropdownOpen: false
 
     onVisibleChanged: {
-        if (visible && forksList.length === 0 && !forksLoading) {
-            Core.dispatch("updates.fetchForks", {});
+        if (visible && branchesList.length === 0 && !branchesLoading) {
+            Core.dispatch("updates.fetchBranches", {});
         }
-        if (!visible) forkDropdownOpen = false;
+        if (!visible) branchDropdownOpen = false;
     }
 
     readonly property var stats: Core.stats || ({})
@@ -277,7 +280,7 @@ ColumnLayout {
                     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: {
                         Core.playSound("settingsButton", 0);
-                        Core.dispatch("updates.fetchForks", {});
+                        Core.dispatch("updates.fetchBranches", {});
                         Core.dispatch("updates.check", {});
                     }
                 }
@@ -469,7 +472,7 @@ ColumnLayout {
             }
         }
 
-        // GitHub Fork / Source dropdown selector
+        // Branch selector inside AngelCMHxD/expd
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 6
@@ -481,7 +484,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 1
                     Text {
-                        text: "Update source (GitHub repository / fork)"
+                        text: "Update branch (AngelCMHxD/expd)"
                         color: Theme.fgSurface
                         font.family: Theme.fontSans
                         font.pixelSize: 12
@@ -489,8 +492,8 @@ ColumnLayout {
                     }
                     Text {
                         text: root.hasPrebuiltRelease
-                            ? ("Prebuilt release available (" + root.releaseTag + ")")
-                            : "Builds from source on this repository"
+                            ? ("Prebuilt release available on main (" + root.releaseTag + ")")
+                            : "Builds from source on this branch"
                         color: Theme.fgSurfaceVariant
                         font.family: Theme.fontSans
                         font.pixelSize: 10
@@ -499,21 +502,21 @@ ColumnLayout {
 
                 Rectangle {
                     Layout.preferredHeight: 30
-                    Layout.preferredWidth: Math.min(260, forkBtnRow.implicitWidth + 22)
+                    Layout.preferredWidth: Math.min(260, branchBtnRow.implicitWidth + 22)
                     radius: 15
-                    color: root.forkDropdownOpen
+                    color: root.branchDropdownOpen
                         ? Theme.primaryContainer
-                        : (forkBtnM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
-                    border.width: root.forkDropdownOpen ? 1 : 0
+                        : (branchBtnM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                    border.width: root.branchDropdownOpen ? 1 : 0
                     border.color: Theme.alpha(Theme.primary, 0.5)
 
                     RowLayout {
-                        id: forkBtnRow
+                        id: branchBtnRow
                         anchors.centerIn: parent
                         spacing: 6
                         Text {
-                            text: root.selectedSource
-                            color: root.forkDropdownOpen ? Theme.fgPrimaryContainer : Theme.fgSurface
+                            text: root.selectedBranch
+                            color: root.branchDropdownOpen ? Theme.fgPrimaryContainer : Theme.fgSurface
                             font.family: Theme.fontMono
                             font.pixelSize: 11
                             font.weight: Font.DemiBold
@@ -521,40 +524,40 @@ ColumnLayout {
                         VectorIcon {
                             name: "chevronDown"
                             iconSize: 11
-                            color: root.forkDropdownOpen ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
-                            rotation: root.forkDropdownOpen ? 180 : 0
+                            color: root.branchDropdownOpen ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                            rotation: root.branchDropdownOpen ? 180 : 0
                             Behavior on rotation { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                         }
                     }
 
                     MouseArea {
-                        id: forkBtnM
+                        id: branchBtnM
                         anchors.fill: parent
                         enabled: !root.updBusy
                         hoverEnabled: true
                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: {
-                            root.forkDropdownOpen = !root.forkDropdownOpen;
-                            if (root.forkDropdownOpen && root.forksList.length <= 1) {
-                                Core.dispatch("updates.fetchForks", {});
+                            root.branchDropdownOpen = !root.branchDropdownOpen;
+                            if (root.branchDropdownOpen && root.branchesList.length <= 1) {
+                                Core.dispatch("updates.fetchBranches", {});
                             }
                         }
                     }
                 }
             }
 
-            // Expandable GitHub forks list + custom fork URL input
+            // Expandable AngelCMHxD/expd branches list
             Rectangle {
-                visible: root.forkDropdownOpen
+                visible: root.branchDropdownOpen
                 Layout.fillWidth: true
-                implicitHeight: forkDropCol.implicitHeight + 16
+                implicitHeight: branchDropCol.implicitHeight + 16
                 radius: 14
                 color: Theme.surfaceContainer
                 border.width: 1
                 border.color: Theme.alpha(Theme.outlineVariant, 0.45)
 
                 ColumnLayout {
-                    id: forkDropCol
+                    id: branchDropCol
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
@@ -566,9 +569,9 @@ ColumnLayout {
                         spacing: 6
                         Text {
                             Layout.fillWidth: true
-                            text: root.forksLoading
-                                ? "Fetching forks from GitHub…"
-                                : ("Available GitHub forks (" + root.forksList.length + ")")
+                            text: root.branchesLoading
+                                ? "Fetching branches from AngelCMHxD/expd…"
+                                : ("Available branches (" + root.branchesList.length + ")")
                             color: Theme.fgSurfaceVariant
                             font.family: Theme.fontSans
                             font.pixelSize: 10
@@ -576,11 +579,11 @@ ColumnLayout {
                         }
                         Rectangle {
                             Layout.preferredHeight: 22
-                            Layout.preferredWidth: rfForkTxt.implicitWidth + 14
+                            Layout.preferredWidth: rfBrTxt.implicitWidth + 14
                             radius: 11
-                            color: rfForkM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                            color: rfBrM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
                             Text {
-                                id: rfForkTxt
+                                id: rfBrTxt
                                 anchors.centerIn: parent
                                 text: "Refresh"
                                 color: Theme.fgSurface
@@ -588,37 +591,38 @@ ColumnLayout {
                                 font.pixelSize: 10
                             }
                             MouseArea {
-                                id: rfForkM
+                                id: rfBrM
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: Core.dispatch("updates.fetchForks", {})
+                                onClicked: Core.dispatch("updates.fetchBranches", {})
                             }
                         }
                     }
 
                     ListView {
-                        id: forksListView
+                        id: branchesListView
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.min(180, contentHeight)
                         spacing: 4
                         clip: true
                         boundsBehavior: Flickable.StopAtBounds
-                        model: root.forksList
+                        model: root.branchesList
 
                         delegate: Rectangle {
-                            id: forkItem
+                            id: brItem
                             required property var modelData
-                            readonly property string slug: String(modelData.fullName || "")
-                            readonly property bool sel: slug.toLowerCase() === root.selectedSource.toLowerCase()
-                            readonly property bool isAct: slug.toLowerCase() === root.activeSource.toLowerCase()
+                            readonly property string bName: String(modelData.name || "")
+                            readonly property string bSha: String(modelData.commitSha || "")
+                            readonly property bool sel: bName.toLowerCase() === root.selectedBranch.toLowerCase()
+                            readonly property bool isAct: bName.toLowerCase() === root.activeBranch.toLowerCase()
 
-                            width: forksListView.width
+                            width: branchesListView.width
                             height: 34
                             radius: 10
                             color: sel
                                 ? Theme.primaryContainer
-                                : (fiM.containsMouse ? Theme.surfaceContainerHighest : "transparent")
+                                : (biM.containsMouse ? Theme.surfaceContainerHighest : "transparent")
 
                             RowLayout {
                                 anchors.fill: parent
@@ -627,7 +631,7 @@ ColumnLayout {
                                 spacing: 6
 
                                 VectorIcon {
-                                    visible: forkItem.sel
+                                    visible: brItem.sel
                                     name: "check"
                                     iconSize: 12
                                     color: Theme.fgPrimaryContainer
@@ -636,104 +640,44 @@ ColumnLayout {
                                 Text {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
-                                    text: forkItem.slug
-                                    color: forkItem.sel ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                    text: brItem.bName
+                                    color: brItem.sel ? Theme.fgPrimaryContainer : Theme.fgSurface
                                     font.family: Theme.fontMono
                                     font.pixelSize: 11
-                                    font.weight: forkItem.sel ? Font.DemiBold : Font.Normal
+                                    font.weight: brItem.sel ? Font.DemiBold : Font.Normal
+                                }
+
+                                Text {
+                                    visible: brItem.bSha.length > 0
+                                    text: brItem.bSha
+                                    color: brItem.sel ? Theme.alpha(Theme.fgPrimaryContainer, 0.72) : Theme.fgSurfaceVariant
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
                                 }
 
                                 Rectangle {
-                                    visible: Boolean(forkItem.modelData.isUpstream)
-                                    height: 16; width: upTag.implicitWidth + 10; radius: 8
-                                    color: forkItem.sel ? Theme.alpha(Theme.fgPrimaryContainer, 0.16) : Theme.surfaceContainerHigh
-                                    Text { id: upTag; anchors.centerIn: parent; text: "Upstream"; color: forkItem.sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 9; font.weight: Font.Medium }
+                                    visible: Boolean(brItem.modelData.isDefault)
+                                    height: 16; width: defTag.implicitWidth + 10; radius: 8
+                                    color: brItem.sel ? Theme.alpha(Theme.fgPrimaryContainer, 0.16) : Theme.surfaceContainerHigh
+                                    Text { id: defTag; anchors.centerIn: parent; text: "Default"; color: brItem.sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 9; font.weight: Font.Medium }
                                 }
 
                                 Rectangle {
-                                    visible: forkItem.isAct
-                                    height: 16; width: actTag.implicitWidth + 10; radius: 8
+                                    visible: brItem.isAct
+                                    height: 16; width: actBrTag.implicitWidth + 10; radius: 8
                                     color: Theme.alpha("#52D874", 0.18)
-                                    Text { id: actTag; anchors.centerIn: parent; text: "Installed"; color: "#52D874"; font.family: Theme.fontSans; font.pixelSize: 9; font.weight: Font.DemiBold }
+                                    Text { id: actBrTag; anchors.centerIn: parent; text: "Current"; color: "#52D874"; font.family: Theme.fontSans; font.pixelSize: 9; font.weight: Font.DemiBold }
                                 }
                             }
 
                             MouseArea {
-                                id: fiM
+                                id: biM
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
-                                    root.forkDropdownOpen = false;
-                                    Core.dispatch("updates.selectSource", { source: forkItem.slug });
-                                }
-                            }
-                        }
-                    }
-
-                    // Custom GitHub fork URL input
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 30
-                            radius: 10
-                            color: Theme.surfaceContainerHigh
-                            border.width: customForkInput.activeFocus ? 1.5 : 1
-                            border.color: customForkInput.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.4)
-
-                            TextInput {
-                                id: customForkInput
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                verticalAlignment: TextInput.AlignVCenter
-                                color: Theme.fgSurface
-                                font.family: Theme.fontMono
-                                font.pixelSize: 11
-                                selectByMouse: true
-                                clip: true
-                                onAccepted: {
-                                    if (text.trim().length > 0) {
-                                        Core.dispatch("updates.selectSource", { source: text.trim() });
-                                        text = "";
-                                        root.forkDropdownOpen = false;
-                                    }
-                                }
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    visible: customForkInput.text.length === 0
-                                    text: "Paste custom fork URL (e.g. https://github.com/user/expd)"
-                                    color: Theme.alpha(Theme.fgSurfaceVariant, 0.65)
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: 10
-                                }
-                            }
-                        }
-                        Rectangle {
-                            Layout.preferredHeight: 30
-                            Layout.preferredWidth: useForkTxt.implicitWidth + 18
-                            radius: 10
-                            color: Theme.primaryContainer
-                            Text {
-                                id: useForkTxt
-                                anchors.centerIn: parent
-                                text: "Use"
-                                color: Theme.fgPrimaryContainer
-                                font.family: Theme.fontSans
-                                font.pixelSize: 11
-                                font.weight: Font.DemiBold
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    if (customForkInput.text.trim().length > 0) {
-                                        Core.dispatch("updates.selectSource", { source: customForkInput.text.trim() });
-                                        customForkInput.text = "";
-                                        root.forkDropdownOpen = false;
-                                    }
+                                    root.branchDropdownOpen = false;
+                                    Core.dispatch("updates.selectBranch", { branch: brItem.bName });
                                 }
                             }
                         }
@@ -742,9 +686,9 @@ ColumnLayout {
             }
         }
 
-        // Mandatory update notice when switching forks
+        // Mandatory update notice when switching branches
         Rectangle {
-            visible: root.forkSwitchRequired && !root.updBusy
+            visible: root.branchSwitchRequired && !root.updBusy
             Layout.fillWidth: true
             implicitHeight: swBannerCol.implicitHeight + 18
             radius: 12
@@ -763,7 +707,7 @@ ColumnLayout {
                 Text {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: "Fork changed (" + root.activeSource + " → " + root.selectedSource + "). Updating is required to switch cleanly. The shell keeps running while downloading/building and restarts once finished."
+                    text: "Branch changed (" + root.activeBranch + " → " + root.selectedBranch + "). Updating is required to switch cleanly. The shell keeps running while downloading/building and restarts once finished."
                     color: Theme.fgSurface
                     font.family: Theme.fontSans
                     font.pixelSize: 11

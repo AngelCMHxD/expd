@@ -64,6 +64,17 @@ impl BackgroundRetryState {
 pub type ToastFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BranchEntry {
+    pub name: String,
+    #[serde(rename = "commitSha")]
+    pub commit_sha: String,
+    #[serde(rename = "isDefault")]
+    pub is_default: bool,
+    #[serde(rename = "isLocal")]
+    pub is_local: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ForkEntry {
     #[serde(rename = "fullName")]
     pub full_name: String,
@@ -107,6 +118,12 @@ pub struct UpdatesState {
     pub active_source: String,
     #[serde(rename = "selectedSource")]
     pub selected_source: String,
+    #[serde(rename = "activeBranch")]
+    pub active_branch: String,
+    #[serde(rename = "selectedBranch")]
+    pub selected_branch: String,
+    #[serde(rename = "branchSwitchRequired")]
+    pub branch_switch_required: bool,
     #[serde(rename = "forkSwitchRequired")]
     pub fork_switch_required: bool,
     #[serde(rename = "updateAvailable")]
@@ -121,6 +138,9 @@ pub struct UpdatesState {
     pub release_tag: String,
     #[serde(rename = "hasPrebuiltRelease")]
     pub has_prebuilt_release: bool,
+    pub branches: Vec<BranchEntry>,
+    #[serde(rename = "branchesLoading")]
+    pub branches_loading: bool,
     pub forks: Vec<ForkEntry>,
     #[serde(rename = "forksLoading")]
     pub forks_loading: bool,
@@ -151,6 +171,9 @@ impl Default for UpdatesState {
             local_dirty: false,
             active_source: UPSTREAM_REPO.into(),
             selected_source: UPSTREAM_REPO.into(),
+            active_branch: "main".into(),
+            selected_branch: "main".into(),
+            branch_switch_required: false,
             fork_switch_required: false,
             update_available: false,
             commits_behind: 0,
@@ -158,6 +181,8 @@ impl Default for UpdatesState {
             remote_commit: String::new(),
             release_tag: String::new(),
             has_prebuilt_release: false,
+            branches: Vec::new(),
+            branches_loading: false,
             forks: Vec::new(),
             forks_loading: false,
             checking: false,
@@ -222,7 +247,7 @@ impl UpdatesHandle {
             .name("expd-updater".into())
             .spawn(move || {
                 std::thread::sleep(Duration::from_secs(12));
-                bg.fetch_forks_sync();
+                bg.fetch_branches_sync();
                 bg.check_updates_sync(false);
                 loop {
                     std::thread::sleep(Duration::from_secs(BG_BASE_INTERVAL_SECS));
@@ -298,12 +323,16 @@ impl UpdatesHandle {
         }
     }
 
-    pub fn fetch_forks_async(self: &Arc<Self>) {
+    pub fn fetch_branches_async(self: &Arc<Self>) {
         let h = Arc::clone(self);
         std::thread::Builder::new()
-            .name("expd-forks".into())
-            .spawn(move || h.fetch_forks_sync())
+            .name("expd-branches".into())
+            .spawn(move || h.fetch_branches_sync())
             .ok();
+    }
+
+    pub fn fetch_forks_async(self: &Arc<Self>) {
+        self.fetch_branches_async();
     }
 
     pub fn check_updates_async(self: &Arc<Self>, manual: bool) {
@@ -322,6 +351,131 @@ impl UpdatesHandle {
             .ok();
     }
 
+    fn fetch_branches_sync(&self) {
+        self.update_state(|st| {
+            st.branches_loading = true;
+        });
+
+        let snap = self.cfg.lock().map(|c| c.clone()).unwrap_or_default();
+        let mut branches: Vec<BranchEntry> = Vec::new();
+        let mut seen = std::collections::HashSet::<String>::new();
+
+        fn push_unique_branch(
+            branches: &mut Vec<BranchEntry>,
+            seen: &mut std::collections::HashSet<String>,
+            entry: BranchEntry,
+        ) {
+            let key = entry.name.to_lowercase();
+            if seen.insert(key) {
+                branches.push(entry);
+            }
+        }
+
+        // 1. Always include `main` first
+        push_unique_branch(
+            &mut branches,
+            &mut seen,
+            BranchEntry {
+                name: "main".into(),
+                commit_sha: String::new(),
+                is_default: true,
+                is_local: false,
+            },
+        );
+
+        // 2. Include local branches and `origin/*` tracking refs (works offline too)
+        if let Some(repo) = resolve_repo_dir(&snap) {
+            if let Some(raw) = git_output(&repo, &["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"]) {
+                for line in raw.lines() {
+                    let trimmed = line.trim();
+                    if let Some(name) = trimmed.strip_prefix("origin/")
+                        && !name.is_empty()
+                        && name != "HEAD"
+                    {
+                        if let Some(existing) = branches.iter_mut().find(|b| b.name.eq_ignore_ascii_case(name)) {
+                            existing.is_local = true;
+                        } else {
+                            push_unique_branch(
+                                &mut branches,
+                                &mut seen,
+                                BranchEntry {
+                                    name: name.to_string(),
+                                    commit_sha: String::new(),
+                                    is_default: name == "main",
+                                    is_local: true,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Fetch live branch list from GitHub API for AngelCMHxD/expd
+        match github_http_client() {
+            Ok(client) => {
+                let url = format!("https://api.github.com/repos/{UPSTREAM_REPO}/branches?per_page=100");
+                match client.get(&url).send() {
+                    Ok(resp) if resp.status().is_success() => {
+                        if let Ok(val) = resp.json::<serde_json::Value>()
+                            && let Some(arr) = val.as_array()
+                        {
+                            for item in arr {
+                                let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+                                    continue;
+                                };
+                                let sha = item
+                                    .get("commit")
+                                    .and_then(|c| c.get("sha"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(7)
+                                    .collect::<String>();
+                                if let Some(existing) = branches.iter_mut().find(|b| b.name.eq_ignore_ascii_case(name)) {
+                                    if !sha.is_empty() {
+                                        existing.commit_sha = sha;
+                                    }
+                                } else {
+                                    push_unique_branch(
+                                        &mut branches,
+                                        &mut seen,
+                                        BranchEntry {
+                                            name: name.to_string(),
+                                            commit_sha: sha,
+                                            is_default: name == "main",
+                                            is_local: false,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Ok(resp) => {
+                        tracing::warn!("updater: GitHub branches query returned HTTP {} for {}", resp.status(), url);
+                    }
+                    Err(err) => {
+                        tracing::warn!("updater: failed to fetch GitHub branches: {err}");
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!("updater: failed to build HTTP client for branches: {err}");
+            }
+        }
+
+        // Keep `main` first, then sort remaining branches alphabetically
+        if branches.len() > 2 {
+            branches[1..].sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        }
+
+        self.update_state(|st| {
+            st.branches = branches;
+            st.branches_loading = false;
+        });
+    }
+
+    #[allow(dead_code)]
     fn fetch_forks_sync(&self) {
         self.update_state(|st| {
             st.forks_loading = true;
@@ -523,26 +677,21 @@ impl UpdatesHandle {
             }
         });
 
-        let selected = self
-            .state_lock
-            .lock()
-            .map(|s| s.selected_source.clone())
-            .unwrap_or_else(|_| UPSTREAM_REPO.into());
+        let selected = UPSTREAM_REPO.to_string();
         let branch = self
             .state_lock
             .lock()
+            .map(|s| s.selected_branch.clone())
             .ok()
-            .and_then(|s| {
-                s.forks
-                    .iter()
-                    .find(|f| f.full_name.eq_ignore_ascii_case(&selected))
-                    .map(|f| f.default_branch.clone())
-            })
             .filter(|b| !b.is_empty())
             .unwrap_or_else(|| "main".into());
 
-        // Check latest GitHub release on selected fork
-        let (release_tag, has_prebuilt) = query_latest_release_info(&selected);
+        // Check latest GitHub release only when tracking `main`
+        let (release_tag, has_prebuilt) = if branch == "main" {
+            query_latest_release_info(&selected)
+        } else {
+            (String::new(), false)
+        };
 
         // If local repo exists, fetch selected source ref into FETCH_HEAD (non-destructive)
         let mut behind = 0usize;
@@ -681,20 +830,19 @@ impl UpdatesHandle {
 
         let (selected, fork_switch, repo_opt, default_branch, known_behind, has_prebuilt_cached) = {
             let st = self.state_lock.lock().unwrap();
-            let br = st
-                .forks
-                .iter()
-                .find(|f| f.full_name.eq_ignore_ascii_case(&st.selected_source))
-                .map(|f| f.default_branch.clone())
-                .filter(|b| !b.is_empty())
-                .unwrap_or_else(|| "main".into());
+            let br = if st.selected_branch.is_empty() {
+                "main".to_string()
+            } else {
+                st.selected_branch.clone()
+            };
+            let has_prebuilt = st.has_prebuilt_release && br == "main";
             (
-                st.selected_source.clone(),
-                st.fork_switch_required,
+                UPSTREAM_REPO.to_string(),
+                st.branch_switch_required,
                 initial_repo_opt,
                 br,
                 st.commits_behind,
-                st.has_prebuilt_release,
+                has_prebuilt,
             )
         };
 
@@ -913,7 +1061,7 @@ impl UpdatesHandle {
                 needs_compile = true;
             }
 
-            // Apply git update cleanly (ff-only when same fork; reset --hard FETCH_HEAD when explicitly switching forks)
+            // Apply git update cleanly (ff-only when same branch; checkout -B when switching branches)
             let git_ok = if !fork_switch && ahead == 0 {
                 Command::new("git")
                     .args(["merge", "--ff-only", "FETCH_HEAD"])
@@ -923,7 +1071,7 @@ impl UpdatesHandle {
                     .unwrap_or(false)
             } else {
                 Command::new("git")
-                    .args(["reset", "--hard", "FETCH_HEAD"])
+                    .args(["checkout", "-B", &default_branch, "FETCH_HEAD"])
                     .current_dir(&repo)
                     .status()
                     .map(|s| s.success())
@@ -1877,7 +2025,6 @@ fn inspect_local_state(cfg: &ShellConfig, mut prev: UpdatesState) -> UpdatesStat
         .unwrap_or_default();
     prev.running_from_local_repo = running_from_local;
 
-    let mut detected_active = String::new();
     if let Some(ref repo) = repo_opt {
         prev.branch = git_output(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
         prev.local_commit =
@@ -1885,38 +2032,20 @@ fn inspect_local_state(cfg: &ShellConfig, mut prev: UpdatesState) -> UpdatesStat
         prev.local_commit_subject =
             git_output(repo, &["log", "-1", "--format=%s"]).unwrap_or_default();
         prev.local_dirty = is_repo_dirty(repo);
-
-        // Determine active source from upstream remote of current branch (or `expd-source`, `fork`, `origin`)
-        if let Some(upstream_ref) =
-            git_output(repo, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
-            && let Some((remote_name, _)) = upstream_ref.split_once('/')
-            && let Some(url) = git_output(repo, &["remote", "get-url", remote_name])
-            && let Some(slug) = normalize_github_repo(&url)
-        {
-            detected_active = slug;
-        }
-        if detected_active.is_empty() {
-            for r in ["expd-source", "fork", "origin"] {
-                if let Some(url) = git_output(repo, &["remote", "get-url", r])
-                    && let Some(slug) = normalize_github_repo(&url)
-                {
-                    detected_active = slug;
-                    break;
-                }
-            }
-        }
     }
 
-    if detected_active.is_empty() {
-        detected_active = UPSTREAM_REPO.to_string();
-    }
-    prev.active_source = detected_active.clone();
-
-    let selected = normalize_github_repo(&cfg.updates.source_repo).unwrap_or(detected_active);
-    prev.selected_source = selected;
-    prev.fork_switch_required = !prev
-        .selected_source
-        .eq_ignore_ascii_case(&prev.active_source);
+    prev.active_source = UPSTREAM_REPO.to_string();
+    prev.selected_source = UPSTREAM_REPO.to_string();
+    let active_br = if prev.branch.is_empty() || prev.branch == "HEAD" {
+        "main".to_string()
+    } else {
+        prev.branch.clone()
+    };
+    prev.active_branch = active_br.clone();
+    let cfg_br = cfg.updates.branch.trim().to_string();
+    prev.selected_branch = if cfg_br.is_empty() { active_br } else { cfg_br };
+    prev.branch_switch_required = !prev.selected_branch.eq_ignore_ascii_case(&prev.active_branch);
+    prev.fork_switch_required = prev.branch_switch_required;
     if prev.fork_switch_required {
         prev.update_available = true;
     }
