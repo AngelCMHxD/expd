@@ -806,7 +806,6 @@ ColumnLayout {
                             font.family: Theme.fontSans
                             font.pixelSize: 11
                         }
-                        }
                     }
                 }
 
@@ -1774,6 +1773,8 @@ ColumnLayout {
                 }
             }
         }
+    }
+
     PluginSettingsSlot {
         id: inlinePluginSettings
         Layout.fillWidth: true
