@@ -1909,6 +1909,7 @@ impl PluginManager {
         on_reloaded: impl Fn(&Value) + Send + Sync + 'static,
     ) {
         use notify::{Config as NotifyConfig, RecursiveMode, Watcher};
+        use std::time::Instant;
         let dir = plugins_dir();
         let _ = std::fs::create_dir_all(&dir);
         let pm = Arc::clone(self);
@@ -1925,12 +1926,34 @@ impl PluginManager {
                 if watcher.watch(&dir, RecursiveMode::Recursive).is_err() {
                     return;
                 }
-                while let Ok(ev) = rx.recv() {
-                    if ev.is_err() {
+                while let Ok(res) = rx.recv() {
+                    let Ok(ev) = res else {
+                        continue;
+                    };
+                    if !is_plugin_content_event(&ev) {
                         continue;
                     }
-                    // Debounce bursty editor writes (350ms)
-                    while rx.recv_timeout(Duration::from_millis(350)).is_ok() {}
+                    // Debounce bursty editor writes (350ms), ignoring open/read/metadata noise.
+                    let start = Instant::now();
+                    let max_deadline = start + Duration::from_secs(2);
+                    let mut deadline = (start + Duration::from_millis(350)).min(max_deadline);
+                    loop {
+                        let now = Instant::now();
+                        if now >= deadline {
+                            break;
+                        }
+                        match rx.recv_timeout(deadline - now) {
+                            Ok(Ok(next_ev)) => {
+                                if is_plugin_content_event(&next_ev) {
+                                    deadline =
+                                        (Instant::now() + Duration::from_millis(350)).min(max_deadline);
+                                }
+                            }
+                            Ok(Err(_)) => {}
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
                     let snap_cfg = cfg.lock().ok().map(|c| c.clone());
                     if let Some(c) = snap_cfg {
                         let pm_c = Arc::clone(&pm);
@@ -2192,6 +2215,37 @@ pub fn run_detached_argv(args: &[String]) {
         .spawn();
 }
 
+fn is_plugin_content_event(ev: &notify::Event) -> bool {
+    use notify::event::{AccessKind, AccessMode, EventKind, ModifyKind};
+    let kind_ok = matches!(
+        ev.kind,
+        EventKind::Create(_)
+            | EventKind::Remove(_)
+            | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Name(_) | ModifyKind::Any)
+            | EventKind::Access(AccessKind::Close(AccessMode::Write))
+    );
+    if !kind_ok {
+        return false;
+    }
+    if ev.paths.is_empty() {
+        return true;
+    }
+    ev.paths.iter().any(|p| {
+        let ignored_dir = p.components().any(|c| {
+            let s = c.as_os_str();
+            s == ".git" || s == "__pycache__"
+        });
+        if ignored_dir {
+            return false;
+        }
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        !(name.ends_with(".pyc") || name.ends_with('~') || name.ends_with(".swp"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2450,5 +2504,52 @@ mod tests {
         assert_eq!(bypass["data"]["sublabel"], "Shared");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hot_reload_watcher_ignores_open_and_metadata_events() {
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, EventKind, MetadataKind, RemoveKind,
+        };
+        use notify::Event;
+
+        let make = |kind, path: &str| Event::new(kind).add_path(PathBuf::from(path));
+
+        assert!(!is_plugin_content_event(&make(
+            EventKind::Access(AccessKind::Open(AccessMode::Any)),
+            "/tmp/plugins/audio-effects/settings/Settings.qml",
+        )));
+        assert!(!is_plugin_content_event(&make(
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            "/tmp/plugins/audio-effects/settings/Settings.qml",
+        )));
+        assert!(!is_plugin_content_event(&make(
+            EventKind::Modify(notify::event::ModifyKind::Metadata(MetadataKind::Any)),
+            "/tmp/plugins/audio-effects/manifest.json",
+        )));
+        assert!(is_plugin_content_event(&make(
+            EventKind::Modify(notify::event::ModifyKind::Data(DataChange::Any)),
+            "/tmp/plugins/audio-effects/settings/Settings.qml",
+        )));
+        assert!(is_plugin_content_event(&make(
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+            "/tmp/plugins/audio-effects/settings/Settings.qml",
+        )));
+        assert!(is_plugin_content_event(&make(
+            EventKind::Create(CreateKind::File),
+            "/tmp/plugins/audio-effects/foo.qml",
+        )));
+        assert!(is_plugin_content_event(&make(
+            EventKind::Remove(RemoveKind::File),
+            "/tmp/plugins/audio-effects/foo.qml",
+        )));
+        assert!(!is_plugin_content_event(&make(
+            EventKind::Modify(notify::event::ModifyKind::Data(DataChange::Any)),
+            "/tmp/plugins/audio-effects/.git/index",
+        )));
+        assert!(!is_plugin_content_event(&make(
+            EventKind::Modify(notify::event::ModifyKind::Data(DataChange::Any)),
+            "/tmp/plugins/audio-effects/__pycache__/foo.pyc",
+        )));
     }
 }
