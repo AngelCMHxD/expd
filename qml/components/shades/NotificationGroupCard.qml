@@ -182,7 +182,12 @@ Item {
         Behavior on bottomLeftRadius { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
         Behavior on bottomRightRadius { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
-        readonly property bool isCardHovered: cardHover.containsMouse
+        HoverHandler {
+            id: cardHoverHandler
+        }
+
+        readonly property bool isCardHovered: cardHoverHandler.hovered
+            || cardHover.containsMouse
             || sDismissM.containsMouse || sExpM.containsMouse
             || gCloseM.containsMouse || gPillM.containsMouse
 
@@ -345,7 +350,7 @@ Item {
                         Layout.preferredHeight: 24
                         Layout.alignment: Qt.AlignTop
                         radius: 12
-                        readonly property bool shown: cardHover.containsMouse || sDismissM.containsMouse || sExpM.containsMouse
+                        readonly property bool shown: grpCard.isCardHovered
                         opacity: shown ? 1.0 : 0.0
                         color: Theme.alpha(Theme.fgSurface, 0.10)
                         Behavior on opacity { NumberAnimation { duration: 120 } }
@@ -529,7 +534,7 @@ Item {
                         Layout.preferredWidth: 22
                         Layout.preferredHeight: 22
                         radius: 11
-                        readonly property bool shown: cardHover.containsMouse || gCloseM.containsMouse || gPillM.containsMouse
+                        readonly property bool shown: grpCard.isCardHovered
                         opacity: shown ? 1.0 : 0.0
                         color: Theme.alpha(Theme.fgSurface, 0.10)
                         Behavior on opacity { NumberAnimation { duration: 120 } }
@@ -570,7 +575,7 @@ Item {
                             anchors.fill: parent
                             radius: parent.radius
                             color: Theme.primaryContainer
-                            opacity: gPillM.containsMouse ? 1.0 : 0.0
+                            opacity: (gPillM.containsMouse || grpCard.isCardHovered) ? 1.0 : 0.0
                             Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic } }
                         }
 
@@ -581,14 +586,14 @@ Item {
 
                             Text {
                                 text: grpSlot.itemCount
-                                color: gPillM.containsMouse ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                color: (gPillM.containsMouse || grpCard.isCardHovered) ? Theme.fgPrimaryContainer : Theme.fgSurface
                                 font.family: Theme.fontSans
                                 font.pixelSize: 10
                                 font.weight: Font.DemiBold
                             }
                             Text {
                                 text: "󰅀"
-                                color: gPillM.containsMouse ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                color: (gPillM.containsMouse || grpCard.isCardHovered) ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
                                 font.family: Theme.fontMono
                                 font.pixelSize: 11
                             }
@@ -632,28 +637,45 @@ Item {
                         }
 
                         Text {
+                            readonly property string bodyStr: String(modelData.body || "")
+                            Layout.fillWidth: bodyStr.length === 0
+                            Layout.maximumWidth: bodyStr.length > 0 ? 130 : -1
+                            elide: Text.ElideRight
+                            maximumLineCount: 1
+                            textFormat: Text.PlainText
+                            text: String(modelData.summary || grpSlot.appName)
+                            color: Theme.alpha(Theme.fgSurface, 0.90)
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                        }
+
+                        Text {
+                            readonly property string bodyStr: String(modelData.body || "")
+                            visible: bodyStr.length > 0
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             maximumLineCount: 1
-                            textFormat: Text.StyledText
-                            text: {
-                                const esc = function(s) {
-                                    return String(s || "")
-                                        .replace(/&/g, "&amp;")
-                                        .replace(/</g, "&lt;")
-                                        .replace(/>/g, "&gt;");
-                                };
-                                const title = esc(modelData.summary || grpSlot.appName);
-                                const body = esc(modelData.body || "");
-                                return body.length > 0
-                                    ? ("<b>" + title + "</b>  " + body)
-                                    : ("<b>" + title + "</b>");
-                            }
-                            color: Theme.fgSurface
+                            textFormat: Text.PlainText
+                            text: bodyStr
+                            color: Theme.fgSurfaceVariant
+                            opacity: 0.85
                             font.family: Theme.fontSans
                             font.pixelSize: 11
                         }
                     }
+                }
+
+                Text {
+                    visible: grpSlot.itemCount > 2
+                    Layout.fillWidth: true
+                    text: "+ " + (grpSlot.itemCount - 2) + " more · Click to expand"
+                    color: grpCard.isCardHovered ? Theme.primary : Theme.fgSurfaceVariant
+                    opacity: grpCard.isCardHovered ? 0.95 : 0.72
+                    font.family: Theme.fontSans
+                    font.pixelSize: 10
+                    font.weight: Font.Medium
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
                 }
             }
         }
@@ -673,6 +695,10 @@ Item {
             Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 56
+
+                HoverHandler {
+                    id: expHdrHoverHandler
+                }
 
                 MouseArea {
                     id: expHdrHover
@@ -737,7 +763,7 @@ Item {
                         Layout.preferredWidth: 22
                         Layout.preferredHeight: 22
                         radius: 11
-                        readonly property bool shown: expHdrHover.containsMouse || expCloseM.containsMouse || expPillM.containsMouse
+                        readonly property bool shown: expHdrHoverHandler.hovered || expHdrHover.containsMouse || expCloseM.containsMouse || expPillM.containsMouse
                         opacity: shown ? 1.0 : 0.0
                         color: Theme.alpha(Theme.fgSurface, 0.10)
                         Behavior on opacity { NumberAnimation { duration: 120 } }
@@ -856,14 +882,20 @@ Item {
                     }
 
                     Rectangle {
+                        id: childBg
                         anchors.fill: parent
                         anchors.topMargin: 1
-                        color: childHov.containsMouse
+                        readonly property bool rowHovered: childHoverHandler.hovered || childHov.containsMouse || cDisM.containsMouse || cExpM.containsMouse
+                        color: rowHovered
                             ? Theme.alpha(Theme.fgSurface, 0.05)
                             : Theme.alpha(Theme.fgSurface, 0.0)
                         opacity: childSlot.childRemoving ? 0.0 : 1.0
                         Behavior on opacity { NumberAnimation { duration: 140 } }
                         Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                        HoverHandler {
+                            id: childHoverHandler
+                        }
 
                         MouseArea {
                             id: childHov
@@ -997,7 +1029,7 @@ Item {
                                 Layout.preferredHeight: 24
                                 Layout.alignment: Qt.AlignTop
                                 radius: 12
-                                readonly property bool shown: childHov.containsMouse || cDisM.containsMouse || cExpM.containsMouse
+                                readonly property bool shown: childBg.rowHovered
                                 opacity: shown ? 1.0 : 0.0
                                 color: Theme.alpha(Theme.fgSurface, 0.10)
                                 Behavior on opacity { NumberAnimation { duration: 120 } }
