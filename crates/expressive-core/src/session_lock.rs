@@ -220,6 +220,7 @@ struct SessionLockState {
     confirm_vel: f32,
 
     // UI state
+    require_password: bool,
     username: String,
     password: String,
     dots: Vec<DotEntry>,
@@ -1488,6 +1489,55 @@ fn render_lock_surface(
         }
     }
 
+    // Subtle bottom-center hint pill when running in passwordless curtain mode
+    if !state.require_password
+        && let Some(ref f_reg) = state.font_regular
+    {
+        let label = "Click or press Enter / Space to unlock";
+        let text_w = measure_text(f_reg, label, 12.5);
+        let pill_w = (text_w + 36.0).round() as i32;
+        let pill_h = 34;
+        let pill_x = (bw - pill_w) / 2;
+        let pill_y = bh - 62;
+        draw_rounded_rect(
+            &mut frame,
+            bw,
+            bh,
+            pill_x,
+            pill_y,
+            pill_w,
+            pill_h,
+            pill_h as f32 * 0.5,
+            state.pal.surface_container,
+            0.76 * ua,
+        );
+        draw_rounded_border(
+            &mut frame,
+            bw,
+            bh,
+            pill_x,
+            pill_y,
+            pill_w,
+            pill_h,
+            pill_h as f32 * 0.5,
+            1.0,
+            state.pal.outline_variant,
+            0.65 * ua,
+        );
+        draw_text_centered(
+            &mut frame,
+            bw,
+            bh,
+            f_reg,
+            label,
+            12.5,
+            pill_x as f32 + pill_w as f32 * 0.5,
+            pill_y as f32 + 21.5,
+            state.pal.on_surface,
+            0.94 * ua,
+        );
+    }
+
     let byte_len = frame.len();
     if ls.shm_len != byte_len || ls.shm_ptr.is_null() {
         if !ls.shm_ptr.is_null() && ls.shm_len > 0 {
@@ -1724,6 +1774,14 @@ impl SessionLockState {
         }
     }
 
+    fn trigger_direct_unlock(&mut self) {
+        self.pending_power = None;
+        if self.unlocking_at.is_none() {
+            self.unlocking_at = Some(Instant::now());
+        }
+        self.dirty = true;
+    }
+
     fn submit_password(&mut self) {
         if self.password.is_empty() {
             return;
@@ -1836,6 +1894,11 @@ impl SessionLockState {
         // Clicking elsewhere clears confirmation
         if self.pending_power.take().is_some() {
             self.dirty = true;
+            return;
+        }
+
+        if !self.require_password {
+            self.trigger_direct_unlock();
         }
     }
 }
@@ -2079,6 +2142,22 @@ impl Dispatch<WlKeyboard, ()> for LockApp {
                 };
                 let kc = xkb::Keycode::new(key + 8);
                 let sym = xs.key_get_one_sym(kc);
+                if !app.state.require_password {
+                    match sym {
+                        xkb::Keysym::Return | xkb::Keysym::KP_Enter | xkb::Keysym::space => {
+                            if app.state.pending_power.is_none() {
+                                app.state.trigger_direct_unlock();
+                            }
+                        }
+                        xkb::Keysym::Escape => {
+                            if app.state.pending_power.take().is_some() {
+                                app.state.dirty = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
                 match sym {
                     xkb::Keysym::Return | xkb::Keysym::KP_Enter => {
                         app.state.submit_password();
@@ -2308,9 +2387,12 @@ pub fn run_ext_session_lock() -> bool {
     });
     let (font_bold, font_medium, font_regular, font_mono) = font_res;
 
+    let require_password = cfg.power.lock_require_password;
     let fp_stop = Arc::new(AtomicBool::new(false));
     let fp_child: Arc<std::sync::Mutex<Option<Child>>> = Arc::new(std::sync::Mutex::new(None));
-    spawn_fprintd(auth_tx.clone(), Arc::clone(&fp_stop), Arc::clone(&fp_child));
+    if require_password {
+        spawn_fprintd(auth_tx.clone(), Arc::clone(&fp_stop), Arc::clone(&fp_child));
+    }
 
     let mut app = LockApp {
         compositor: None,
@@ -2341,6 +2423,7 @@ pub fn run_ext_session_lock() -> bool {
             shown_power: None,
             confirm_t: 0.0,
             confirm_vel: 0.0,
+            require_password,
             username: current_username(),
             password: String::new(),
             dots: Vec::new(),
@@ -2353,7 +2436,7 @@ pub fn run_ext_session_lock() -> bool {
             cooldown_until: None,
             error_text: String::new(),
             is_error: false,
-            fp_active: true,
+            fp_active: require_password,
             fp_is_error: false,
             fp_shake_start: None,
             blur_t: 0.0,
@@ -2585,6 +2668,7 @@ pub fn run_ext_session_lock() -> bool {
     }
 
     if app.state.unlocked
+        && app.state.locked
         && let Some(lock) = app.state.lock.take()
     {
         lock.unlock_and_destroy();

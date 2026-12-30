@@ -250,6 +250,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "idleLockGraceSec": c.power.idle_lock_grace_sec,
         "idleSuspendSec": c.power.idle_suspend_sec,
         "experimentalLock": c.power.experimental_lock,
+        "lockRequirePassword": c.power.lock_require_password,
         "secondaryLockDisplay": c.power.secondary_lock_display,
         "updatesDevMode": c.updates.dev_mode,
         "updatesAutoCompile": c.updates.auto_compile,
@@ -3555,6 +3556,9 @@ fn es_core_dispatch_inner(
                 if let Some(v) = payload.get("experimentalLock").and_then(Value::as_bool) {
                     c.power.experimental_lock = v;
                 }
+                if let Some(v) = payload.get("lockRequirePassword").and_then(Value::as_bool) {
+                    c.power.lock_require_password = v;
+                }
                 if let Some(v) = payload.get("secondaryLockDisplay").and_then(Value::as_str)
                     && matches!(v, "clock" | "wallpaper" | "mirror" | "black")
                 {
@@ -5216,6 +5220,16 @@ fn es_core_dispatch_inner(
         "lock.graceActivity" => {
             core.lock.unlock_if_in_grace();
         }
+        "lock.unlockDirect" => {
+            let allow_direct = core
+                .cfg
+                .lock()
+                .map(|c| !c.power.lock_require_password)
+                .unwrap_or(false);
+            if allow_direct {
+                core.lock.unlock_direct();
+            }
+        }
         "session.suspend" => {
             let was_locked = trigger_session_lock(core);
             h.spawn(async move {
@@ -5311,12 +5325,12 @@ fn trigger_session_lock_parts_with_grace(
     grace: std::time::Duration,
 ) -> bool {
     let was_locked = lock.is_locked() || session_locking.load(Ordering::SeqCst);
-    let use_experimental = cfg
+    let (use_experimental, require_password) = cfg
         .lock()
-        .map(|c| c.power.experimental_lock)
-        .unwrap_or(false);
+        .map(|c| (c.power.experimental_lock, c.power.lock_require_password))
+        .unwrap_or((false, true));
     if !use_experimental {
-        lock.lock_with_grace(grace);
+        lock.lock_with_grace_and_auth(grace, require_password);
     } else if session_locking
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
@@ -5330,12 +5344,12 @@ fn trigger_session_lock_parts_with_grace(
                 locking_flag.store(false, Ordering::SeqCst);
                 if !ok {
                     // Never reopen grace on ext-session-lock-v1 fallback.
-                    fallback_lock.lock_with_grace(std::time::Duration::ZERO);
+                    fallback_lock.lock_with_grace_and_auth(std::time::Duration::ZERO, require_password);
                 }
             });
         if spawned.is_err() {
             session_locking.store(false, Ordering::SeqCst);
-            lock.lock_with_grace(grace);
+            lock.lock_with_grace_and_auth(grace, require_password);
         }
     }
     was_locked

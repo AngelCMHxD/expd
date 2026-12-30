@@ -266,6 +266,8 @@ pub struct PowerConfig {
     pub idle_lock_grace_sec: u32,
     pub idle_suspend_sec: u32,
     pub experimental_lock: bool,
+    /// Whether the lock screen requires PAM authentication (false = curtain mode: unlock on Enter, Space, or click).
+    pub lock_require_password: bool,
     /// What to display on secondary monitors while locked: "clock", "wallpaper", "mirror", or "black".
     pub secondary_lock_display: String,
 }
@@ -674,6 +676,7 @@ impl Default for PowerConfig {
             idle_lock_grace_sec: 0,
             idle_suspend_sec: 900,
             experimental_lock: false,
+            lock_require_password: true,
             secondary_lock_display: "clock".to_string(),
         }
     }
@@ -956,5 +959,20 @@ dark_mode = true
         let serialized = toml::to_string_pretty(&cfg).expect("serialize config");
         let roundtrip: ShellConfig = toml::from_str(&serialized).expect("roundtrip config");
         assert_eq!(roundtrip.sounds, cfg.sounds);
+    }
+
+    #[test]
+    fn power_lock_require_password_defaults_true_and_roundtrips_false() {
+        let old = r#"
+[power]
+idle_lock_sec = 120
+"#;
+        let mut cfg: ShellConfig = toml::from_str(old).expect("parse config without lock_require_password");
+        assert!(cfg.power.lock_require_password);
+
+        cfg.power.lock_require_password = false;
+        let serialized = toml::to_string_pretty(&cfg).expect("serialize config");
+        let roundtrip: ShellConfig = toml::from_str(&serialized).expect("roundtrip config");
+        assert!(!roundtrip.power.lock_require_password);
     }
 }

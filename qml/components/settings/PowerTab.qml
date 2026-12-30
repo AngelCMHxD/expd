@@ -19,6 +19,7 @@ ColumnLayout {
     readonly property int lockGraceSec: Number(cfg.idleLockGraceSec !== undefined ? cfg.idleLockGraceSec : 0)
     readonly property int suspendSec: Number(cfg.idleSuspendSec !== undefined ? cfg.idleSuspendSec : 900)
     readonly property bool experimentalLock: Boolean(cfg.experimentalLock)
+    readonly property bool lockRequirePassword: cfg.lockRequirePassword !== undefined ? Boolean(cfg.lockRequirePassword) : true
     readonly property string secondaryLockDisplay: String(cfg.secondaryLockDisplay || "clock")
 
     component TogglePill: Rectangle {
@@ -354,6 +355,37 @@ ColumnLayout {
                         onClicked: Core.dispatch("config.set", { secondaryLockDisplay: modelData.v })
                     }
                 }
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text {
+                    Layout.fillWidth: true
+                    text: "Require password on lock screen"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "When off, the lock screen acts as a curtain and unlocks immediately on Enter, Space, or click."
+                    color: Theme.fgSurfaceVariant
+                    font.family: Theme.fontSans
+                    font.pixelSize: 11
+                }
+            }
+            TogglePill {
+                checked: root.lockRequirePassword
+                onToggled: Core.dispatch("config.set", { lockRequirePassword: !root.lockRequirePassword })
             }
         }
 

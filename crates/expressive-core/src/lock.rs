@@ -485,10 +485,14 @@ impl LockHandle {
     }
 
     pub fn lock(&self) {
-        self.lock_with_grace(Duration::ZERO);
+        self.lock_with_grace_and_auth(Duration::ZERO, true);
     }
 
     pub fn lock_with_grace(&self, grace: Duration) {
+        self.lock_with_grace_and_auth(grace, true);
+    }
+
+    pub fn lock_with_grace_and_auth(&self, grace: Duration, require_password: bool) {
         let in_grace = !grace.is_zero();
         let now = boottime_now();
         let deadline = in_grace.then(|| now.saturating_add(grace));
@@ -526,7 +530,9 @@ impl LockHandle {
         if transitioned_hard_lock {
             info!("lock: hard lock cancelled active grace period");
             self.inner.emit();
-            spawn_fprint(Arc::clone(&self.inner));
+            if require_password {
+                spawn_fprint(Arc::clone(&self.inner));
+            }
             return;
         }
 
@@ -574,14 +580,22 @@ impl LockHandle {
                 if armed {
                     info!("lock: grace period expired; lock is now armed");
                     inner.emit();
-                    spawn_fprint(inner);
+                    if require_password {
+                        spawn_fprint(inner);
+                    }
                 }
             });
         } else {
             info!("lock: session locked");
             self.inner.emit();
-            spawn_fprint(Arc::clone(&self.inner));
+            if require_password {
+                spawn_fprint(Arc::clone(&self.inner));
+            }
         }
+    }
+
+    pub fn unlock_direct(&self) {
+        self.inner.unlock();
     }
 
     /// Atomically checks the `CLOCK_BOOTTIME` deadline and transitions from locked-in-grace
@@ -877,5 +891,26 @@ mod tests {
         assert!(!snap.in_grace);
         assert!(!h.unlock_if_in_grace());
         assert!(h.snapshot().locked);
+    }
+
+    #[test]
+    fn unlock_direct_clears_lock_without_pam() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let h = test_handle(rt.handle());
+        h.lock_with_grace_and_auth(Duration::ZERO, false);
+        assert!(h.snapshot().locked);
+        assert!(!h.snapshot().authenticating);
+        h.unlock_direct();
+        let snap = h.snapshot();
+        assert!(!snap.locked);
+        assert!(!snap.in_grace);
+        assert!(!snap.authenticating);
+        assert!(!snap.waiting_cooldown);
+        assert!(snap.error.is_empty());
+        assert!(!snap.is_error);
     }
 }

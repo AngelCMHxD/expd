@@ -18,6 +18,9 @@ LayerWindow {
     readonly property bool showClock: !isSecondary || secondaryMode === "clock" || secondaryMode === "mirror"
     readonly property bool showWallpaper: !isSecondary || secondaryMode !== "black"
 
+    readonly property bool requirePassword: (Core.config && Core.config.lockRequirePassword !== undefined)
+        ? Boolean(Core.config.lockRequirePassword)
+        : true
     readonly property var st: Core.lockState || ({})
     readonly property bool isLocked: Boolean(st.locked)
     readonly property bool isRestored: Boolean(st.restored)
@@ -85,7 +88,25 @@ LayerWindow {
         clockDate = d.toLocaleDateString(Qt.locale("en_US"), "dddd, MMMM d");
     }
 
+    function focusPrimaryTarget() {
+        if (isSecondary) return;
+        if (requirePassword) {
+            pwInput.forceActiveFocus();
+        } else {
+            curtainKeySink.forceActiveFocus();
+        }
+    }
+
+    function unlockDirect() {
+        if (requirePassword || !isLocked || unlocking) return;
+        Core.dispatch("lock.unlockDirect", {});
+    }
+
     function submitPassword() {
+        if (!requirePassword) {
+            unlockDirect();
+            return;
+        }
         if (pwInput.text.length === 0) return;
         if (isAuthBusy) {
             pendingSubmit = true;
@@ -132,8 +153,14 @@ LayerWindow {
                 }
             }
             if (!isSecondary) {
-                pwInput.forceActiveFocus();
+                lockWin.focusPrimaryTarget();
             }
+        }
+    }
+
+    onRequirePasswordChanged: {
+        if (!isSecondary && isLocked && !unlocking) {
+            focusTimer.restart();
         }
     }
 
@@ -200,7 +227,7 @@ LayerWindow {
     Timer {
         id: focusTimer
         interval: 50
-        onTriggered: pwInput.forceActiveFocus()
+        onTriggered: lockWin.focusPrimaryTarget()
     }
 
     Timer {
@@ -242,6 +269,60 @@ LayerWindow {
         id: root
         anchors.fill: parent
         opacity: 0.0
+
+        // Keyboard sink for passwordless curtain mode (Return, Enter, Space unlock immediately;
+        // intentionally no catch-all Keys.onPressed so media/volume keys never unlock accidentally).
+        Item {
+            id: curtainKeySink
+            anchors.fill: parent
+            enabled: !lockWin.isSecondary && !lockWin.requirePassword && lockWin.isLocked && !lockWin.unlocking
+            focus: !lockWin.isSecondary && !lockWin.requirePassword
+
+            Keys.onReturnPressed: event => {
+                event.accepted = true;
+                lockWin.unlockDirect();
+            }
+            Keys.onEnterPressed: event => {
+                event.accepted = true;
+                lockWin.unlockDirect();
+            }
+            Keys.onSpacePressed: event => {
+                event.accepted = true;
+                lockWin.unlockDirect();
+            }
+            Keys.onTabPressed: event => {
+                event.accepted = true;
+                powerRow.handleTab();
+            }
+            Keys.onBacktabPressed: event => {
+                event.accepted = true;
+                powerRow.handleBacktab();
+            }
+            Keys.onEscapePressed: event => {
+                if (powerRow.pendingAction !== "") {
+                    event.accepted = true;
+                    powerRow.pendingAction = "";
+                    powerRow.confirmFocused = false;
+                }
+            }
+        }
+
+        // Click-anywhere catcher for passwordless curtain mode (sits below status bar, media card, hint pill, and power buttons)
+        MouseArea {
+            id: curtainClickArea
+            anchors.fill: parent
+            z: 1
+            visible: !lockWin.requirePassword && lockWin.isLocked && !lockWin.unlocking
+            acceptedButtons: Qt.LeftButton
+            onClicked: {
+                if (powerRow.pendingAction !== "") {
+                    powerRow.pendingAction = "";
+                    powerRow.confirmFocused = false;
+                    return;
+                }
+                lockWin.unlockDirect();
+            }
+        }
 
         // Grace-period input catcher: any real mouse movement, click, or scroll
         // cancels auto-lock during the grace window, then disappears completely.
@@ -502,8 +583,8 @@ LayerWindow {
                         id: fpTopRow
                         anchors.centerIn: parent
                         spacing: 8
-                        readonly property bool fpShown: lockWin.showFullUi && (lockWin.fprintActive || lockWin.hint.length > 0)
-                        visible: lockWin.showFullUi && opacity > 0.01
+                        readonly property bool fpShown: lockWin.showFullUi && lockWin.requirePassword && (lockWin.fprintActive || lockWin.hint.length > 0)
+                        visible: lockWin.showFullUi && lockWin.requirePassword && opacity > 0.01
                         opacity: fpShown ? 1.0 : 0.0
                         Behavior on opacity { NumberAnimation { duration: Motion.fast } }
 
@@ -537,8 +618,8 @@ LayerWindow {
 
                     MouseArea {
                         anchors.fill: parent
-                        enabled: lockWin.showFullUi
-                        cursorShape: lockWin.showFullUi ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        enabled: lockWin.showFullUi && lockWin.requirePassword
+                        cursorShape: (lockWin.showFullUi && lockWin.requirePassword) ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: Core.dispatch("lock.retryFprint", {})
                     }
                 }
@@ -565,12 +646,12 @@ LayerWindow {
             // Middle: Frosted M3E Unlock Card (hidden until typing, authenticating, or error)
             Rectangle {
                 id: authCard
-                visible: lockWin.showFullUi
-                readonly property bool authVisible: pwInput.text.length > 0
+                visible: lockWin.showFullUi && lockWin.requirePassword
+                readonly property bool authVisible: lockWin.requirePassword && (pwInput.text.length > 0
                     || lockWin.submittedDotCount > 0
                     || lockWin.isAuthBusy
                     || lockWin.statusMessage.length > 0
-                    || lockWin.isError
+                    || lockWin.isError)
                 onAuthVisibleChanged: {
                     if (!lockWin.unlocking && lockWin.isLocked) {
                         lockWin.blurredOnUnlock = authVisible;
@@ -1001,6 +1082,190 @@ LayerWindow {
             }
         }
 
+        // Compact frosted MPRIS Media Player card (bottom-left)
+        Rectangle {
+            id: lockMedia
+            readonly property var m: Core.media || ({})
+            readonly property bool hasPlayer: Boolean(m.hasPlayer)
+            readonly property bool isPlaying: Boolean(m.isPlaying)
+            readonly property string titleText: String(m.title || "")
+            readonly property string artistText: String(m.artist || "")
+            readonly property string artSource: m.localArtPath
+                ? ("image://expressive/file/" + encodeURIComponent(String(m.localArtPath)))
+                : ""
+
+            visible: lockWin.showFullUi && hasPlayer
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: 28
+            anchors.bottomMargin: 24
+            z: 5
+            width: Math.min(340, Math.max(248, lockMediaRow.implicitWidth + 20))
+            height: 62
+            radius: 20
+            color: Theme.alpha(Theme.surfaceContainer, 0.78)
+            border.width: 1
+            border.color: Theme.glassBorder
+            clip: true
+
+            // Swallow clicks on card body so they never trigger curtain unlock
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.AllButtons
+            }
+
+            RowLayout {
+                id: lockMediaRow
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                spacing: 10
+
+                ClippingRect {
+                    Layout.preferredWidth: 44
+                    Layout.preferredHeight: 44
+                    radius: 11
+                    color: Theme.primaryContainer
+
+                    Image {
+                        id: lockMediaArtImg
+                        anchors.fill: parent
+                        source: lockMedia.artSource
+                        sourceSize.width: 96
+                        sourceSize.height: 96
+                        asynchronous: true
+                        fillMode: Image.PreserveAspectCrop
+                        visible: lockMedia.artSource.length > 0 && status === Image.Ready
+                        smooth: true
+                    }
+                    Text {
+                        anchors.centerIn: parent
+                        visible: lockMedia.artSource.length === 0 || lockMediaArtImg.status !== Image.Ready
+                        text: "󰎆"
+                        color: Theme.fgPrimaryContainer
+                        font.family: Theme.fontMono
+                        font.pixelSize: 18
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 80
+                    Layout.maximumWidth: 164
+                    spacing: 1
+
+                    Text {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        text: lockMedia.titleText.length > 0 ? lockMedia.titleText : "Now playing"
+                        color: Theme.fgSurface
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        visible: lockMedia.artistText.length > 0
+                        text: lockMedia.artistText
+                        color: Theme.fgSurfaceVariant
+                        font.family: Theme.fontSans
+                        font.pixelSize: 10
+                    }
+                }
+
+                RowLayout {
+                    spacing: 4
+
+                    Rectangle {
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        radius: 14
+                        color: lmPrevM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                        scale: lmPrevM.pressed ? 0.9 : 1.0
+                        Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping } }
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Text { anchors.centerIn: parent; text: "󰒮"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 14 }
+                        MouseArea { id: lmPrevM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("media.prev") }
+                    }
+
+                    Rectangle {
+                        Layout.preferredWidth: 34
+                        Layout.preferredHeight: 32
+                        radius: lockMedia.isPlaying ? 10 : 16
+                        color: Theme.primary
+                        scale: lmPlayM.pressed ? 0.9 : (lmPlayM.containsMouse ? 1.06 : 1.0)
+                        Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping } }
+                        Behavior on radius { SpringAnimation { spring: Motion.morphSpring; damping: Motion.morphDamping } }
+                        Text { anchors.centerIn: parent; text: lockMedia.isPlaying ? "󰏤" : "󰐊"; color: Theme.fgPrimary; font.family: Theme.fontMono; font.pixelSize: 15 }
+                        MouseArea { id: lmPlayM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("media.togglePlay") }
+                    }
+
+                    Rectangle {
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        radius: 14
+                        color: lmNextM.containsMouse ? Theme.surfaceContainerHighest : "transparent"
+                        scale: lmNextM.pressed ? 0.9 : 1.0
+                        Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping } }
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Text { anchors.centerIn: parent; text: "󰒭"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 14 }
+                        MouseArea { id: lmNextM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Core.dispatch("media.next") }
+                    }
+                }
+            }
+        }
+
+        // Subtle unlock hint pill for passwordless curtain mode (bottom-center)
+        Rectangle {
+            id: curtainHintPill
+            visible: lockWin.showFullUi && !lockWin.requirePassword
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 30
+            z: 4
+            height: 36
+            width: curtainHintRow.implicitWidth + 28
+            radius: height / 2
+            color: curtainHintM.containsMouse
+                ? Theme.alpha(Theme.surfaceContainerHigh, 0.86)
+                : Theme.alpha(Theme.surfaceContainer, 0.72)
+            border.width: 1
+            border.color: curtainHintM.containsMouse ? Theme.primary : Theme.glassBorder
+            scale: curtainHintM.pressed ? 0.96 : (curtainHintM.containsMouse ? 1.02 : 1.0)
+            Behavior on color { ColorAnimation { duration: Motion.fast } }
+            Behavior on border.color { ColorAnimation { duration: Motion.fast } }
+            Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+            RowLayout {
+                id: curtainHintRow
+                anchors.centerIn: parent
+                spacing: 8
+
+                Text {
+                    text: "󰌿"
+                    color: Theme.primary
+                    font.family: Theme.fontMono
+                    font.pixelSize: 14
+                }
+                Text {
+                    text: "Click or press Enter / Space to unlock"
+                    color: Theme.fgSurface
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                }
+            }
+
+            MouseArea {
+                id: curtainHintM
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: lockWin.unlockDirect()
+            }
+        }
+
         // Bottom-right circular power icon pills (with "Are you sure?" confirmation bubble)
         RowLayout {
             id: powerRow
@@ -1009,6 +1274,7 @@ LayerWindow {
             anchors.right: parent.right
             anchors.bottomMargin: 24
             anchors.rightMargin: 28
+            z: 5
             spacing: 10
 
             property string pendingAction: ""
@@ -1040,7 +1306,7 @@ LayerWindow {
                     powerRow.focusedIndex = -1;
                 }
                 if (powerRow.focusedIndex === -1) {
-                    pwInput.forceActiveFocus();
+                    lockWin.focusPrimaryTarget();
                 } else {
                     powerRow.forceActiveFocus();
                 }
@@ -1064,7 +1330,7 @@ LayerWindow {
                     powerRow.focusedIndex = -1;
                 }
                 if (powerRow.focusedIndex === -1) {
-                    pwInput.forceActiveFocus();
+                    lockWin.focusPrimaryTarget();
                 } else {
                     powerRow.forceActiveFocus();
                 }
@@ -1112,7 +1378,7 @@ LayerWindow {
                 powerRow.pendingAction = "";
                 powerRow.confirmFocused = false;
                 powerRow.focusedIndex = -1;
-                pwInput.forceActiveFocus();
+                lockWin.focusPrimaryTarget();
             }
 
             Timer {
