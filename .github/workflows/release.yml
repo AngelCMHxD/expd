@@ -50,7 +50,7 @@ jobs:
           pacman -Syu --noconfirm --needed \
             base-devel git cmake ninja pkgconf clang rustup \
             qt6-base qt6-declarative qt6-svg layer-shell-qt \
-            pipewire libpulse pam libxkbcommon
+            pipewire libpulse pam libxkbcommon bzip2 xz ffmpeg
           rustup default stable
 
       - name: Install dependencies (Fedora)
@@ -60,6 +60,8 @@ jobs:
             gcc-c++ git cmake ninja-build pkgconf-pkg-config clang-devel \
             qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel layer-shell-qt-devel \
             pipewire-devel pulseaudio-libs-devel pam-devel libxkbcommon-devel \
+            bzip2-devel xz-devel \
+            libavformat-free-devel libavcodec-free-devel libswscale-free-devel libavutil-free-devel \
             curl tar gzip
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           printf '%s\n/usr/local/sbin\n/usr/local/bin\n/usr/sbin\n/usr/bin\n/sbin\n/bin\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -74,7 +76,9 @@ jobs:
           $SUDO apt-get install -y --no-install-recommends \
             build-essential git cmake ninja-build pkg-config libclang-dev ca-certificates curl \
             qt6-base-dev qt6-declarative-dev libqt6svg6-dev liblayershellqtinterface-dev \
-            libpipewire-0.3-dev libpulse-dev libpam0g-dev libxkbcommon-dev
+            libpipewire-0.3-dev libpulse-dev libpam0g-dev libxkbcommon-dev \
+            libbz2-dev liblzma-dev \
+            libavformat-dev libavcodec-dev libswscale-dev libavutil-dev
           if ! command -v cargo >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -86,7 +90,17 @@ jobs:
           zypper --non-interactive install --no-recommends \
             gcc-c++ git cmake ninja pkgconf-pkg-config clang-devel curl tar gzip \
             qt6-base-devel qt6-declarative-devel qt6-svg-devel layer-shell-qt6-devel \
-            pipewire-devel libpulse-devel pam-devel libxkbcommon-devel
+            pipewire-devel libpulse-devel pam-devel libxkbcommon-devel \
+            libbz2-devel xz-devel
+          FFMPEG_PREFIX="$(zypper --non-interactive se -t package 'ffmpeg-*-libavformat-devel' 2>/dev/null \
+            | grep -oE 'ffmpeg-[0-9]+' | sort -Vu | tail -n1 || true)"
+          if [ -n "$FFMPEG_PREFIX" ]; then
+            zypper --non-interactive install --no-recommends \
+              "${FFMPEG_PREFIX}-libavformat-devel" \
+              "${FFMPEG_PREFIX}-libavcodec-devel" \
+              "${FFMPEG_PREFIX}-libswscale-devel" \
+              "${FFMPEG_PREFIX}-libavutil-devel"
+          fi
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           printf '%s\n/usr/local/sbin\n/usr/local/bin\n/usr/sbin\n/usr/bin\n/sbin\n/bin\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
@@ -147,7 +161,9 @@ jobs:
             qt6-base-dev qt6-declarative-dev libqt6svg6-dev liblayershellqtinterface-dev \
             qml6-module-qtquick qml6-module-qtquick-layouts qml6-module-qtquick-controls \
             qml6-module-qtquick-effects qml6-module-qtquick-window \
-            libpipewire-0.3-dev libpulse-dev libpam0g-dev libxkbcommon-dev
+            libpipewire-0.3-dev libpulse-dev libpam0g-dev libxkbcommon-dev \
+            libbz2-dev liblzma-dev \
+            libavformat-dev libavcodec-dev libswscale-dev libavutil-dev
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           printf '%s\n/usr/local/sbin\n/usr/local/bin\n/usr/sbin\n/usr/bin\n/sbin\n/bin\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 

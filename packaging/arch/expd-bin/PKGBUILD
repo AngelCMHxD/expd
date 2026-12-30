@@ -1,6 +1,6 @@
 # Maintainer: AngelCMHxD
 pkgname=expd-bin
-pkgver=2.0.0
+pkgver=2.1.0
 pkgrel=1
 pkgdesc='Lightweight Wayland desktop shell built with Rust and Qt6/QML (prebuilt binary)'
 arch=('x86_64')
@@ -15,10 +15,12 @@ depends=(
     'libpulse'
     'pam'
     'libxkbcommon'
+    'bzip2'
+    'xz'
+    'ffmpeg'
 )
 optdepends=(
     'awww: animated wallpaper daemon support'
-    'ffmpeg: animated video wallpaper support'
     'fprintd: fingerprint unlock support'
     'gnome-online-accounts: Google Calendar sync'
     'gnome-online-accounts-gtk: account login UI for Calendar sync'

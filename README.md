@@ -74,6 +74,7 @@ expd toggle qs
 expd toggle launcher
 expd toggle wallpapers
 expd toggle settings
+expd toggle sysmon
 expd screenshot
 expd colorpicker
 expd clipboard

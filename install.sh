@@ -211,19 +211,19 @@ else
         case "$DISTRO" in
             arch)
                 pm_label="pacman"
-                dep_cmd=(pacman -S --needed --noconfirm qt6-base qt6-declarative qt6-svg layer-shell-qt pipewire libpulse pam libxkbcommon)
+                dep_cmd=(pacman -S --needed --noconfirm qt6-base qt6-declarative qt6-svg layer-shell-qt pipewire libpulse pam libxkbcommon bzip2 xz ffmpeg)
                 ;;
             fedora)
                 pm_label="dnf"
-                dep_cmd=(dnf install -y qt6-qtbase qt6-qtdeclarative qt6-qtsvg layer-shell-qt pipewire-libs pulseaudio-libs pam libxkbcommon)
+                dep_cmd=(dnf install -y qt6-qtbase qt6-qtdeclarative qt6-qtsvg layer-shell-qt pipewire-libs pulseaudio-libs pam libxkbcommon bzip2-libs xz-libs libavformat-free libavcodec-free libswscale-free libavutil-free)
                 ;;
             ubuntu|debian)
                 pm_label="apt"
-                dep_cmd=(apt-get install -y libqt6svg6 qml6-module-qtquick qml6-module-qtquick-layouts qml6-module-qtquick-controls qml6-module-qtquick-effects qml6-module-qtquick-window liblayershellqtinterface6 pipewire libpulse0 libxkbcommon0)
+                dep_cmd=(apt-get install -y libqt6svg6 qml6-module-qtquick qml6-module-qtquick-layouts qml6-module-qtquick-controls qml6-module-qtquick-effects qml6-module-qtquick-window liblayershellqtinterface6 pipewire libpulse0 libxkbcommon0 libbz2-1.0 liblzma5 ffmpeg)
                 ;;
             opensuse)
                 pm_label="zypper"
-                dep_cmd=(zypper --non-interactive install libQt6Core6 libQt6Quick6 libQt6Svg6 qt6-declarative-imports layer-shell-qt6 libpipewire-0_3-0 libpulse0 libxkbcommon0)
+                dep_cmd=(zypper --non-interactive install libQt6Core6 libQt6Quick6 libQt6Svg6 qt6-declarative-imports layer-shell-qt6 libpipewire-0_3-0 libpulse0 libxkbcommon0 libbz2-1 liblzma5 ffmpeg)
                 ;;
         esac
 
