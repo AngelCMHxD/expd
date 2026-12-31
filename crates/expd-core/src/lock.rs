@@ -1,13 +1,16 @@
 use serde::Serialize;
 use std::ffi::{c_char, c_int, c_void, CString};
-use std::process::Stdio;
+use std::path::Path;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
 use tokio::runtime::Handle;
+use tokio::task::JoinHandle;
 use tracing::{info, warn};
+use zbus::export::ordered_stream::OrderedStreamExt;
+use zbus::zvariant::OwnedObjectPath;
+use zbus::{Connection, Proxy};
+use zeroize::Zeroize;
 
 const PAM_SUCCESS: c_int = 0;
 const PAM_PROMPT_ECHO_OFF: c_int = 1;
@@ -86,8 +89,18 @@ unsafe extern "C" fn pam_conv_cb(
     PAM_SUCCESS
 }
 
+/// Detect a valid PAM service name portably across Arch, Fedora, Debian, Ubuntu, and openSUSE.
+pub(crate) fn detect_pam_service() -> &'static str {
+    for candidate in ["expd", "login", "system-auth", "common-auth", "su"] {
+        if Path::new("/etc/pam.d").join(candidate).is_file() {
+            return candidate;
+        }
+    }
+    "login"
+}
+
 pub(crate) fn verify_pam_password(username: &str, password: &str) -> Result<bool, String> {
-    let service = CString::new("system-auth").map_err(|e| e.to_string())?;
+    let service = CString::new(detect_pam_service()).map_err(|e| e.to_string())?;
     let user = CString::new(username).map_err(|e| e.to_string())?;
     let pw = CString::new(password).map_err(|e| e.to_string())?;
     let mut pw_bytes = pw.into_bytes_with_nul();
@@ -100,7 +113,7 @@ pub(crate) fn verify_pam_password(username: &str, password: &str) -> Result<bool
 
     let start_rc = unsafe { pam_start(service.as_ptr(), user.as_ptr(), &conv, &mut pamh) };
     if start_rc != PAM_SUCCESS || pamh.is_null() {
-        pw_bytes.fill(0);
+        pw_bytes.zeroize();
         return Err(format!("pam_start failed ({start_rc})"));
     }
 
@@ -108,38 +121,22 @@ pub(crate) fn verify_pam_password(username: &str, password: &str) -> Result<bool
     unsafe {
         pam_end(pamh, auth_rc);
     }
-    pw_bytes.fill(0);
+    pw_bytes.zeroize();
 
     Ok(auth_rc == PAM_SUCCESS)
 }
 
 pub(crate) fn current_username() -> String {
-    std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
-        .unwrap_or_else(|_| "user".to_string())
-}
-
-fn has_bin(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|p| p.join(name).is_file()))
-        .unwrap_or(false)
-}
-
-fn lock_state_path() -> std::path::PathBuf {
-    let base = std::env::var("XDG_RUNTIME_DIR")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/tmp".to_string());
-    std::path::PathBuf::from(base).join("expd-lock-state")
+    crate::util::current_username()
 }
 
 fn write_lock_state_file(locked: bool) {
-    let path = lock_state_path();
+    let path = crate::paths::lock_state_path();
     let _ = std::fs::write(&path, if locked { "1" } else { "0" });
 }
 
 fn read_lock_state_file() -> bool {
-    std::fs::read_to_string(lock_state_path())
+    std::fs::read_to_string(crate::paths::lock_state_path())
         .map(|s| s.trim() == "1")
         .unwrap_or(false)
 }
@@ -191,7 +188,7 @@ struct LockData {
 
 struct LockInner {
     data: Mutex<LockData>,
-    fprint_child: Mutex<Option<Child>>,
+    fprint_task: Mutex<Option<JoinHandle<()>>>,
     on_change: Arc<dyn Fn(LockState) + Send + Sync>,
     runtime: Handle,
 }
@@ -207,10 +204,10 @@ impl LockInner {
     }
 
     fn stop_fprint(&self) {
-        if let Ok(mut g) = self.fprint_child.lock()
-            && let Some(mut c) = g.take()
+        if let Ok(mut g) = self.fprint_task.lock()
+            && let Some(handle) = g.take()
         {
-            let _ = c.start_kill();
+            handle.abort();
         }
         if let Ok(mut d) = self.data.lock() {
             d.state.fprint_active = false;
@@ -246,61 +243,82 @@ impl LockInner {
     }
 }
 
+/// Native `net.reactivated.Fprint` D-Bus fingerprint verification (zero `fprintd-verify` subprocess).
 fn spawn_fprint(inner: Arc<LockInner>) {
-    if !has_bin("fprintd-verify") {
-        return;
-    }
     let inner_c = Arc::clone(&inner);
-    inner.runtime.spawn(async move {
-        let mut child = match Command::new("fprintd-verify")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(_) => return,
-        };
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.start_kill();
+    let task = inner.runtime.spawn(async move {
+        let Ok(conn) = Connection::system().await else {
             return;
         };
-        {
-            let is_locked = inner_c
-                .data
-                .lock()
-                .map(|d| d.state.locked && !d.state.in_grace)
-                .unwrap_or(false);
-            if !is_locked {
-                let _ = child.start_kill();
-                return;
-            }
-            if let Ok(mut g) = inner_c.fprint_child.lock() {
-                if let Some(mut old) = g.take() {
-                    let _ = old.start_kill();
-                }
-                *g = Some(child);
-            }
-            if let Ok(mut d) = inner_c.data.lock() {
-                d.state.fprint_active = true;
-            }
-            inner_c.emit();
+        let Ok(mgr) = Proxy::new(
+            &conn,
+            "net.reactivated.Fprint",
+            "/net/reactivated/Fprint/Manager",
+            "net.reactivated.Fprint.Manager",
+        )
+        .await
+        else {
+            return;
+        };
+        let Ok(dev_path) = mgr.call::<_, _, OwnedObjectPath>("GetDefaultDevice", &()).await else {
+            return;
+        };
+        let Ok(dev) = Proxy::new(
+            &conn,
+            "net.reactivated.Fprint",
+            dev_path.as_str(),
+            "net.reactivated.Fprint.Device",
+        )
+        .await
+        else {
+            return;
+        };
+
+        let is_locked = inner_c
+            .data
+            .lock()
+            .map(|d| d.state.locked && !d.state.in_grace)
+            .unwrap_or(false);
+        if !is_locked {
+            return;
         }
 
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let lower = line.trim().to_lowercase();
-            if lower.contains("verify-match") {
+        let user = current_username();
+        if dev.call::<_, _, ()>("Claim", &(user.as_str(),)).await.is_err() {
+            return;
+        }
+        let Ok(mut stream) = dev.receive_signal("VerifyStatus").await else {
+            let _ = dev.call::<_, _, ()>("Release", &()).await;
+            return;
+        };
+        if dev.call::<_, _, ()>("VerifyStart", &("any",)).await.is_err() {
+            let _ = dev.call::<_, _, ()>("Release", &()).await;
+            return;
+        }
+
+        if let Ok(mut d) = inner_c.data.lock() {
+            d.state.fprint_active = true;
+        }
+        inner_c.emit();
+
+        while let Some(msg) = stream.next().await {
+            let Ok((result, done)) = msg.body().deserialize::<(String, bool)>() else {
+                continue;
+            };
+            let lower = result.to_ascii_lowercase();
+            if lower == "verify-match" {
+                let _ = dev.call::<_, _, ()>("VerifyStop", &()).await;
+                let _ = dev.call::<_, _, ()>("Release", &()).await;
                 inner_c.unlock();
                 return;
-            } else if lower.contains("verify-no-match") {
+            } else if lower == "verify-no-match" {
                 if let Ok(mut d) = inner_c.data.lock()
                     && d.state.locked
                 {
                     d.state.hint = "Fingerprint not recognized".to_string();
                 }
                 inner_c.emit();
-            } else if lower.contains("verify-retry-scan") {
+            } else if lower.contains("retry") {
                 if let Ok(mut d) = inner_c.data.lock()
                     && d.state.locked
                 {
@@ -308,8 +326,18 @@ fn spawn_fprint(inner: Arc<LockInner>) {
                 }
                 inner_c.emit();
             }
+            if done {
+                // Restart verify loop if still locked so user can scan again.
+                let still_locked = inner_c.data.lock().map(|d| d.state.locked).unwrap_or(false);
+                let _ = dev.call::<_, _, ()>("VerifyStop", &()).await;
+                if !still_locked || dev.call::<_, _, ()>("VerifyStart", &("any",)).await.is_err() {
+                    break;
+                }
+            }
         }
 
+        let _ = dev.call::<_, _, ()>("VerifyStop", &()).await;
+        let _ = dev.call::<_, _, ()>("Release", &()).await;
         let still_locked = inner_c.data.lock().map(|d| d.state.locked).unwrap_or(false);
         if let Ok(mut d) = inner_c.data.lock() {
             d.state.fprint_active = false;
@@ -318,6 +346,12 @@ fn spawn_fprint(inner: Arc<LockInner>) {
             inner_c.emit();
         }
     });
+
+    if let Ok(mut g) = inner.fprint_task.lock() {
+        if let Some(old) = g.replace(task) {
+            old.abort();
+        }
+    }
 }
 
 pub struct LockHandle {
@@ -348,7 +382,7 @@ impl LockHandle {
                 grace_until: None,
                 grace_gen: 0,
             }),
-            fprint_child: Mutex::new(None),
+            fprint_task: Mutex::new(None),
             on_change: Arc::new(on_change),
             runtime: runtime.clone(),
         });

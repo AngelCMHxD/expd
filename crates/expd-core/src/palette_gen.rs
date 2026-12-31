@@ -296,13 +296,8 @@ pub fn generate_colors_from_wallpaper(
     });
 
     let colors_path = ShellConfig::colors_path();
-    if let Some(parent) = colors_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = colors_path.with_extension("json.tmp");
     let json_bytes = serde_json::to_vec_pretty(&payload)?;
-    std::fs::write(&tmp, json_bytes)?;
-    std::fs::rename(&tmp, &colors_path)?;
+    crate::util::write_atomic(&colors_path, &json_bytes)?;
     tracing::info!(
         "palette_gen: generated native M3 + terminal colors for {} ({normalized_scheme})",
         wallpaper_path

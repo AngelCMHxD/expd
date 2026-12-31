@@ -167,10 +167,7 @@ fn strip_skin_tone(ch: &str) -> String {
 }
 
 fn prefs_path() -> PathBuf {
-    dirs::cache_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("expd")
-        .join("emoji-prefs.json")
+    crate::paths::migrate_cache_to_state("emoji-prefs.json")
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -189,12 +186,8 @@ fn load_prefs() -> EmojiPrefs {
 }
 
 fn save_prefs(prefs: &EmojiPrefs) {
-    let p = prefs_path();
-    if let Some(parent) = p.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string(prefs) {
-        let _ = std::fs::write(p, json);
+        let _ = crate::util::write_atomic(&prefs_path(), json.as_bytes());
     }
 }
 
@@ -550,10 +543,7 @@ fn catalog() -> &'static [EmojiItem] {
 }
 
 fn recent_path() -> PathBuf {
-    dirs::cache_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("expd")
-        .join("recent-emojis.json")
+    crate::paths::migrate_cache_to_state("recent-emojis.json")
 }
 
 fn load_usage() -> HashMap<String, u32> {
@@ -576,12 +566,8 @@ fn load_usage() -> HashMap<String, u32> {
 }
 
 fn save_usage(map: &HashMap<String, u32>) {
-    let p = recent_path();
-    if let Some(parent) = p.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string(map) {
-        let _ = std::fs::write(p, json);
+        let _ = crate::util::write_atomic(&recent_path(), json.as_bytes());
     }
 }
 

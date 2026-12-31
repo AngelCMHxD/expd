@@ -1,6 +1,5 @@
-use std::ffi::CString;
-use std::io::Write;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use crate::util::{ShmMemfd, WakePipe, WakeReader, WakeSender};
+use std::os::fd::{AsFd, AsRawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tracing::{info, warn};
@@ -77,7 +76,6 @@ impl WlState {
         };
         let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
         let p = (elapsed / FADE_DURATION_MS).clamp(0.0, 1.0);
-        // Cubic ease-out
         let eased = 1.0 - (1.0 - p).powi(3);
         let goal = self.target_temp();
         self.current_temp = self.start_temp + (goal - self.start_temp) * eased;
@@ -105,39 +103,44 @@ impl WlState {
         let Some(mgr) = self.manager.as_ref() else {
             return;
         };
-        for idx in 0..self.outputs.len() {
-            if self.outputs[idx].control.is_none() {
-                let output = self.outputs[idx].output.clone();
-                let ctrl = mgr.get_gamma_control(&output, qh, idx);
-                self.outputs[idx].control = Some(ctrl);
+        for o in &mut self.outputs {
+            if o.control.is_none() {
+                let ctrl = mgr.get_gamma_control(&o.output, qh, o.global_name);
+                o.control = Some(ctrl);
             }
         }
     }
 
-    fn ensure_control_for(&mut self, idx: usize, qh: &QueueHandle<Self>) {
+    fn ensure_control_for_global(&mut self, global_name: u32, qh: &QueueHandle<Self>) {
         if !self.target.enabled && !self.is_fading() {
             return;
         }
         let Some(mgr) = self.manager.as_ref() else {
             return;
         };
-        if self.outputs[idx].control.is_none() {
-            let output = self.outputs[idx].output.clone();
-            let ctrl = mgr.get_gamma_control(&output, qh, idx);
-            self.outputs[idx].control = Some(ctrl);
-        } else if self.outputs[idx].ramp_size > 0 {
-            self.apply_ramp_to(idx);
+        if let Some(o) = self
+            .outputs
+            .iter_mut()
+            .find(|o| o.global_name == global_name)
+        {
+            if o.control.is_none() {
+                let ctrl = mgr.get_gamma_control(&o.output, qh, o.global_name);
+                o.control = Some(ctrl);
+            } else if o.ramp_size > 0 {
+                self.apply_ramp_by_global(global_name);
+            }
         }
     }
 
     fn apply_all_ramps(&mut self) {
-        for i in 0..self.outputs.len() {
-            self.apply_ramp_to(i);
+        let globals: Vec<u32> = self.outputs.iter().map(|o| o.global_name).collect();
+        for g in globals {
+            self.apply_ramp_by_global(g);
         }
     }
 
-    fn apply_ramp_to(&mut self, idx: usize) {
-        let Some(entry) = self.outputs.get(idx) else {
+    fn apply_ramp_by_global(&mut self, global_name: u32) {
+        let Some(entry) = self.outputs.iter().find(|o| o.global_name == global_name) else {
             return;
         };
         let Some(ctrl) = entry.control.as_ref() else {
@@ -148,8 +151,8 @@ impl WlState {
             return;
         }
         let (r_mul, g_mul, b_mul) = kelvin_to_rgb_mul(self.current_temp.round() as u32);
-        if let Some(fd) = create_gamma_memfd(size, r_mul, g_mul, b_mul) {
-            ctrl.set_gamma(fd.as_fd());
+        if let Some(shm) = create_gamma_memfd(size, r_mul, g_mul, b_mul) {
+            ctrl.set_gamma(shm.as_fd());
         }
     }
 }
@@ -170,8 +173,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
                 version,
             } => {
                 if interface == "zwlr_gamma_control_manager_v1" {
-                    let mgr =
-                        registry.bind::<ZwlrGammaControlManagerV1, _, _>(name, version.min(1), qh, ());
+                    let mgr = registry.bind::<ZwlrGammaControlManagerV1, _, _>(
+                        name,
+                        version.min(1),
+                        qh,
+                        (),
+                    );
                     state.manager = Some(mgr);
                     if state.target.enabled || state.is_fading() {
                         state.ensure_controls(qh);
@@ -179,15 +186,14 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
                     }
                 } else if interface == "wl_output" {
                     let output = registry.bind::<WlOutput, _, _>(name, version.min(4), qh, ());
-                    let idx = state.outputs.len();
                     state.outputs.push(OutputGamma {
                         global_name: name,
                         output,
                         control: None,
                         ramp_size: 0,
                     });
-                    if state.target.enabled && state.manager.is_some() {
-                        state.ensure_control_for(idx, qh);
+                    if (state.target.enabled || state.is_fading()) && state.manager.is_some() {
+                        state.ensure_control_for_global(name, qh);
                     }
                 }
             }
@@ -206,31 +212,57 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
 }
 
 impl Dispatch<WlOutput, ()> for WlState {
-    fn event(_: &mut Self, _: &WlOutput, _: <WlOutput as wayland_client::Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &WlOutput,
+        _: <WlOutput as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 impl Dispatch<ZwlrGammaControlManagerV1, ()> for WlState {
-    fn event(_: &mut Self, _: &ZwlrGammaControlManagerV1, _: <ZwlrGammaControlManagerV1 as wayland_client::Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &ZwlrGammaControlManagerV1,
+        _: <ZwlrGammaControlManagerV1 as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
-impl Dispatch<ZwlrGammaControlV1, usize> for WlState {
+/// Keyed by stable `wl_output` global name so removing/hot-unplugging any monitor
+/// never shifts indices or corrupts `user_data` for remaining outputs.
+impl Dispatch<ZwlrGammaControlV1, u32> for WlState {
     fn event(
         state: &mut Self,
         ctrl: &ZwlrGammaControlV1,
         event: zwlr_gamma_control_v1::Event,
-        idx: &usize,
+        global_name: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
             zwlr_gamma_control_v1::Event::GammaSize { size } => {
-                if let Some(entry) = state.outputs.get_mut(*idx) {
+                if let Some(entry) = state
+                    .outputs
+                    .iter_mut()
+                    .find(|o| o.global_name == *global_name)
+                {
                     entry.ramp_size = size as usize;
                 }
-                state.apply_ramp_to(*idx);
+                state.apply_ramp_by_global(*global_name);
             }
             zwlr_gamma_control_v1::Event::Failed => {
-                if let Some(entry) = state.outputs.get_mut(*idx) {
+                if let Some(entry) = state
+                    .outputs
+                    .iter_mut()
+                    .find(|o| o.global_name == *global_name)
+                {
                     entry.control = None;
                     entry.ramp_size = 0;
                 }
@@ -241,7 +273,7 @@ impl Dispatch<ZwlrGammaControlV1, usize> for WlState {
     }
 }
 
-/// Tanner Helland's blackbody approximation: color temperature (K) → normalized RGB multipliers.
+/// Tanner Helland's blackbody approximation: color temperature (K) -> normalized RGB multipliers.
 fn kelvin_to_rgb_mul(temp_k: u32) -> (f64, f64, f64) {
     let t = (temp_k.clamp(1000, 10000) as f64) / 100.0;
     let r = if t <= 66.0 {
@@ -264,13 +296,7 @@ fn kelvin_to_rgb_mul(temp_k: u32) -> (f64, f64, f64) {
     (r / 255.0, g / 255.0, b / 255.0)
 }
 
-fn create_gamma_memfd(size: usize, r_mul: f64, g_mul: f64, b_mul: f64) -> Option<OwnedFd> {
-    let name = CString::new("expd-gamma").ok()?;
-    let raw_fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
-    if raw_fd < 0 {
-        return None;
-    }
-    let mut file = unsafe { std::fs::File::from_raw_fd(raw_fd) };
+fn create_gamma_memfd(size: usize, r_mul: f64, g_mul: f64, b_mul: f64) -> Option<ShmMemfd> {
     let mut bytes = Vec::with_capacity(size * 3 * 2);
     let max_idx = (size.saturating_sub(1)).max(1) as f64;
     for ch_mul in [r_mul, g_mul, b_mul] {
@@ -281,30 +307,33 @@ fn create_gamma_memfd(size: usize, r_mul: f64, g_mul: f64, b_mul: f64) -> Option
             bytes.extend_from_slice(&v.to_ne_bytes());
         }
     }
-    file.write_all(&bytes).ok()?;
-    unsafe { libc::lseek(file.as_raw_fd(), 0, libc::SEEK_SET) };
-    Some(file.into())
+    ShmMemfd::from_bytes("expd-gamma", &bytes).ok()
 }
 
 pub struct NightLightHandle {
     desired: Arc<Mutex<NightLightState>>,
     stop: Arc<AtomicBool>,
-    wake_fd: i32,
+    wake_tx: Option<WakeSender>,
 }
 
 impl Drop for NightLightHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.wake();
-        unsafe { libc::close(self.wake_fd) };
+        if let Some(tx) = &self.wake_tx {
+            tx.wake();
+        }
     }
 }
 
 impl NightLightHandle {
     pub fn spawn(initial_enabled: bool, initial_temp_k: u32) -> Arc<Self> {
-        let mut fds = [0i32; 2];
-        let pipe_ok = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == 0;
-        let (wake_rd, wake_wr) = if pipe_ok { (fds[0], fds[1]) } else { (-1, -1) };
+        let (wake_rd, wake_tx) = match WakePipe::new() {
+            Ok(p) => {
+                let (r, w) = p.split();
+                (Some(r), Some(w))
+            }
+            Err(_) => (None, None),
+        };
 
         let desired = Arc::new(Mutex::new(NightLightState {
             enabled: initial_enabled,
@@ -319,23 +348,13 @@ impl NightLightHandle {
             .name("nightlight".into())
             .spawn(move || {
                 run_loop(wake_rd, desired_t, stop_t);
-                if wake_rd >= 0 {
-                    unsafe { libc::close(wake_rd) };
-                }
             });
 
         Arc::new(Self {
             desired,
             stop,
-            wake_fd: wake_wr,
+            wake_tx,
         })
-    }
-
-    fn wake(&self) {
-        if self.wake_fd >= 0 {
-            let b = [1u8];
-            unsafe { libc::write(self.wake_fd, b.as_ptr().cast(), 1) };
-        }
     }
 
     pub fn apply(&self, enabled: bool, temp_k: u32) {
@@ -343,11 +362,17 @@ impl NightLightHandle {
             g.enabled = enabled;
             g.temp_k = temp_k.clamp(2000, 6500);
         }
-        self.wake();
+        if let Some(tx) = &self.wake_tx {
+            tx.wake();
+        }
     }
 }
 
-fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<AtomicBool>) {
+fn run_loop(
+    wake_rd: Option<WakeReader>,
+    desired: Arc<Mutex<NightLightState>>,
+    stop: Arc<AtomicBool>,
+) {
     let conn = match Connection::connect_to_env() {
         Ok(c) => c,
         Err(err) => {
@@ -389,11 +414,15 @@ fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<Atomic
         warn!("nightlight: compositor does not expose zwlr_gamma_control_manager_v1");
         return;
     }
-    info!("nightlight: native wlr-gamma-control ready ({} output(s))", state.outputs.len());
+    info!(
+        "nightlight: native wlr-gamma-control ready ({} output(s))",
+        state.outputs.len()
+    );
 
     loop {
         let _ = eq.flush();
         let wl_fd = conn.as_fd().as_raw_fd();
+        let wake_fd = wake_rd.as_ref().map(|r| r.as_raw_fd()).unwrap_or(-1);
         let mut pfds = [
             libc::pollfd {
                 fd: wl_fd,
@@ -401,27 +430,28 @@ fn run_loop(wake_rd: i32, desired: Arc<Mutex<NightLightState>>, stop: Arc<Atomic
                 revents: 0,
             },
             libc::pollfd {
-                fd: wake_rd,
+                fd: wake_fd,
                 events: libc::POLLIN,
                 revents: 0,
             },
         ];
-        // Sleep indefinitely when settled (0% CPU); tick at ~60fps only during a fade.
+        let nfds = if wake_fd >= 0 { 2 } else { 1 };
         let timeout_ms = if state.fade_start.is_some() {
             FADE_TICK_MS
         } else {
             -1
         };
-        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, timeout_ms) };
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, timeout_ms) };
         if rc < 0 {
             continue;
         }
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        if (pfds[1].revents & libc::POLLIN) != 0 {
-            let mut buf = [0u8; 64];
-            unsafe { libc::read(wake_rd, buf.as_mut_ptr().cast(), buf.len()) };
+        if nfds == 2 && (pfds[1].revents & libc::POLLIN) != 0 {
+            if let Some(rd) = &wake_rd {
+                rd.drain();
+            }
             if let Ok(g) = desired.lock() {
                 state.begin_fade(*g, &qh);
             }

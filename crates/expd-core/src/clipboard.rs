@@ -1,6 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -9,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tracing::{info, warn};
-use wl_clipboard_rs::copy::{MimeType as CopyMimeType, Options as CopyOptions, Source as CopySource};
 use wl_clipboard_rs::paste::Seat as WatchSeat;
 use wl_clipboard_rs::watch::{
     CancelHandle, ClipboardEvent, ClipboardType as WatchClipboardType, Watcher,
@@ -56,18 +53,22 @@ impl From<&ClipboardEntry> for ClipboardEntryView {
     }
 }
 
-fn cache_dir() -> PathBuf {
-    dirs::cache_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("expd")
-}
-
 fn index_path() -> PathBuf {
-    cache_dir().join("clipboard.json")
+    crate::paths::migrate_cache_to_state("clipboard.json")
 }
 
 fn images_dir() -> PathBuf {
-    cache_dir().join("clipboard-images")
+    let dir = crate::paths::clipboard_images_dir();
+    if !dir.exists() {
+        let old = crate::paths::cache_dir().join("clipboard-images");
+        if old.is_dir() {
+            if let Some(parent) = dir.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::rename(&old, &dir);
+        }
+    }
+    dir
 }
 
 fn load_entries() -> Vec<ClipboardEntry> {
@@ -78,17 +79,13 @@ fn load_entries() -> Vec<ClipboardEntry> {
 }
 
 fn save_entries(entries: &[ClipboardEntry]) {
-    let dir = cache_dir();
-    let _ = std::fs::create_dir_all(&dir);
     if let Ok(json) = serde_json::to_string(entries) {
-        let _ = std::fs::write(index_path(), json);
+        let _ = crate::util::write_atomic(&index_path(), json.as_bytes());
     }
 }
 
 fn hash_bytes(bytes: &[u8]) -> String {
-    let mut h = DefaultHasher::new();
-    bytes.hash(&mut h);
-    format!("{:016x}", h.finish())
+    crate::util::sha256_hex(bytes)[..16].to_string()
 }
 
 fn now_epoch() -> u64 {
@@ -395,13 +392,8 @@ impl ClipboardHandle {
     pub fn copy_text(&self, text: &str) {
         let bytes = text.as_bytes().to_vec();
         self.inner.runtime.spawn_blocking(move || {
-            if wl_copy_bytes("text/plain;charset=utf-8", &bytes) {
-                return;
-            }
-            let mut opts = CopyOptions::new();
-            opts.foreground(false);
-            if let Err(err) = opts.copy(CopySource::Bytes(bytes.into()), CopyMimeType::Text) {
-                warn!("clipboard: copy_text failed: {err}");
+            if !wl_copy_bytes("text/plain;charset=utf-8", &bytes) {
+                warn!("clipboard: wl-copy failed for copy_text");
             }
         });
     }
@@ -411,16 +403,7 @@ impl ClipboardHandle {
 /// so apps like Discord, browsers, and file managers can paste the file directly.
 pub fn copy_file_uri(path: &str) -> bool {
     let uri_payload = format!("file://{path}\n");
-    if wl_copy_bytes("text/uri-list", uri_payload.as_bytes()) {
-        return true;
-    }
-    let mut opts = CopyOptions::new();
-    opts.foreground(false);
-    opts.copy(
-        CopySource::Bytes(uri_payload.into_bytes().into()),
-        CopyMimeType::Specific("text/uri-list".to_string()),
-    )
-    .is_ok()
+    wl_copy_bytes("text/uri-list", uri_payload.as_bytes())
 }
 
 impl ClipboardHandle {
@@ -442,29 +425,11 @@ impl ClipboardHandle {
                 let Ok(bytes) = std::fs::read(p) else {
                     return;
                 };
-                if wl_copy_bytes(&entry.mime, &bytes) {
-                    return;
+                if !wl_copy_bytes(&entry.mime, &bytes) {
+                    warn!("clipboard: wl-copy failed for image {}", entry.mime);
                 }
-                let mut opts = CopyOptions::new();
-                opts.foreground(false);
-                if let Err(err) = opts.copy(
-                    CopySource::Bytes(bytes.into()),
-                    CopyMimeType::Specific(entry.mime),
-                ) {
-                    warn!("clipboard: copy image failed: {err}");
-                }
-            } else {
-                if wl_copy_bytes("text/plain;charset=utf-8", entry.text.as_bytes()) {
-                    return;
-                }
-                let mut opts = CopyOptions::new();
-                opts.foreground(false);
-                if let Err(err) = opts.copy(
-                    CopySource::Bytes(entry.text.into_bytes().into()),
-                    CopyMimeType::Text,
-                ) {
-                    warn!("clipboard: copy text failed: {err}");
-                }
+            } else if !wl_copy_bytes("text/plain;charset=utf-8", entry.text.as_bytes()) {
+                warn!("clipboard: wl-copy failed for text entry");
             }
         });
     }

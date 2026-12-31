@@ -1,3 +1,4 @@
+use crate::util::current_username;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -11,7 +12,7 @@ use tracing::{info, warn};
 use zbus::zvariant::{OwnedValue, Value};
 use zbus::{interface, Connection};
 
-const AGENT_PATH: &str = "/org/expressive/PolkitAgent";
+const AGENT_PATH: &str = "/org/expd/PolkitAgent";
 const HELPER_SOCKET: &str = "/run/polkit/agent-helper.socket";
 const HELPER_PATHS: &[&str] = &[
     "/usr/lib/polkit-1/polkit-agent-helper-1",
@@ -302,14 +303,8 @@ fn spawn_helper_task(inner: Arc<PolkitInner>, cookie: String, username: String) 
     });
 }
 
-fn current_username() -> String {
-    std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
-        .unwrap_or_else(|_| "root".to_string())
-}
-
 fn pick_identity(identities: &[(String, HashMap<String, OwnedValue>)]) -> String {
-    let cur = current_username();
+    let cur = crate::util::current_username();
     for (kind, props) in identities {
         if kind == "unix-user"
             && let Some(v) = props.get("uid")
@@ -318,14 +313,8 @@ fn pick_identity(identities: &[(String, HashMap<String, OwnedValue>)]) -> String
             if uid == unsafe { libc::geteuid() } {
                 return cur;
             }
-            unsafe {
-                let pw = libc::getpwuid(uid);
-                if !pw.is_null() && !(*pw).pw_name.is_null() {
-                    let cstr = std::ffi::CStr::from_ptr((*pw).pw_name);
-                    if let Ok(name) = cstr.to_str() {
-                        return name.to_string();
-                    }
-                }
+            if let Some(name) = crate::util::username_for_uid(uid) {
+                return name;
             }
         }
     }

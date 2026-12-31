@@ -541,11 +541,76 @@ async fn start_hotspot(
     settings.insert("ipv6", ipv6);
 
     let root = zbus::zvariant::ObjectPath::try_from("/")?;
+    // Reuse an existing "expd-hotspot" NM connection profile instead of accumulating duplicates.
+    if let Some(existing_path) = find_connection_by_id(conn, "expd-hotspot").await {
+        if let Ok(conn_proxy) = Proxy::new(
+            conn,
+            "org.freedesktop.NetworkManager",
+            existing_path.as_str(),
+            "org.freedesktop.NetworkManager.Settings.Connection",
+        )
+        .await
+        {
+            let _ = conn_proxy.call::<_, _, ()>("Update", &(settings,)).await;
+            let _res: OwnedObjectPath = nm
+                .call(
+                    "ActivateConnection",
+                    &(existing_path.as_ref(), dev_path.as_ref(), root),
+                )
+                .await?;
+            return Ok((ssid, if pw.len() >= 8 { pw } else { String::new() }));
+        }
+    }
+
     let _res: (OwnedObjectPath, OwnedObjectPath) = nm
         .call("AddAndActivateConnection", &(settings, dev_path.as_ref(), root))
         .await?;
 
     Ok((ssid, if pw.len() >= 8 { pw } else { String::new() }))
+}
+
+async fn find_connection_by_id(conn: &Connection, target_id: &str) -> Option<OwnedObjectPath> {
+    let settings_mgr = Proxy::new(
+        conn,
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager/Settings",
+        "org.freedesktop.NetworkManager.Settings",
+    )
+    .await
+    .ok()?;
+    let paths: Vec<OwnedObjectPath> = settings_mgr.call("ListConnections", &()).await.ok()?;
+    for p in paths {
+        let Ok(cp) = Proxy::new(
+            conn,
+            "org.freedesktop.NetworkManager",
+            p.as_str(),
+            "org.freedesktop.NetworkManager.Settings.Connection",
+        )
+        .await
+        else {
+            continue;
+        };
+        let Ok(cfg) = cp
+            .call::<_, _, HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>>>(
+                "GetSettings",
+                &(),
+            )
+            .await
+        else {
+            continue;
+        };
+        let id = cfg
+            .get("connection")
+            .and_then(|c| c.get("id"))
+            .and_then(|v| match &**v {
+                Value::Str(s) => Some(s.as_str()),
+                _ => None,
+            });
+        if id == Some(target_id) {
+            return Some(p);
+        }
+    }
+    None
 }
 
 async fn stop_hotspot(conn: &Connection) -> zbus::Result<()> {

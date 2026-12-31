@@ -1,3 +1,4 @@
+use crate::util::{WakePipe, WakeReader, WakeSender};
 use std::os::fd::{AsFd, AsRawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -133,7 +134,7 @@ impl Dispatch<ExtIdleNotificationV1, NotifyKind> for IdleWlState {
 }
 
 fn run_wayland_loop(
-    wake_rd: i32,
+    wake_rd: Option<WakeReader>,
     desired: Arc<Mutex<IdleTimeouts>>,
     stop: Arc<AtomicBool>,
     callbacks: IdleCallbacks,
@@ -182,6 +183,7 @@ fn run_wayland_loop(
     loop {
         let _ = eq.flush();
         let wl_fd = conn.as_fd().as_raw_fd();
+        let wake_fd = wake_rd.as_ref().map(|r| r.as_raw_fd()).unwrap_or(-1);
         let mut pfds = [
             libc::pollfd {
                 fd: wl_fd,
@@ -189,21 +191,23 @@ fn run_wayland_loop(
                 revents: 0,
             },
             libc::pollfd {
-                fd: wake_rd,
+                fd: wake_fd,
                 events: libc::POLLIN,
                 revents: 0,
             },
         ];
-        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
+        let nfds = if wake_fd >= 0 { 2 } else { 1 };
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, -1) };
         if rc < 0 {
             continue;
         }
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        if (pfds[1].revents & libc::POLLIN) != 0 {
-            let mut buf = [0u8; 64];
-            unsafe { libc::read(wake_rd, buf.as_mut_ptr().cast(), buf.len()) };
+        if nfds == 2 && (pfds[1].revents & libc::POLLIN) != 0 {
+            if let Some(rd) = &wake_rd {
+                rd.drain();
+            }
             if let Ok(g) = desired.lock() {
                 state.timeouts = *g;
             }
@@ -227,15 +231,14 @@ pub struct IdleHandle {
     side_by_side: bool,
     desired: Arc<Mutex<IdleTimeouts>>,
     stop: Arc<AtomicBool>,
-    wake_fd: i32,
+    wake_tx: Option<WakeSender>,
 }
 
 impl Drop for IdleHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.wake();
-        if self.wake_fd >= 0 {
-            unsafe { libc::close(self.wake_fd) };
+        if let Some(tx) = &self.wake_tx {
+            tx.wake();
         }
     }
 }
@@ -247,10 +250,13 @@ impl IdleHandle {
         suspend_sec: u32,
         callbacks: IdleCallbacks,
     ) -> Arc<Self> {
-        let mut fds = [0i32; 2];
-        let pipe_ok =
-            unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == 0;
-        let (wake_rd, wake_wr) = if pipe_ok { (fds[0], fds[1]) } else { (-1, -1) };
+        let (wake_rd, wake_tx) = match WakePipe::new() {
+            Ok(p) => {
+                let (r, w) = p.split();
+                (Some(r), Some(w))
+            }
+            Err(_) => (None, None),
+        };
 
         let desired = Arc::new(Mutex::new(IdleTimeouts {
             lock_sec,
@@ -260,9 +266,7 @@ impl IdleHandle {
 
         if side_by_side {
             info!("idle: side-by-side mode; skipping native ext-idle-notify management");
-            if wake_rd >= 0 {
-                unsafe { libc::close(wake_rd) };
-            }
+            drop(wake_rd);
         } else {
             let desired_t = Arc::clone(&desired);
             let stop_t = Arc::clone(&stop);
@@ -270,9 +274,6 @@ impl IdleHandle {
                 .name("idle-notify".into())
                 .spawn(move || {
                     run_wayland_loop(wake_rd, desired_t, stop_t, callbacks);
-                    if wake_rd >= 0 {
-                        unsafe { libc::close(wake_rd) };
-                    }
                 });
         }
 
@@ -280,15 +281,8 @@ impl IdleHandle {
             side_by_side,
             desired,
             stop,
-            wake_fd: wake_wr,
+            wake_tx,
         })
-    }
-
-    fn wake(&self) {
-        if self.wake_fd >= 0 {
-            let b = [1u8];
-            unsafe { libc::write(self.wake_fd, b.as_ptr().cast(), 1) };
-        }
     }
 
     pub fn apply(&self, lock_sec: u32, suspend_sec: u32) {
@@ -299,6 +293,8 @@ impl IdleHandle {
             g.lock_sec = lock_sec;
             g.suspend_sec = suspend_sec;
         }
-        self.wake();
+        if let Some(tx) = &self.wake_tx {
+            tx.wake();
+        }
     }
 }

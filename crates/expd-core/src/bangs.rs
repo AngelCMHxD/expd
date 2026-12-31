@@ -246,7 +246,7 @@ async fn refresh_bang_cache(catalog: &Arc<BangCatalog>, cache_path: &PathBuf) ->
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("ExpressiveShell/2.0")
+        .user_agent(concat!("expd/", env!("CARGO_PKG_VERSION")))
         .build()?;
     let data: Vec<DdgBang> = client
         .get("https://duckduckgo.com/bang.js")
@@ -262,13 +262,8 @@ async fn refresh_bang_cache(catalog: &Arc<BangCatalog>, cache_path: &PathBuf) ->
             compact.insert(b.t.to_lowercase(), vec![name, b.u]);
         }
     }
-    if let Some(parent) = cache_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = cache_path.with_extension("json.tmp");
     let serialized = serde_json::to_string(&compact)?;
-    std::fs::write(&tmp, serialized)?;
-    std::fs::rename(&tmp, cache_path)?;
+    crate::util::write_atomic(cache_path, serialized.as_bytes())?;
 
     if let Ok(mut guard) = catalog.map.write() {
         for (k, v) in compact {

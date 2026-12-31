@@ -46,46 +46,34 @@ pub async fn poweroff_system() -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn lock_session() -> anyhow::Result<()> {
-    let conn = Connection::system().await?;
-    // Prefer locking the active graphical session via `LockSessions` (works cleanly from user daemon)
-    let res = conn
-        .call_method(
-            Some("org.freedesktop.login1"),
-            "/org/freedesktop/login1",
-            Some("org.freedesktop.login1.Manager"),
-            "LockSessions",
-            &(),
-        )
-        .await;
-    if res.is_err() {
-        let _ = std::process::Command::new("loginctl")
-            .arg("lock-session")
-            .spawn();
-    }
-    Ok(())
-}
-
 pub async fn logout_session() -> anyhow::Result<()> {
+    let conn = Connection::system().await?;
     if let Ok(sid) = std::env::var("XDG_SESSION_ID")
         && !sid.trim().is_empty()
     {
-        let status = tokio::process::Command::new("loginctl")
-            .args(["terminate-session", sid.trim()])
-            .status()
-            .await;
-        if status.is_ok_and(|s| s.success()) {
+        if conn
+            .call_method(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1",
+                Some("org.freedesktop.login1.Manager"),
+                "TerminateSession",
+                &(sid.trim(),),
+            )
+            .await
+            .is_ok()
+        {
             return Ok(());
         }
     }
-    if let Ok(user) = std::env::var("USER")
-        && !user.trim().is_empty()
-    {
-        let _ = tokio::process::Command::new("loginctl")
-            .args(["terminate-user", user.trim()])
-            .status()
-            .await;
-    }
+    let uid = unsafe { libc::geteuid() };
+    conn.call_method(
+        Some("org.freedesktop.login1"),
+        "/org/freedesktop/login1",
+        Some("org.freedesktop.login1.Manager"),
+        "TerminateUser",
+        &(uid,),
+    )
+    .await?;
     Ok(())
 }
 

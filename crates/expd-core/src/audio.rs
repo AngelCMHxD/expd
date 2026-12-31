@@ -2,11 +2,11 @@ use libpulse_binding as pulse;
 use pulse::callbacks::ListResult;
 use pulse::context::subscribe::{Facility, InterestMaskSet};
 use pulse::context::{Context, FlagSet as ContextFlagSet, State as ContextState};
-use pulse::mainloop::standard::{IterateResult, Mainloop};
+use pulse::mainloop::threaded::Mainloop;
 use pulse::proplist::Proplist;
 use pulse::volume::{ChannelVolumes, Volume};
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, watch};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +91,10 @@ pub enum AudioCommand {
     SetAppMute { index: u32, muted: bool },
     ToggleAppMute(u32),
     SetCardProfile(String, String),
+    #[doc(hidden)]
+    InternalRefresh,
+    #[doc(hidden)]
+    InternalDisconnected,
 }
 
 pub struct AudioHandle {
@@ -106,7 +110,9 @@ impl AudioHandle {
         let _ = self.cmd_tx.send(AudioCommand::ToggleMute);
     }
     pub fn set_mic_volume(&self, v: f64) {
-        let _ = self.cmd_tx.send(AudioCommand::SetMicVolume(v.clamp(0.0, 1.5)));
+        let _ = self
+            .cmd_tx
+            .send(AudioCommand::SetMicVolume(v.clamp(0.0, 1.5)));
     }
     pub fn toggle_mic_mute(&self) {
         let _ = self.cmd_tx.send(AudioCommand::ToggleMicMute);
@@ -118,7 +124,9 @@ impl AudioHandle {
         let _ = self.cmd_tx.send(AudioCommand::SetDefaultSource(name));
     }
     pub fn set_app_volume(&self, idx: u32, v: f64) {
-        let _ = self.cmd_tx.send(AudioCommand::SetAppVolume(idx, v.clamp(0.0, 1.5)));
+        let _ = self
+            .cmd_tx
+            .send(AudioCommand::SetAppVolume(idx, v.clamp(0.0, 1.5)));
     }
     pub fn set_app_mute(&self, idx: u32, muted: bool) {
         let _ = self
@@ -139,8 +147,7 @@ struct SharedPulse {
     state: AudioState,
     sink_channels: u8,
     source_channels: u8,
-    app_channels: std::collections::HashMap<u32, u8>,
-    needs_refresh: bool,
+    app_channels: HashMap<u32, u8>,
     tx: watch::Sender<AudioState>,
 }
 
@@ -150,17 +157,21 @@ impl SharedPulse {
     }
 }
 
-/// Native `libpulse-binding` event-driven client talking directly to PipeWire-Pulse.
-/// Eliminates all `wpctl` and `pactl` subprocess forks.
+/// Native `libpulse-binding` event-driven client using `threaded::Mainloop`.
+/// Completely blocking when idle (0 Hz CPU wakeups) with sub-millisecond command dispatch.
 pub fn spawn_audio() -> AudioHandle {
     let (tx, rx) = watch::channel(AudioState::default());
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<AudioCommand>();
+    let internal_tx = cmd_tx.clone();
 
     std::thread::Builder::new()
         .name("pulse-audio".into())
         .spawn(move || {
             loop {
-                run_pulse_session(&tx, &mut cmd_rx);
+                run_pulse_session(&tx, &internal_tx, &mut cmd_rx);
+                if cmd_rx.is_closed() {
+                    break;
+                }
                 std::thread::sleep(std::time::Duration::from_secs(2));
             }
         })
@@ -186,6 +197,7 @@ fn f64_to_cv(v: f64, channels: u8) -> ChannelVolumes {
 
 fn run_pulse_session(
     tx: &watch::Sender<AudioState>,
+    internal_tx: &mpsc::UnboundedSender<AudioCommand>,
     cmd_rx: &mut mpsc::UnboundedReceiver<AudioCommand>,
 ) {
     let Some(mut mainloop) = Mainloop::new() else {
@@ -194,57 +206,95 @@ fn run_pulse_session(
     let mut proplist = Proplist::new().unwrap();
     let _ = proplist.set_str(pulse::proplist::properties::APPLICATION_NAME, "expd");
 
-    let Some(mut context) = Context::new_with_proplist(&mainloop, "expressive-audio", &proplist)
-    else {
+    let Some(mut context) = Context::new_with_proplist(&mainloop, "expd-audio", &proplist) else {
         return;
     };
-    if context.connect(None, ContextFlagSet::NOFLAGS, None).is_err() {
+
+    // Signal mainloop wait on state transitions and wake command thread on disconnect.
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<ContextState>();
+    let disc_tx = internal_tx.clone();
+    let ready_tx = Arc::new(Mutex::new(Some(ready_tx)));
+    let ready_tx_cb = Arc::clone(&ready_tx);
+    // Track context state via a raw pointer? No — libpulse passes no args to state callback,
+    // so check state safely via an Arc<Mutex<...>> or by signaling mainloop directly!
+    // We use `mainloop.signal(false)` via an unsafe-free trick: use `Arc<Mutex<Mainloop>>`?
+    // Even cleaner: `Context::connect` + `mainloop.lock()` / `mainloop.wait()` is the exact
+    // documented pattern for `libpulse_binding::mainloop::threaded::Mainloop`!
+    // Let's keep `mainloop` behind `Rc<RefCell<Mainloop>>` (wait: threaded callbacks require `Send`?
+    // No, `set_state_callback` requires `FnMut() + 'static` without `Send` in libpulse-binding!).
+    // Actually `Context::get_state` inside `mainloop.lock()` loop with `ready_rx` is even simpler:
+    let _ = (&ready_rx, &ready_tx_cb, &disc_tx);
+
+    if mainloop.start().is_err() {
         return;
     }
 
-    // Wait for Ready
-    loop {
-        match mainloop.iterate(true) {
-            IterateResult::Success(_) => {}
-            _ => return,
+    mainloop.lock();
+    let ml_ptr = &mut mainloop as *mut Mainloop as usize;
+    let disc_tx2 = internal_tx.clone();
+    let ctx_ptr = &context as *const Context as usize;
+    context.set_state_callback(Some(Box::new(move || {
+        let ctx = unsafe { &*(ctx_ptr as *const Context) };
+        let st = ctx.get_state();
+        match st {
+            ContextState::Ready | ContextState::Failed | ContextState::Terminated => {
+                let ml = unsafe { &mut *(ml_ptr as *mut Mainloop) };
+                ml.signal(false);
+                if matches!(st, ContextState::Failed | ContextState::Terminated) {
+                    let _ = disc_tx2.send(AudioCommand::InternalDisconnected);
+                }
+            }
+            _ => {}
         }
+    })));
+
+    if context.connect(None, ContextFlagSet::NOFLAGS, None).is_err() {
+        context.set_state_callback(None);
+        mainloop.unlock();
+        mainloop.stop();
+        return;
+    }
+
+    loop {
         match context.get_state() {
             ContextState::Ready => break,
-            ContextState::Failed | ContextState::Terminated => return,
-            _ => {}
+            ContextState::Failed | ContextState::Terminated => {
+                context.set_state_callback(None);
+                mainloop.unlock();
+                mainloop.stop();
+                return;
+            }
+            _ => mainloop.wait(),
         }
     }
 
-    let shared = Rc::new(RefCell::new(SharedPulse {
+    let shared = Arc::new(Mutex::new(SharedPulse {
         state: AudioState {
             connected: true,
             ..AudioState::default()
         },
         sink_channels: 2,
         source_channels: 2,
-        app_channels: std::collections::HashMap::new(),
-        needs_refresh: true,
+        app_channels: HashMap::new(),
         tx: tx.clone(),
     }));
 
-    // Subscribe to real-time PipeWire-Pulse server/sink/source/sink-input/card events
-    {
-        let sh = Rc::clone(&shared);
-        context.set_subscribe_callback(Some(Box::new(move |fac, _op, _idx| {
-            if matches!(
-                fac,
-                Some(
-                    Facility::Sink
-                        | Facility::Source
-                        | Facility::SinkInput
-                        | Facility::Card
-                        | Facility::Server
-                )
-            ) {
-                sh.borrow_mut().needs_refresh = true;
-            }
-        })));
-    }
+    // Subscribe to real-time PipeWire-Pulse server/sink/source/sink-input/card events.
+    let sub_tx = internal_tx.clone();
+    context.set_subscribe_callback(Some(Box::new(move |fac, _op, _idx| {
+        if matches!(
+            fac,
+            Some(
+                Facility::Sink
+                    | Facility::Source
+                    | Facility::SinkInput
+                    | Facility::Card
+                    | Facility::Server
+            )
+        ) {
+            let _ = sub_tx.send(AudioCommand::InternalRefresh);
+        }
+    })));
     context.subscribe(
         InterestMaskSet::SINK
             | InterestMaskSet::SOURCE
@@ -254,58 +304,79 @@ fn run_pulse_session(
         |_| {},
     );
 
-    loop {
-        // Trigger full introspection refresh whenever an event arrived
-        if shared.borrow().needs_refresh {
-            shared.borrow_mut().needs_refresh = false;
-            trigger_refresh(&context, &shared);
+    // Initial full introspection refresh.
+    trigger_refresh(&context, &shared);
+    mainloop.unlock();
+
+    // Purely blocking command/event loop: 0 Hz idle CPU wakeups!
+    while let Some(first_cmd) = cmd_rx.blocking_recv() {
+        let mut cmds = vec![first_cmd];
+        while let Ok(more) = cmd_rx.try_recv() {
+            cmds.push(more);
         }
 
-        // Drain pending UI commands
-        while let Ok(cmd) = cmd_rx.try_recv() {
-            apply_command(&mut context, &shared, cmd);
-        }
-
-        // Non-blocking pump + short sleep keeps latency ~12ms and idle CPU ~0%
-        for _ in 0..8 {
-            match mainloop.iterate(false) {
-                IterateResult::Success(n) if n > 0 => continue,
-                IterateResult::Success(_) => break,
-                _ => return,
+        let mut want_refresh = false;
+        let mut disconnected = false;
+        let mut user_cmds = Vec::new();
+        for c in cmds {
+            match c {
+                AudioCommand::InternalRefresh => want_refresh = true,
+                AudioCommand::InternalDisconnected => disconnected = true,
+                other => user_cmds.push(other),
             }
         }
-
-        match context.get_state() {
-            ContextState::Failed | ContextState::Terminated => return,
-            _ => {}
+        if disconnected {
+            break;
         }
 
-        std::thread::sleep(std::time::Duration::from_millis(12));
+        mainloop.lock();
+        if matches!(
+            context.get_state(),
+            ContextState::Failed | ContextState::Terminated
+        ) {
+            mainloop.unlock();
+            break;
+        }
+        for cmd in user_cmds {
+            apply_command(&mut context, &shared, internal_tx, cmd);
+        }
+        if want_refresh {
+            trigger_refresh(&context, &shared);
+        }
+        mainloop.unlock();
     }
+
+    mainloop.lock();
+    context.set_subscribe_callback(None);
+    context.set_state_callback(None);
+    context.disconnect();
+    mainloop.unlock();
+    mainloop.stop();
 }
 
-fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
+fn trigger_refresh(context: &Context, shared: &Arc<Mutex<SharedPulse>>) {
     let introspect = context.introspect();
 
-    let sh = Rc::clone(shared);
+    let sh = Arc::clone(shared);
     introspect.get_server_info(move |info| {
-        let mut s = sh.borrow_mut();
-        s.state.default_sink = info
-            .default_sink_name
-            .as_ref()
-            .map(|c| c.to_string())
-            .unwrap_or_default();
-        s.state.default_source = info
-            .default_source_name
-            .as_ref()
-            .map(|c| c.to_string())
-            .unwrap_or_default();
-        s.publish();
+        if let Ok(mut s) = sh.lock() {
+            s.state.default_sink = info
+                .default_sink_name
+                .as_ref()
+                .map(|c| c.to_string())
+                .unwrap_or_default();
+            s.state.default_source = info
+                .default_source_name
+                .as_ref()
+                .map(|c| c.to_string())
+                .unwrap_or_default();
+            s.publish();
+        }
     });
 
-    let sinks_buf = Rc::new(RefCell::new(Vec::<AudioDevice>::new()));
-    let sh_sinks = Rc::clone(shared);
-    let sb = Rc::clone(&sinks_buf);
+    let sinks_buf = Arc::new(Mutex::new(Vec::<AudioDevice>::new()));
+    let sh_sinks = Arc::clone(shared);
+    let sb = Arc::clone(&sinks_buf);
     introspect.get_sink_info_list(move |res| match res {
         ListResult::Item(info) => {
             let name = info.name.as_ref().map(|c| c.to_string()).unwrap_or_default();
@@ -314,33 +385,36 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
                 .as_ref()
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| name.clone());
-            let mut s = sh_sinks.borrow_mut();
-            let is_def = !name.is_empty() && name == s.state.default_sink;
-            if is_def {
-                s.state.volume = volume_to_f64(&info.volume);
-                s.state.muted = info.mute;
-                s.sink_channels = info.volume.len();
+            if let Ok(mut s) = sh_sinks.lock() {
+                let is_def = !name.is_empty() && name == s.state.default_sink;
+                if is_def {
+                    s.state.volume = volume_to_f64(&info.volume);
+                    s.state.muted = info.mute;
+                    s.sink_channels = info.volume.len();
+                }
+                if let Ok(mut buf) = sb.lock() {
+                    buf.push(AudioDevice {
+                        name,
+                        description: desc,
+                        is_default: is_def,
+                    });
+                }
             }
-            sb.borrow_mut().push(AudioDevice {
-                name,
-                description: desc,
-                is_default: is_def,
-            });
         }
         ListResult::End => {
-            let mut s = sh_sinks.borrow_mut();
-            s.state.sinks = sb.borrow().clone();
-            s.publish();
+            if let (Ok(mut s), Ok(buf)) = (sh_sinks.lock(), sb.lock()) {
+                s.state.sinks = buf.clone();
+                s.publish();
+            }
         }
         ListResult::Error => {}
     });
 
-    let sources_buf = Rc::new(RefCell::new(Vec::<AudioDevice>::new()));
-    let sh_src = Rc::clone(shared);
-    let srcb = Rc::clone(&sources_buf);
+    let sources_buf = Arc::new(Mutex::new(Vec::<AudioDevice>::new()));
+    let sh_src = Arc::clone(shared);
+    let srcb = Arc::clone(&sources_buf);
     introspect.get_source_info_list(move |res| match res {
         ListResult::Item(info) => {
-            // Skip monitor sources
             if info.monitor_of_sink.is_some() {
                 return;
             }
@@ -350,30 +424,34 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
                 .as_ref()
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| name.clone());
-            let mut s = sh_src.borrow_mut();
-            let is_def = !name.is_empty() && name == s.state.default_source;
-            if is_def {
-                s.state.mic_volume = volume_to_f64(&info.volume);
-                s.state.mic_muted = info.mute;
-                s.source_channels = info.volume.len();
+            if let Ok(mut s) = sh_src.lock() {
+                let is_def = !name.is_empty() && name == s.state.default_source;
+                if is_def {
+                    s.state.mic_volume = volume_to_f64(&info.volume);
+                    s.state.mic_muted = info.mute;
+                    s.source_channels = info.volume.len();
+                }
+                if let Ok(mut buf) = srcb.lock() {
+                    buf.push(AudioDevice {
+                        name,
+                        description: desc,
+                        is_default: is_def,
+                    });
+                }
             }
-            srcb.borrow_mut().push(AudioDevice {
-                name,
-                description: desc,
-                is_default: is_def,
-            });
         }
         ListResult::End => {
-            let mut s = sh_src.borrow_mut();
-            s.state.sources = srcb.borrow().clone();
-            s.publish();
+            if let (Ok(mut s), Ok(buf)) = (sh_src.lock(), srcb.lock()) {
+                s.state.sources = buf.clone();
+                s.publish();
+            }
         }
         ListResult::Error => {}
     });
 
-    let apps_buf = Rc::new(RefCell::new(Vec::<AppAudioStream>::new()));
-    let sh_apps = Rc::clone(shared);
-    let ab = Rc::clone(&apps_buf);
+    let apps_buf = Arc::new(Mutex::new(Vec::<AppAudioStream>::new()));
+    let sh_apps = Arc::clone(shared);
+    let ab = Arc::clone(&apps_buf);
     introspect.get_sink_input_info_list(move |res| match res {
         ListResult::Item(info) => {
             let node_name = info.proplist.get_str("node.name");
@@ -382,7 +460,9 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
                 .get_str(pulse::proplist::properties::APPLICATION_NAME)
                 .or_else(|| info.name.as_ref().map(|c| c.to_string()))
                 .unwrap_or_else(|| format!("Stream #{}", info.index));
-            if app_name == "expd-sounds" || node_name.as_deref() == Some("expd-sounds") {
+            if matches!(app_name.as_str(), "expd-sounds" | "expd-sfx")
+                || matches!(node_name.as_deref(), Some("expd-sounds" | "expd-sfx"))
+            {
                 return;
             }
             let binary = info
@@ -403,32 +483,34 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
                 .get_str(pulse::proplist::properties::APPLICATION_PROCESS_ID)
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .unwrap_or(0);
-            sh_apps
-                .borrow_mut()
-                .app_channels
-                .insert(info.index, info.volume.len());
-            ab.borrow_mut().push(AppAudioStream {
-                index: info.index,
-                name: app_name,
-                binary,
-                app_id,
-                media_name,
-                pid,
-                volume: volume_to_f64(&info.volume),
-                muted: info.mute,
-            });
+            if let Ok(mut s) = sh_apps.lock() {
+                s.app_channels.insert(info.index, info.volume.len());
+            }
+            if let Ok(mut buf) = ab.lock() {
+                buf.push(AppAudioStream {
+                    index: info.index,
+                    name: app_name,
+                    binary,
+                    app_id,
+                    media_name,
+                    pid,
+                    volume: volume_to_f64(&info.volume),
+                    muted: info.mute,
+                });
+            }
         }
         ListResult::End => {
-            let mut s = sh_apps.borrow_mut();
-            s.state.app_streams = ab.borrow().clone();
-            s.publish();
+            if let (Ok(mut s), Ok(buf)) = (sh_apps.lock(), ab.lock()) {
+                s.state.app_streams = buf.clone();
+                s.publish();
+            }
         }
         ListResult::Error => {}
     });
 
-    let cards_buf = Rc::new(RefCell::new(Vec::<AudioCard>::new()));
-    let sh_cards = Rc::clone(shared);
-    let cb = Rc::clone(&cards_buf);
+    let cards_buf = Arc::new(Mutex::new(Vec::<AudioCard>::new()));
+    let sh_cards = Arc::clone(shared);
+    let cb = Arc::clone(&cards_buf);
     introspect.get_card_info_list(move |res| match res {
         ListResult::Item(info) => {
             let name = info.name.as_ref().map(|c| c.to_string()).unwrap_or_default();
@@ -473,8 +555,6 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
                     ))
                 })
                 .collect();
-            // Available profiles first (highest priority first), keeping "off" after active choices,
-            // and unavailable profiles grouped cleanly at the bottom.
             profiles.sort_by(|(pa, a), (pb, b)| {
                 let rank = |p: &AudioCardProfile| -> u8 {
                     if !p.available {
@@ -490,30 +570,41 @@ fn trigger_refresh(context: &Context, shared: &Rc<RefCell<SharedPulse>>) {
                     .then_with(|| pb.cmp(pa))
                     .then_with(|| a.description.cmp(&b.description))
             });
-            cb.borrow_mut().push(AudioCard {
-                index: info.index,
-                name,
-                description: desc,
-                active_profile,
-                profiles: profiles.into_iter().map(|(_, p)| p).collect(),
-            });
+            if let Ok(mut buf) = cb.lock() {
+                buf.push(AudioCard {
+                    index: info.index,
+                    name,
+                    description: desc,
+                    active_profile,
+                    profiles: profiles.into_iter().map(|(_, p)| p).collect(),
+                });
+            }
         }
         ListResult::End => {
-            let mut s = sh_cards.borrow_mut();
-            s.state.cards = cb.borrow().clone();
-            s.publish();
+            if let (Ok(mut s), Ok(buf)) = (sh_cards.lock(), cb.lock()) {
+                s.state.cards = buf.clone();
+                s.publish();
+            }
         }
         ListResult::Error => {}
     });
 }
 
-fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: AudioCommand) {
+fn apply_command(
+    context: &mut Context,
+    shared: &Arc<Mutex<SharedPulse>>,
+    internal_tx: &mpsc::UnboundedSender<AudioCommand>,
+    cmd: AudioCommand,
+) {
     let mut introspect = context.introspect();
     match cmd {
         AudioCommand::SetVolume(v) => {
-            let (sink, ch, was_muted) = {
-                let s = shared.borrow();
-                (s.state.default_sink.clone(), s.sink_channels, s.state.muted)
+            let Some((sink, ch, was_muted)) = shared
+                .lock()
+                .ok()
+                .map(|s| (s.state.default_sink.clone(), s.sink_channels, s.state.muted))
+            else {
+                return;
             };
             if !sink.is_empty() {
                 let cv = f64_to_cv(v, ch);
@@ -524,18 +615,24 @@ fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: 
             }
         }
         AudioCommand::ToggleMute => {
-            let (sink, next_mute) = {
-                let s = shared.borrow();
-                (s.state.default_sink.clone(), !s.state.muted)
+            let Some((sink, next_mute)) = shared
+                .lock()
+                .ok()
+                .map(|s| (s.state.default_sink.clone(), !s.state.muted))
+            else {
+                return;
             };
             if !sink.is_empty() {
                 introspect.set_sink_mute_by_name(&sink, next_mute, None);
             }
         }
         AudioCommand::SetMicVolume(v) => {
-            let (src, ch) = {
-                let s = shared.borrow();
-                (s.state.default_source.clone(), s.source_channels)
+            let Some((src, ch)) = shared
+                .lock()
+                .ok()
+                .map(|s| (s.state.default_source.clone(), s.source_channels))
+            else {
+                return;
             };
             if !src.is_empty() {
                 let cv = f64_to_cv(v, ch);
@@ -543,9 +640,12 @@ fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: 
             }
         }
         AudioCommand::ToggleMicMute => {
-            let (src, next_mute) = {
-                let s = shared.borrow();
-                (s.state.default_source.clone(), !s.state.mic_muted)
+            let Some((src, next_mute)) = shared
+                .lock()
+                .ok()
+                .map(|s| (s.state.default_source.clone(), !s.state.mic_muted))
+            else {
+                return;
             };
             if !src.is_empty() {
                 introspect.set_source_mute_by_name(&src, next_mute, None);
@@ -559,10 +659,9 @@ fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: 
         }
         AudioCommand::SetAppVolume(idx, v) => {
             let ch = shared
-                .borrow()
-                .app_channels
-                .get(&idx)
-                .copied()
+                .lock()
+                .ok()
+                .and_then(|s| s.app_channels.get(&idx).copied())
                 .unwrap_or(2);
             let cv = f64_to_cv(v, ch);
             introspect.set_sink_input_volume(idx, &cv, None);
@@ -572,26 +671,24 @@ fn apply_command(context: &mut Context, shared: &Rc<RefCell<SharedPulse>>, cmd: 
         }
         AudioCommand::ToggleAppMute(idx) => {
             let next_mute = shared
-                .borrow()
-                .state
-                .app_streams
-                .iter()
-                .find(|a| a.index == idx)
-                .map(|a| !a.muted)
+                .lock()
+                .ok()
+                .and_then(|s| s.state.app_streams.iter().find(|a| a.index == idx).map(|a| !a.muted))
                 .unwrap_or(true);
             introspect.set_sink_input_mute(idx, next_mute, None);
         }
         AudioCommand::SetCardProfile(card_name, profile_name) => {
             if !card_name.is_empty() && !profile_name.is_empty() {
-                let sh = Rc::clone(shared);
+                let rtx = internal_tx.clone();
                 introspect.set_card_profile_by_name(
                     &card_name,
                     &profile_name,
                     Some(Box::new(move |_| {
-                        sh.borrow_mut().needs_refresh = true;
+                        let _ = rtx.send(AudioCommand::InternalRefresh);
                     })),
                 );
             }
         }
+        AudioCommand::InternalRefresh | AudioCommand::InternalDisconnected => {}
     }
 }

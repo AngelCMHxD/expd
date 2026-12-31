@@ -480,64 +480,9 @@ pub fn spawn_calendar(rt: &tokio::runtime::Handle) -> CalendarHandle {
 type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
 
 async fn fetch_goa_calendar() -> anyhow::Result<Option<CalendarState>> {
-    let conn = Connection::session().await?;
-    let om = Proxy::new(
-        &conn,
-        "org.gnome.OnlineAccounts",
-        "/org/gnome/OnlineAccounts",
-        "org.freedesktop.DBus.ObjectManager",
-    )
-    .await?;
-
-    let Ok(objects) = om.call::<_, _, ManagedObjects>("GetManagedObjects", &()).await else {
+    let Some((token, email)) = get_goa_token().await? else {
         return Ok(None);
     };
-
-    let mut target_path: Option<String> = None;
-    let mut email = String::new();
-
-    for (path, ifaces) in &objects {
-        if let Some(acct) = ifaces.get("org.gnome.OnlineAccounts.Account") {
-            let provider = acct
-                .get("ProviderType")
-                .and_then(|v| match &**v {
-                    Value::Str(s) => Some(s.as_str()),
-                    _ => None,
-                })
-                .unwrap_or("");
-            let cal_disabled = acct
-                .get("CalendarDisabled")
-                .map(|v| matches!(&**v, Value::Bool(true)))
-                .unwrap_or(false);
-            if provider == "google"
-                && !cal_disabled
-                && ifaces.contains_key("org.gnome.OnlineAccounts.OAuth2Based")
-            {
-                target_path = Some(path.as_str().to_string());
-                email = acct
-                    .get("PresentationIdentity")
-                    .and_then(|v| match &**v {
-                        Value::Str(s) => Some(s.as_str().to_string()),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                break;
-            }
-        }
-    }
-
-    let Some(acct_path) = target_path else {
-        return Ok(None);
-    };
-
-    let oauth = Proxy::new(
-        &conn,
-        "org.gnome.OnlineAccounts",
-        acct_path.as_str(),
-        "org.gnome.OnlineAccounts.OAuth2Based",
-    )
-    .await?;
-    let (token, _expires): (String, i32) = oauth.call("GetAccessToken", &()).await?;
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(12))

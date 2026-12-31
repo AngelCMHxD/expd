@@ -78,7 +78,16 @@ fn is_valid_plugin_ident(s: &str) -> bool {
     chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
-/// Returns true if `id` matches `"plugin:<pluginId>:<slotId>"`.
+fn is_valid_plugin_id(s: &str) -> bool {
+    if let Some((author, name)) = s.split_once('/') {
+        !name.contains('/') && is_valid_plugin_ident(author) && is_valid_plugin_ident(name)
+    } else {
+        is_valid_plugin_ident(s)
+    }
+}
+
+/// Returns true if `id` matches `"plugin:<pluginId>:<slotId>"` (supports both `<author>/<name>`
+/// and legacy `<name>` plugin IDs).
 pub fn is_plugin_bar_item(id: &str) -> bool {
     let Some(rest) = id.strip_prefix("plugin:") else {
         return false;
@@ -86,7 +95,7 @@ pub fn is_plugin_bar_item(id: &str) -> bool {
     let Some((pid, sid)) = rest.split_once(':') else {
         return false;
     };
-    !sid.contains(':') && is_valid_plugin_ident(pid) && is_valid_plugin_ident(sid)
+    !sid.contains(':') && is_valid_plugin_id(pid) && is_valid_plugin_ident(sid)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -124,7 +133,6 @@ impl Default for PillOverride {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BarConfig {
-    pub top_bar_items: Vec<String>,
     pub top_bar_left: Vec<String>,
     pub top_bar_center: Vec<String>,
     pub top_bar_right: Vec<String>,
@@ -476,13 +484,6 @@ impl Default for BarConfig {
             qs_tile_spans.insert(id.clone(), 2);
         }
         Self {
-            top_bar_items: vec![
-                "media".to_string(),
-                "tray".to_string(),
-                "keyboard".to_string(),
-                "notifications".to_string(),
-                "status".to_string(),
-            ],
             top_bar_left: vec!["clock".to_string()],
             top_bar_center: vec!["workspaces".to_string()],
             top_bar_right: vec![
@@ -674,85 +675,19 @@ impl ShellConfig {
                 }
             },
             Err(_) => {
-                let mut cfg = Self::default();
-                cfg.seed_from_legacy_settings();
+                let cfg = Self::default();
                 let _ = cfg.save();
                 cfg
             }
         };
-        // Also seed wallpaper/pins/frecency from v1 settings.json if still unset in v2 config
-        if cfg.wallpaper.current.is_empty() && cfg.launcher.launch_counts.is_empty() {
-            cfg.seed_from_legacy_settings();
-        }
         cfg.power.idle_lock_grace_sec = cfg.power.idle_lock_grace_sec.min(60);
         cfg.bar.normalize_top_bar_sections();
         cfg
     }
 
-    /// Read-only migration helper: imports pinned apps, wallpapers dir, and frecency from
-    /// existing `~/.config/expd/settings.json` without ever modifying it.
-    fn seed_from_legacy_settings(&mut self) {
-        let legacy = Self::config_dir().join("settings.json");
-        let Ok(raw) = std::fs::read_to_string(&legacy) else {
-            return;
-        };
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            return;
-        };
-        if let Some(wp_dir) = val.get("wallpapersDir").and_then(|v| v.as_str())
-            && !wp_dir.is_empty()
-        {
-            self.wallpaper.dir = wp_dir.to_string();
-        }
-        if let Some(cur) = val.get("currentWallpaper").and_then(|v| v.as_str())
-            && !cur.is_empty()
-        {
-            self.wallpaper.current = cur.to_string();
-        }
-        if let Some(awww) = val.get("useAwww").and_then(|v| v.as_bool()) {
-            self.wallpaper.use_awww = awww;
-        }
-        if let Some(rot) = val.get("autoRotate").and_then(|v| v.as_bool()) {
-            self.wallpaper.auto_rotate = rot;
-        }
-        if let Some(sec) = val.get("rotateIntervalSec").and_then(|v| v.as_u64()) {
-            self.wallpaper.rotate_interval_sec = sec.max(30);
-        }
-        if let Some(pins) = val.get("pinnedApps").and_then(|v| v.as_array()) {
-            let list: Vec<String> = pins
-                .iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect();
-            if !list.is_empty() {
-                self.dock.pinned_apps = list;
-            }
-        }
-        if let Some(counts) = val.get("appLaunchCounts").and_then(|v| v.as_object()) {
-            for (k, v) in counts {
-                if let Some(n) = v.as_u64() {
-                    self.launcher.launch_counts.insert(k.clone(), n as u32);
-                }
-            }
-        }
-    }
-
     pub fn save(&self) -> anyhow::Result<()> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
-
-        let dir = Self::config_dir();
-        std::fs::create_dir_all(&dir)?;
         let content = toml::to_string_pretty(self)?;
-        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = dir.join(format!("config.toml.{}.{}.tmp", std::process::id(), seq));
-        if let Err(err) = std::fs::write(&tmp, content) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err.into());
-        }
-        if let Err(err) = std::fs::rename(&tmp, Self::config_path()) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err.into());
-        }
+        crate::util::write_atomic(&Self::config_path(), content.as_bytes())?;
         Ok(())
     }
 }
@@ -794,6 +729,10 @@ top_bar_items = ["media", "tray", "keyboard", "notifications", "status"]
 
     #[test]
     fn bar_config_preserves_plugin_slot_refs() {
+        assert!(is_plugin_bar_item("plugin:angelcmhxd/wakatime:status"));
+        assert!(is_plugin_bar_item("plugin:wakatime:status"));
+        assert!(!is_plugin_bar_item("plugin:a/b/c:status"));
+        assert!(!is_plugin_bar_item("plugin:../evil:status"));
         let mut bar = BarConfig {
             top_bar_left: vec!["clock".into(), "plugin:weather:current".into()],
             top_bar_center: vec!["plugin:weather:bad:id".into()],

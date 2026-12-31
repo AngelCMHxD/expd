@@ -19,6 +19,7 @@ pub mod network;
 pub mod nightlight;
 pub mod notifications;
 pub mod palette_gen;
+pub mod paths;
 pub mod plugins;
 pub mod plugins_registry;
 pub mod polkit;
@@ -31,6 +32,7 @@ pub mod theme;
 pub mod tray;
 pub mod umbriel;
 pub mod upower;
+pub mod util;
 pub mod wallpaper;
 
 /// Read live PSS and RSS (in MiB) for the current process from `/proc/self/smaps_rollup`.

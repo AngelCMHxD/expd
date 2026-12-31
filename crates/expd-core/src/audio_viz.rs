@@ -8,30 +8,37 @@ use tokio::sync::watch;
 
 pub const BAND_COUNT: usize = 24;
 const FFT_SIZE: usize = 512;
+const RING_CAP: usize = FFT_SIZE * 4;
 const SAMPLE_RATE: u32 = 22_050;
 
 pub struct AudioVizHandle {
     pub spectrum_rx: watch::Receiver<[f32; BAND_COUNT]>,
     active: Arc<AtomicBool>,
+    pw_tx: pw::channel::Sender<bool>,
 }
 
 impl AudioVizHandle {
     pub fn set_active(&self, enabled: bool) {
-        self.active.store(enabled, Ordering::Relaxed);
+        let prev = self.active.swap(enabled, Ordering::Relaxed);
+        if prev != enabled {
+            let _ = self.pw_tx.send(enabled);
+        }
     }
 }
 
 /// Native PipeWire sink-monitor audio capture + 24-band `rustfft` analyzer.
-/// Replaces `python3 + numpy + parec + pactl` (~45 MB RSS) with <1 MB in-process Rust.
+/// Zero heap allocations in the real-time `RT_PROCESS` callback, and completely corks
+/// the PipeWire stream when `active == false` for 0 idle wakeups.
 pub fn spawn_audio_visualizer() -> AudioVizHandle {
     let (tx, rx) = watch::channel([0.0f32; BAND_COUNT]);
     let active = Arc::new(AtomicBool::new(false));
     let active_thread = Arc::clone(&active);
+    let (pw_tx, pw_rx) = pw::channel::channel::<bool>();
 
     std::thread::Builder::new()
         .name("pw-audio-viz".into())
         .spawn(move || {
-            if let Err(err) = run_pipewire_loop(tx, active_thread) {
+            if let Err(err) = run_pipewire_loop(tx, active_thread, pw_rx) {
                 tracing::warn!("PipeWire audio visualizer exited: {err}");
             }
         })
@@ -40,14 +47,19 @@ pub fn spawn_audio_visualizer() -> AudioVizHandle {
     AudioVizHandle {
         spectrum_rx: rx,
         active,
+        pw_tx,
     }
 }
 
 struct VizProcessor {
     fft: Arc<dyn rustfft::Fft<f32>>,
-    hann: Vec<f32>,
-    band_ranges: Vec<(usize, usize)>,
-    ring: Vec<f32>,
+    hann: [f32; FFT_SIZE],
+    band_ranges: [(usize, usize); BAND_COUNT],
+    /// Pre-allocated fixed sample buffer (zero heap allocations in RT_PROCESS).
+    ring: [f32; RING_CAP],
+    ring_len: usize,
+    fft_buf: Vec<Complex<f32>>,
+    fft_scratch: Vec<Complex<f32>>,
     prev: [f32; BAND_COUNT],
     tx: watch::Sender<[f32; BAND_COUNT]>,
     active: Arc<AtomicBool>,
@@ -57,77 +69,95 @@ impl VizProcessor {
     fn new(tx: watch::Sender<[f32; BAND_COUNT]>, active: Arc<AtomicBool>) -> Self {
         let mut planner = FftPlanner::<f32>::new();
         let fft = planner.plan_fft_forward(FFT_SIZE);
+        let scratch_len = fft.get_inplace_scratch_len();
 
-        let hann: Vec<f32> = (0..FFT_SIZE)
-            .map(|i| {
-                0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / (FFT_SIZE - 1) as f32).cos())
-            })
-            .collect();
+        let mut hann = [0.0f32; FFT_SIZE];
+        for (i, slot) in hann.iter_mut().enumerate() {
+            *slot =
+                0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / (FFT_SIZE - 1) as f32).cos());
+        }
 
-        // Logarithmic band edges from 60 Hz to 9500 Hz (matches services/Media.qml)
+        // Logarithmic band edges from 60 Hz to 9500 Hz
         let f_min = 60.0f32;
         let f_max = 9500.0f32;
         let bin_hz = SAMPLE_RATE as f32 / FFT_SIZE as f32;
-        let mut band_ranges = Vec::with_capacity(BAND_COUNT);
-        for i in 0..BAND_COUNT {
+        let mut band_ranges = [(1usize, 2usize); BAND_COUNT];
+        for (i, slot) in band_ranges.iter_mut().enumerate() {
             let e0 = f_min * (f_max / f_min).powf(i as f32 / BAND_COUNT as f32);
             let e1 = f_min * (f_max / f_min).powf((i + 1) as f32 / BAND_COUNT as f32);
             let lo = (e0 / bin_hz).floor().max(1.0) as usize;
             let hi = ((e1 / bin_hz).ceil() as usize)
                 .max(lo + 1)
                 .min(FFT_SIZE / 2);
-            band_ranges.push((lo, hi));
+            *slot = (lo, hi);
         }
 
         Self {
             fft,
             hann,
             band_ranges,
-            ring: Vec::with_capacity(FFT_SIZE * 2),
+            ring: [0.0; RING_CAP],
+            ring_len: 0,
+            fft_buf: vec![Complex::new(0.0, 0.0); FFT_SIZE],
+            fft_scratch: vec![Complex::new(0.0, 0.0); scratch_len],
             prev: [0.0; BAND_COUNT],
             tx,
             active,
         }
     }
 
-    fn push_samples(&mut self, samples: &[f32]) {
+    fn reset_idle(&mut self) {
+        if self.prev.iter().any(|&v| v > 0.001) {
+            self.prev = [0.0; BAND_COUNT];
+            let _ = self.tx.send(self.prev);
+        }
+        self.ring_len = 0;
+    }
+
+    /// Allocation-free sample ingest & FFT update safe for PipeWire's `RT_PROCESS` thread.
+    fn push_raw_le_bytes(&mut self, valid: &[u8]) {
         if !self.active.load(Ordering::Relaxed) {
-            if self.prev.iter().any(|&v| v > 0.001) {
-                self.prev = [0.0; BAND_COUNT];
-                let _ = self.tx.send(self.prev);
-            }
-            self.ring.clear();
+            self.reset_idle();
             return;
         }
 
-        self.ring.extend_from_slice(samples);
-        while self.ring.len() >= FFT_SIZE {
-            let mut buf: Vec<Complex<f32>> = self.ring[..FFT_SIZE]
-                .iter()
-                .zip(self.hann.iter())
-                .map(|(&s, &w)| Complex::new(s * w, 0.0))
-                .collect();
-            self.ring.drain(..FFT_SIZE);
-
-            self.fft.process(&mut buf);
-
-            for (i, &(lo, hi)) in self.band_ranges.iter().enumerate() {
-                let mut sum = 0.0f32;
-                let count = (hi - lo).max(1) as f32;
-                for bin in &buf[lo..hi] {
-                    sum += bin.norm();
-                }
-                let mean = sum / count;
-                let db = 20.0 * (mean.max(1e-4) / 8.0).log10();
-                let norm = ((db + 42.0) / 38.0).clamp(0.0, 1.0);
-                let prev = self.prev[i];
-                self.prev[i] = if norm < prev {
-                    prev * 0.55 + norm * 0.45
-                } else {
-                    prev * 0.25 + norm * 0.75
-                };
+        for chunk in valid.chunks_exact(4) {
+            let sample = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if self.ring_len < RING_CAP {
+                self.ring[self.ring_len] = sample;
+                self.ring_len += 1;
             }
-            let _ = self.tx.send(self.prev);
+            if self.ring_len >= FFT_SIZE {
+                for i in 0..FFT_SIZE {
+                    self.fft_buf[i] = Complex::new(self.ring[i] * self.hann[i], 0.0);
+                }
+                let rem = self.ring_len - FFT_SIZE;
+                if rem > 0 {
+                    self.ring.copy_within(FFT_SIZE..self.ring_len, 0);
+                }
+                self.ring_len = rem;
+
+                self.fft
+                    .process_with_scratch(&mut self.fft_buf, &mut self.fft_scratch);
+
+                for (i, &(lo, hi)) in self.band_ranges.iter().enumerate() {
+                    let mut sum = 0.0f32;
+                    let count = (hi - lo).max(1) as f32;
+                    for bin in &self.fft_buf[lo..hi] {
+                        sum += bin.norm();
+                    }
+                    let mean = sum / count;
+                    let db = 20.0 * (mean.max(1e-4) / 8.0).log10();
+                    let norm = ((db + 42.0) / 38.0).clamp(0.0, 1.0);
+                    let prev = self.prev[i];
+                    self.prev[i] = if norm < prev {
+                        prev * 0.55 + norm * 0.45
+                    } else {
+                        prev * 0.25 + norm * 0.75
+                    };
+                }
+                let _ = self.tx.send(self.prev);
+            }
         }
     }
 }
@@ -135,12 +165,13 @@ impl VizProcessor {
 fn run_pipewire_loop(
     tx: watch::Sender<[f32; BAND_COUNT]>,
     active: Arc<AtomicBool>,
+    pw_rx: pw::channel::Receiver<bool>,
 ) -> anyhow::Result<()> {
     pw::init();
 
-    let mainloop = pw::main_loop::MainLoopBox::new(None)?;
-    let context = pw::context::ContextBox::new(mainloop.loop_(), None)?;
-    let core = context.connect(None)?;
+    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
+    let context = pw::context::ContextRc::new(&mainloop, None)?;
+    let core = context.connect_rc(None)?;
 
     let props = properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
@@ -151,8 +182,8 @@ fn run_pipewire_loop(
         *pw::keys::NODE_LATENCY => "512/22050",
     };
 
-    let stream = pw::stream::StreamBox::new(&core, "expressive-visualizer", props)?;
-    let processor = VizProcessor::new(tx, active);
+    let stream = pw::stream::StreamRc::new(core.clone(), "expd-visualizer", props)?;
+    let processor = VizProcessor::new(tx.clone(), Arc::clone(&active));
 
     let _listener = stream
         .add_local_listener_with_user_data(processor)
@@ -171,11 +202,7 @@ fn run_pipewire_loop(
             }
             if let Some(slice) = data.data() {
                 let valid = &slice[..n_bytes.min(slice.len())];
-                let samples: Vec<f32> = valid
-                    .chunks_exact(4)
-                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                    .collect();
-                proc.push_samples(&samples);
+                proc.push_raw_le_bytes(valid);
             }
         })
         .register()?;
@@ -200,14 +227,25 @@ fn run_pipewire_loop(
     let mut params = [spa::pod::Pod::from_bytes(&values)
         .ok_or_else(|| anyhow::anyhow!("Failed to build PipeWire SPA format pod"))?];
 
-    stream.connect(
-        spa::utils::Direction::Input,
-        None,
-        pw::stream::StreamFlags::AUTOCONNECT
-            | pw::stream::StreamFlags::MAP_BUFFERS
-            | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
-    )?;
+    // Connect initially INACTIVE (corked) so idle visualizer triggers zero PipeWire RT callbacks.
+    let initial_active = active.load(Ordering::Relaxed);
+    let mut flags = pw::stream::StreamFlags::AUTOCONNECT
+        | pw::stream::StreamFlags::MAP_BUFFERS
+        | pw::stream::StreamFlags::RT_PROCESS;
+    if !initial_active {
+        flags |= pw::stream::StreamFlags::INACTIVE;
+    }
+
+    stream.connect(spa::utils::Direction::Input, None, flags, &mut params)?;
+
+    let stream_ctl = stream.clone();
+    let tx_ctl = tx;
+    let _chan = pw_rx.attach(mainloop.loop_(), move |enabled| {
+        let _ = stream_ctl.set_active(enabled);
+        if !enabled {
+            let _ = tx_ctl.send([0.0; BAND_COUNT]);
+        }
+    });
 
     mainloop.run();
     Ok(())

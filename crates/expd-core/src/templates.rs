@@ -21,13 +21,9 @@ fn home_dir() -> PathBuf {
 }
 
 fn template_roots() -> Vec<PathBuf> {
-    let home = home_dir();
     vec![
-        home.join(".local/state/expd/templates"),
-        home.join(".config/expd/templates"),
-        // Read-only fallback to v1 template directories so existing installs keep working
-        home.join(".local/state/expressive-shell/templates"),
-        home.join(".config/expressive-shell/templates"),
+        crate::paths::state_dir().join("templates"),
+        crate::paths::templates_dir(),
     ]
 }
 

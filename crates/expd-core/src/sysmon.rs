@@ -206,7 +206,84 @@ fn read_static_info() -> Value {
     })
 }
 
+fn read_gpu_model_sysfs() -> Option<String> {
+    let mut cards: Vec<_> = std::fs::read_dir("/sys/class/drm")
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("card") && !n.contains('-'))
+        })
+        .collect();
+    cards.sort();
+
+    let pci_ids = ["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids", "/usr/share/pci.ids"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok());
+
+    for card in cards {
+        let dev = card.join("device");
+        let vendor = std::fs::read_to_string(dev.join("vendor"))
+            .ok()
+            .map(|s| s.trim().trim_start_matches("0x").to_ascii_lowercase());
+        let device = std::fs::read_to_string(dev.join("device"))
+            .ok()
+            .map(|s| s.trim().trim_start_matches("0x").to_ascii_lowercase());
+        let (Some(v_hex), Some(d_hex)) = (vendor, device) else {
+            continue;
+        };
+        if let Some(db) = pci_ids.as_deref()
+            && let Some((v_name, d_name)) = lookup_pci_ids(db, &v_hex, &d_hex)
+        {
+            if let (Some(a), Some(b)) = (d_name.find('['), d_name.rfind(']'))
+                && b > a
+            {
+                let inner = &d_name[a + 1..b];
+                return Some(if v_name.contains("AMD") && !inner.contains("AMD") {
+                    format!("AMD {inner}")
+                } else {
+                    inner.to_string()
+                });
+            }
+            return Some(format!("{v_name} {d_name}"));
+        }
+    }
+    None
+}
+
+fn lookup_pci_ids<'a>(db: &'a str, vendor_hex: &str, device_hex: &str) -> Option<(&'a str, &'a str)> {
+    let mut in_vendor: Option<&'a str> = None;
+    for line in db.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if !line.starts_with('\t') {
+            if in_vendor.is_some() {
+                break;
+            }
+            let mut parts = line.splitn(2, char::is_whitespace);
+            if parts.next().is_some_and(|v| v.eq_ignore_ascii_case(vendor_hex)) {
+                in_vendor = parts.next().map(str::trim);
+            }
+        } else if let Some(vname) = in_vendor
+            && !line.starts_with("\t\t")
+        {
+            let rest = line.trim_start_matches('\t');
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            if parts.next().is_some_and(|d| d.eq_ignore_ascii_case(device_hex)) {
+                return Some((vname, parts.next().map(str::trim).unwrap_or("")));
+            }
+        }
+    }
+    None
+}
+
 fn read_gpu_model() -> String {
+    if let Some(sysfs_name) = read_gpu_model_sysfs() {
+        return sysfs_name;
+    }
     let Ok(out) = std::process::Command::new("lspci")
         .stderr(std::process::Stdio::null())
         .output()
@@ -333,7 +410,9 @@ impl Sampler {
         let cpu_temp = ["k10temp", "coretemp", "zenpower", "cpu_thermal", "acpitz"]
             .iter()
             .find_map(|k| temps.iter().find(|(n, _)| n == k).map(|(_, t)| *t));
-        let gpu_temp = temps.iter().find(|(n, _)| n == "amdgpu").map(|(_, t)| *t);
+        let gpu_temp = ["amdgpu", "nouveau", "nvidia", "xe", "i915"]
+            .iter()
+            .find_map(|k| temps.iter().find(|(n, _)| n == k).map(|(_, t)| *t));
         let gpu_pct = read_gpu_busy();
 
         let mem = read_meminfo();

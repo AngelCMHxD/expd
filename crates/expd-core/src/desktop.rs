@@ -336,7 +336,7 @@ pub fn launch_desktop_app(app: &DesktopApp, files: &[String]) {
         .unwrap_or_default()
         .as_millis();
     let unit = format!(
-        "expressive-app-{}-{}",
+        "expd-app-{}-{}",
         app.id
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -389,17 +389,19 @@ pub fn launch_shell_command(cmd: &str) {
 
 pub fn launch_in_terminal(cmd: &str) {
     let wrapped = format!("{cmd}; echo; read -p 'Press Enter to close...' _");
-    for term in [
-        "ghostty",
-        "foot",
-        "kitty",
-        "alacritty",
-        "wezterm",
-        "konsole",
-        "gnome-terminal",
-    ] {
+    let candidates: &[(&str, &[&str])] = &[
+        ("ghostty", &["-e", "sh", "-c"]),
+        ("foot", &["sh", "-c"]),
+        ("kitty", &["-e", "sh", "-c"]),
+        ("alacritty", &["-e", "sh", "-c"]),
+        ("wezterm", &["start", "--", "sh", "-c"]),
+        ("konsole", &["-e", "sh", "-c"]),
+        ("gnome-terminal", &["--", "sh", "-c"]),
+    ];
+    for (term, prefix) in candidates {
         if std::process::Command::new(term)
-            .args(["-e", "sh", "-c", &wrapped])
+            .args(*prefix)
+            .arg(&wrapped)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

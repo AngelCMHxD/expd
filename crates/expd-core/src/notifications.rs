@@ -144,10 +144,7 @@ impl NotificationHandle {
             attachment_path: String::new(),
             summary: summary.to_string(),
             body: body.to_string(),
-            actions: vec![NotificationAction {
-                id: "open".into(),
-                label: "Open".into(),
-            }],
+            actions: Vec::new(),
             has_default_action: false,
             urgency: 1,
             time_label: chrono::Local::now().format("%H:%M").to_string(),
@@ -187,7 +184,7 @@ impl NotifDbusServer {
         (
             "expd".into(),
             "AngelCMHxD".into(),
-            "2.0.0".into(),
+            env!("CARGO_PKG_VERSION").into(),
             "1.2".into(),
         )
     }
