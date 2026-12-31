@@ -125,11 +125,17 @@ impl OsdState {
             content = content.push(
                 text(format!("{}%", (val * 100.0).round() as i32))
                     .size(theme.typo.label)
+                    .font(theme.font_sans_semibold)
                     .color(fg)
                     .width(Length::Fixed(38.0)),
             );
         } else {
-            content = content.push(text(item.label.clone()).size(theme.typo.body).color(fg));
+            content = content.push(
+                text(item.label.clone())
+                    .size(theme.typo.body)
+                    .font(theme.font_sans_medium)
+                    .color(fg),
+            );
         }
 
         let slide_y = (1.0 - p)

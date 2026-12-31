@@ -12,7 +12,7 @@ use crate::platform::{
 use crate::views::osd::{OsdPayload, OsdState};
 use crate::views::toasts::{ToastMessage, ToastsState};
 use crate::views::tooltip::TooltipState;
-use crate::views::topbar::{self, TopBarContext, TopBarMessage};
+use crate::views::topbar::{self, TopBarAnimState, TopBarContext, TopBarMessage};
 use crate::views::wallpaper::{DecodedWallpaper, WallpaperController, decode_wallpaper_blocking};
 use expd_core::audio::AudioState;
 use expd_core::audio_viz::BAND_COUNT;
@@ -116,6 +116,7 @@ pub struct ShellApp {
     tooltip: TooltipState,
 
     // Transient UI state
+    topbar_anim: TopBarAnimState,
     active_shade: Option<String>,
     media_hovered: bool,
     last_frame_at: Option<Instant>,
@@ -142,8 +143,17 @@ impl ShellApp {
         let memory = *core.snapshots.memory.borrow();
 
         let theme_anim = ThemeAnimator::new(&palette);
-        let ui_theme = theme_anim.theme();
+        let ui_theme =
+            theme_anim.theme_with_fonts(&cfg.appearance.font_sans, &cfg.appearance.font_mono);
         let icon_cache = RefCell::new(AppIconCache::new(cfg.appearance.icon_theme.clone()));
+        let mut topbar_anim = TopBarAnimState::default();
+        topbar_anim.sync_targets(
+            &battery,
+            &compositor,
+            media.is_playing,
+            cfg.media.visualizer_enabled,
+            true,
+        );
 
         // Open an initial TopBar on Active output immediately; once Wayland OutputEvents arrive,
         // per-output surfaces cleanly replace it.
@@ -202,6 +212,7 @@ impl ShellApp {
             osd: OsdState::default(),
             toasts: ToastsState::default(),
             tooltip: TooltipState::default(),
+            topbar_anim,
             active_shade: None,
             media_hovered: false,
             last_frame_at: None,
@@ -245,6 +256,7 @@ impl ShellApp {
 
     fn has_active_animations(&self) -> bool {
         self.theme_anim.is_animating()
+            || self.topbar_anim.is_animating()
             || self.osd.is_animating()
             || self.toasts.is_animating()
             || (!self.core.side_by_side
@@ -386,12 +398,16 @@ impl ShellApp {
                 self.last_frame_at = Some(now);
 
                 self.theme_anim.tick(now);
-                self.ui_theme = self.theme_anim.theme();
+                self.ui_theme = self.theme_anim.theme_with_fonts(
+                    &self.cfg.appearance.font_sans,
+                    &self.cfg.appearance.font_mono,
+                );
+                let scale = self.motion_scale();
+                self.topbar_anim.tick(dt, scale);
                 let paused = self.is_wallpaper_paused();
                 self.wallpaper
                     .tick(now, self.wallpaper_state.animate, paused);
 
-                let scale = self.motion_scale();
                 let mut tasks = Vec::new();
                 if let Some(closed_osd) = self.osd.tick(now, dt, scale) {
                     tasks.push(PlatformSurface::close_layer(closed_osd));
@@ -428,17 +444,38 @@ impl ShellApp {
                     .borrow_mut()
                     .set_theme(cfg.appearance.icon_theme.clone());
                 self.cfg = cfg;
+                self.ui_theme = self.theme_anim.theme_with_fonts(
+                    &self.cfg.appearance.font_sans,
+                    &self.cfg.appearance.font_mono,
+                );
+                self.topbar_anim.sync_targets(
+                    &self.battery,
+                    &self.compositor,
+                    self.media.is_playing,
+                    self.cfg.media.visualizer_enabled,
+                    false,
+                );
                 Task::none()
             }
 
             Message::PaletteUpdated(pal) => {
                 self.theme_anim.set_target(&pal, false);
-                self.ui_theme = self.theme_anim.theme();
+                self.ui_theme = self.theme_anim.theme_with_fonts(
+                    &self.cfg.appearance.font_sans,
+                    &self.cfg.appearance.font_mono,
+                );
                 Task::none()
             }
 
             Message::CompositorUpdated(st) => {
                 self.compositor = st;
+                self.topbar_anim.sync_targets(
+                    &self.battery,
+                    &self.compositor,
+                    self.media.is_playing,
+                    self.cfg.media.visualizer_enabled,
+                    false,
+                );
                 Task::none()
             }
 
@@ -526,6 +563,13 @@ impl ShellApp {
 
             Message::MediaUpdated(st) => {
                 self.media = st;
+                self.topbar_anim.sync_targets(
+                    &self.battery,
+                    &self.compositor,
+                    self.media.is_playing,
+                    self.cfg.media.visualizer_enabled,
+                    false,
+                );
                 Task::none()
             }
             Message::NetworkUpdated(st) => {
@@ -538,6 +582,13 @@ impl ShellApp {
             }
             Message::BatteryUpdated(st) => {
                 self.battery = st;
+                self.topbar_anim.sync_targets(
+                    &self.battery,
+                    &self.compositor,
+                    self.media.is_playing,
+                    self.cfg.media.visualizer_enabled,
+                    false,
+                );
                 Task::none()
             }
             Message::WallpaperUpdated(st) => {
@@ -718,40 +769,50 @@ impl ShellApp {
                         .dispatch(CoreCommand::TrayFetchMenu { service, menu_path });
                     Task::none()
                 }
-                TopBarMessage::ShowTooltip(label) => {
-                    if self.tooltip.show(label) {
-                        let id = window::Id::unique();
-                        self.tooltip.surface_id = Some(id);
-                        let bar_h = self.cfg.bar.height as i32;
-                        let bottom_bar = self.cfg.bar.position == "bottom";
-                        return PlatformSurface::open_layer(LayerSurfaceSpec {
-                            id,
-                            namespace: "expd-tooltip".into(),
-                            layer: SurfaceLayer::Overlay,
-                            output: OutputTarget::Active,
-                            anchors: EdgeAnchors {
-                                top: !bottom_bar,
-                                bottom: bottom_bar,
-                                left: false,
-                                right: true,
-                            },
-                            size: Some((Some(240), Some(32))),
-                            exclusive_zone: -1,
-                            margins: SurfaceMargins {
-                                top: if bottom_bar { 0 } else { bar_h + 6 },
-                                right: 24,
-                                bottom: if bottom_bar { bar_h + 6 } else { 0 },
-                                left: 0,
-                            },
-                            keyboard: KeyboardFocus::None,
-                            input_zones: Some(Vec::new()),
-                        });
-                    }
+                TopBarMessage::PillHover(pill) => {
+                    self.topbar_anim.set_hovered_pill(pill);
                     Task::none()
                 }
-                TopBarMessage::HideTooltip => {
-                    if let Some(tip_id) = self.tooltip.hide() {
-                        return PlatformSurface::close_layer(tip_id);
+                TopBarMessage::TrayHover(entry) => {
+                    match entry {
+                        Some((key, label)) => {
+                            self.topbar_anim.set_hovered_tray(Some(key));
+                            if self.tooltip.show(label) {
+                                let id = window::Id::unique();
+                                self.tooltip.surface_id = Some(id);
+                                let bar_h = self.cfg.bar.height as i32;
+                                let bottom_bar =
+                                    self.core.side_by_side || self.cfg.bar.position == "bottom";
+                                return PlatformSurface::open_layer(LayerSurfaceSpec {
+                                    id,
+                                    namespace: "expd-tooltip".into(),
+                                    layer: SurfaceLayer::Overlay,
+                                    output: OutputTarget::Active,
+                                    anchors: EdgeAnchors {
+                                        top: !bottom_bar,
+                                        bottom: bottom_bar,
+                                        left: false,
+                                        right: true,
+                                    },
+                                    size: Some((Some(240), Some(32))),
+                                    exclusive_zone: -1,
+                                    margins: SurfaceMargins {
+                                        top: if bottom_bar { 0 } else { bar_h + 6 },
+                                        right: 24,
+                                        bottom: if bottom_bar { bar_h + 6 } else { 0 },
+                                        left: 0,
+                                    },
+                                    keyboard: KeyboardFocus::None,
+                                    input_zones: Some(Vec::new()),
+                                });
+                            }
+                        }
+                        None => {
+                            self.topbar_anim.set_hovered_tray(None);
+                            if let Some(tip_id) = self.tooltip.hide() {
+                                return PlatformSurface::close_layer(tip_id);
+                            }
+                        }
                     }
                     Task::none()
                 }
@@ -862,7 +923,9 @@ impl ShellApp {
             icon_cache: &self.icon_cache,
             active_shade: self.active_shade.as_deref(),
             media_hovered: self.media_hovered,
+            anim: &self.topbar_anim,
             now_local: self.now_local,
+            is_bottom_bar: self.core.side_by_side || self.cfg.bar.position == "bottom",
         };
         topbar::view(&ctx).map(Message::TopBar)
     }
@@ -1037,12 +1100,16 @@ pub fn run_daemon(side_by_side: bool) -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let core = CoreRuntime::start(rt.handle().clone(), side_by_side);
+    let init_cfg = core.config_snapshot();
+    let sans_family = expd_ui::theme::intern_font_family(&init_cfg.appearance.font_sans, "Poppins");
+    let default_font = expd_ui::theme::font_with_weight(sans_family, iced::font::Weight::Normal);
 
     iced::daemon(
         move || ShellApp::boot(Arc::clone(&core)),
         ShellApp::update,
         ShellApp::view,
     )
+    .default_font(default_font)
     .title(ShellApp::title)
     .theme(ShellApp::theme)
     .style(ShellApp::style)

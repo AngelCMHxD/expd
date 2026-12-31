@@ -34,7 +34,12 @@ impl TooltipState {
         let radius_sm = theme.radii.sm;
 
         container(
-            container(text(label.clone()).size(theme.typo.caption).color(fg))
+            container(
+                text(label.clone())
+                    .size(theme.typo.caption)
+                    .font(theme.font_sans_medium)
+                    .color(fg),
+            )
                 .padding([5.0, 10.0])
                 .style(move |_| container::Style {
                     background: Some(Background::Color(bg)),

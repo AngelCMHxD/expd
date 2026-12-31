@@ -154,10 +154,12 @@ impl ToastsState {
                     n.app_name.clone()
                 })
                 .size(theme.typo.caption)
+                .font(theme.font_sans_medium)
                 .color(sub_fg),
                 Space::new().width(Length::Fill),
                 text(n.time_label.clone())
                     .size(theme.typo.caption)
+                    .font(theme.font_sans)
                     .color(sub_fg),
                 m3_icon_button(
                     IconName::Close,
@@ -173,11 +175,21 @@ impl ToastsState {
 
             let mut body_col = column![header].spacing(4);
             if !n.summary.is_empty() {
-                body_col = body_col.push(text(n.summary.clone()).size(theme.typo.body).color(fg));
+                body_col = body_col.push(
+                    text(n.summary.clone())
+                        .size(theme.typo.body)
+                        .font(theme.font_sans_semibold)
+                        .color(fg),
+                );
             }
             if !n.body.is_empty() {
                 let clipped: String = n.body.chars().take(180).collect();
-                body_col = body_col.push(text(clipped).size(theme.typo.label).color(sub_fg));
+                body_col = body_col.push(
+                    text(clipped)
+                        .size(theme.typo.label)
+                        .font(theme.font_sans)
+                        .color(sub_fg),
+                );
             }
 
             if !n.actions.is_empty() {

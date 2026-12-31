@@ -2,8 +2,39 @@
 //! glass tokens, corner radii, typography scale, and consistent `2px primary` focus rings.
 
 use expd_core::theme::Palette;
-use iced::Color;
+use iced::font::{Family, Weight};
+use iced::{Color, Font};
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+/// Intern a font family name once per unique family so `iced::Font::with_name(&'static str)`
+/// can reflect `cfg.appearance.font_sans` / `font_mono` cleanly.
+pub fn intern_font_family(name: &str, fallback: &'static str) -> &'static str {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return fallback;
+    }
+    static INTERNED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let set = INTERNED.get_or_init(|| Mutex::new(HashSet::new()));
+    if let Ok(mut g) = set.lock() {
+        if let Some(&existing) = g.get(trimmed) {
+            return existing;
+        }
+        let leaked: &'static str = Box::leak(trimmed.to_string().into_boxed_str());
+        g.insert(leaked);
+        return leaked;
+    }
+    fallback
+}
+
+pub fn font_with_weight(family: &'static str, weight: Weight) -> Font {
+    Font {
+        family: Family::Name(family),
+        weight,
+        ..Font::DEFAULT
+    }
+}
 
 pub const THEME_TRANSITION_MS: f32 = 320.0;
 
@@ -186,25 +217,41 @@ pub struct ExpdTheme {
     pub colors: ExpdColors,
     pub radii: Radii,
     pub typo: Typography,
+    pub font_sans: Font,
+    pub font_sans_medium: Font,
+    pub font_sans_semibold: Font,
+    pub font_sans_bold: Font,
+    pub font_mono: Font,
 }
 
 impl Default for ExpdTheme {
     fn default() -> Self {
-        Self {
-            colors: ExpdColors::default(),
-            radii: Radii::default(),
-            typo: Typography::default(),
-        }
+        Self::with_fonts(ExpdColors::default(), "Poppins", "JetBrainsMono Nerd Font")
     }
 }
 
 impl ExpdTheme {
-    pub fn from_palette(p: &Palette) -> Self {
+    pub fn with_fonts(colors: ExpdColors, sans_name: &str, mono_name: &str) -> Self {
+        let sans = intern_font_family(sans_name, "Poppins");
+        let mono = intern_font_family(mono_name, "JetBrainsMono Nerd Font");
         Self {
-            colors: ExpdColors::from_palette(p),
+            colors,
             radii: Radii::default(),
             typo: Typography::default(),
+            font_sans: font_with_weight(sans, Weight::Normal),
+            font_sans_medium: font_with_weight(sans, Weight::Medium),
+            font_sans_semibold: font_with_weight(sans, Weight::Semibold),
+            font_sans_bold: font_with_weight(sans, Weight::Bold),
+            font_mono: font_with_weight(mono, Weight::Normal),
         }
+    }
+
+    pub fn from_palette(p: &Palette) -> Self {
+        Self::with_fonts(
+            ExpdColors::from_palette(p),
+            "Poppins",
+            "JetBrainsMono Nerd Font",
+        )
     }
 
     /// Convert to a matching `iced::Theme` for built-in widgets that accept `&iced::Theme`.
@@ -288,11 +335,11 @@ impl ThemeAnimator {
     }
 
     pub fn theme(&self) -> ExpdTheme {
-        ExpdTheme {
-            colors: self.current,
-            radii: Radii::default(),
-            typo: Typography::default(),
-        }
+        ExpdTheme::with_fonts(self.current, "Poppins", "JetBrainsMono Nerd Font")
+    }
+
+    pub fn theme_with_fonts(&self, sans: &str, mono: &str) -> ExpdTheme {
+        ExpdTheme::with_fonts(self.current, sans, mono)
     }
 }
 

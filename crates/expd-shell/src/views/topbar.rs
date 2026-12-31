@@ -1,6 +1,11 @@
-//! Full multi-monitor Material 3 Expressive `TopBar` with all 8 built-in modules,
-//! uniform bar pill geometry, per-pill surface overrides, 4 background styles,
-//! live `Canvas` media spectrum visualizer, `MarqueeText`, and HiDPI `Canvas` battery capsule.
+//! Full multi-monitor Material 3 Expressive `TopBar` matching `v2.1.0` visual design & springs:
+//! - Exact v2 pill surface rules (`workspaces` & `media` filled in `"default"` mode;
+//!   `clock`, `pss`, `tray`, `keyboard`, `notifications`, `status` transparent until hovered/active)
+//! - Exact v2 typography (`cfg.appearance.font_sans` = `Poppins`, `font_mono` = `JetBrainsMono Nerd Font`)
+//! - Tight borderless tray icon row (`22x22` circular hover buttons, `icon_size + 11` slot stride)
+//! - Spring-animated `27x16` Canvas battery capsule (`fill_frac` + `bolt_t` pop spring + cutout bolt halo)
+//! - Spring-morphing workspace pills + gliding `18x18` window focus halo
+//! - Media pill with player `AppIcon` -> hover Play/Pause morph, rounded Canvas visualizer & `MarqueeText`
 
 use expd_core::audio::AudioState;
 use expd_core::audio_viz::BAND_COUNT;
@@ -14,13 +19,15 @@ use expd_core::tray::TrayItem;
 use expd_core::umbriel::UmbrielState;
 use expd_core::upower::BatteryState;
 use expd_ui::icons::{AppIconCache, IconName, ResolvedIcon, vector_icon};
+use expd_ui::motion::{EFFECTS_FAST, MotionScale, SPATIAL_DEFAULT, SPATIAL_FAST, Spring};
 use expd_ui::theme::{ExpdTheme, with_alpha};
 use expd_ui::widgets::MarqueeText;
 use iced::gradient::Linear;
 use iced::widget::canvas::{self, Canvas, Geometry, Path};
-use iced::widget::{Space, button, container, image, mouse_area, row, stack, svg, text};
+use iced::widget::{Space, container, image, mouse_area, row, stack, svg, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub enum TopBarMessage {
@@ -37,8 +44,261 @@ pub enum TopBarMessage {
     NextKeyboardLayout,
     TrayActivate { service: String, object_path: String },
     TrayMenu { service: String, menu_path: String },
-    ShowTooltip(String),
-    HideTooltip,
+    PillHover(Option<String>),
+    TrayHover(Option<(String, String)>),
+}
+
+/// Live spring animation state for `TopBar` elements (0% idle CPU when settled).
+pub struct TopBarAnimState {
+    pub bat_fill: Spring,
+    pub bat_bolt: Spring,
+    pub media_viz_opacity: Spring,
+    /// Per-workspace smooth morph progress (`0.0` dot -> `1.0` active pill).
+    ws_morph: HashMap<String, Spring>,
+    /// Per-workspace smooth pill width in pixels (`6`/`8` dot -> `max(26, content+10)`).
+    ws_width: HashMap<String, Spring>,
+    /// Per-workspace smooth pill height in pixels (`6`/`8` dot -> `22`).
+    ws_height: HashMap<String, Spring>,
+    /// Gliding focus halo X position (in window slot units) per active workspace.
+    focus_halo_x: HashMap<String, Spring>,
+    /// Smooth hover opacity (`0.0..1.0`) per TopBar pill module.
+    pill_hover: HashMap<String, Spring>,
+    /// Smooth hover opacity (`0.0..1.0`) per tray item key.
+    tray_hover: HashMap<String, Spring>,
+    pub hovered_pill: Option<String>,
+    pub hovered_tray: Option<String>,
+}
+
+impl Default for TopBarAnimState {
+    fn default() -> Self {
+        Self {
+            bat_fill: Spring::new_normalized(1.0, SPATIAL_DEFAULT),
+            bat_bolt: Spring::new_normalized(0.0, SPATIAL_FAST),
+            media_viz_opacity: Spring::new_normalized(0.0, EFFECTS_FAST),
+            ws_morph: HashMap::new(),
+            ws_width: HashMap::new(),
+            ws_height: HashMap::new(),
+            focus_halo_x: HashMap::new(),
+            pill_hover: HashMap::new(),
+            tray_hover: HashMap::new(),
+            hovered_pill: None,
+            hovered_tray: None,
+        }
+    }
+}
+
+impl TopBarAnimState {
+    pub fn set_hovered_pill(&mut self, pill: Option<String>) {
+        if let Some(prev) = &self.hovered_pill {
+            self.pill_hover
+                .entry(prev.clone())
+                .or_insert_with(|| Spring::new_normalized(1.0, EFFECTS_FAST))
+                .set_target(0.0);
+        }
+        if let Some(next) = &pill {
+            self.pill_hover
+                .entry(next.clone())
+                .or_insert_with(|| Spring::new_normalized(0.0, EFFECTS_FAST))
+                .set_target(1.0);
+        }
+        self.hovered_pill = pill;
+    }
+
+    pub fn set_hovered_tray(&mut self, key: Option<String>) {
+        if let Some(prev) = &self.hovered_tray {
+            self.tray_hover
+                .entry(prev.clone())
+                .or_insert_with(|| Spring::new_normalized(1.0, EFFECTS_FAST))
+                .set_target(0.0);
+        }
+        if let Some(next) = &key {
+            self.tray_hover
+                .entry(next.clone())
+                .or_insert_with(|| Spring::new_normalized(0.0, EFFECTS_FAST))
+                .set_target(1.0);
+        }
+        self.hovered_tray = key;
+    }
+
+    pub fn pill_hover_t(&self, module_id: &str) -> f32 {
+        self.pill_hover
+            .get(module_id)
+            .map(|s| s.value().clamp(0.0, 1.0))
+            .unwrap_or_else(|| {
+                if self.hovered_pill.as_deref() == Some(module_id) {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+    }
+
+    pub fn tray_hover_t(&self, key: &str) -> f32 {
+        self.tray_hover
+            .get(key)
+            .map(|s| s.value().clamp(0.0, 1.0))
+            .unwrap_or_else(|| {
+                if self.hovered_tray.as_deref() == Some(key) {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+    }
+
+    pub fn sync_targets(
+        &mut self,
+        battery: &BatteryState,
+        compositor: &UmbrielState,
+        media_playing: bool,
+        viz_enabled: bool,
+        snap_initial: bool,
+    ) {
+        let target_fill = (battery.percent.min(100) as f32) / 100.0;
+        let target_bolt = if battery.charging { 1.0 } else { 0.0 };
+        let target_viz = if media_playing && viz_enabled { 1.0 } else { 0.0 };
+
+        if snap_initial {
+            self.bat_fill.snap(target_fill);
+            self.bat_bolt.snap(target_bolt);
+            self.media_viz_opacity.snap(target_viz);
+        } else {
+            self.bat_fill.set_target(target_fill);
+            self.bat_bolt.set_target(target_bolt);
+            self.media_viz_opacity.set_target(target_viz);
+        }
+
+        // Sync workspace morph, pixel width/height & gliding window focus halo springs.
+        let mut live_ids = std::collections::HashSet::with_capacity(compositor.workspaces.len());
+        for ws in &compositor.workspaces {
+            live_ids.insert(ws.id.clone());
+            let is_active = ws.active || ws.focused;
+            let target_t = if is_active { 1.0 } else { 0.0 };
+            let wins = compositor.windows_in_workspace(&ws.id);
+            let shown_count = wins.len().min(6);
+            let dot_sz = if ws.occupied { 8.0 } else { 6.0 };
+            let active_w = if shown_count == 0 {
+                26.0
+            } else {
+                let icons_w = (shown_count as f32) * 18.0
+                    + ((shown_count.saturating_sub(1)) as f32) * 4.0;
+                (icons_w + 10.0).max(26.0)
+            };
+            let target_w = if is_active { active_w } else { dot_sz };
+            let target_h = if is_active { 22.0 } else { dot_sz };
+
+            let entry = self
+                .ws_morph
+                .entry(ws.id.clone())
+                .or_insert_with(|| Spring::new_normalized(target_t, SPATIAL_DEFAULT));
+            let w_entry = self
+                .ws_width
+                .entry(ws.id.clone())
+                .or_insert_with(|| Spring::new(target_w, SPATIAL_DEFAULT));
+            let h_entry = self
+                .ws_height
+                .entry(ws.id.clone())
+                .or_insert_with(|| Spring::new(target_h, SPATIAL_DEFAULT));
+            if snap_initial {
+                entry.snap(target_t);
+                w_entry.snap(target_w);
+                h_entry.snap(target_h);
+            } else {
+                entry.set_target(target_t);
+                w_entry.set_target(target_w);
+                h_entry.set_target(target_h);
+            }
+
+            if is_active {
+                if let Some(fidx) = wins.iter().position(|w| w.focused) {
+                    let fx = fidx as f32 * 22.0; // 18px chip + 4px spacing
+                    let halo = self
+                        .focus_halo_x
+                        .entry(ws.id.clone())
+                        .or_insert_with(|| Spring::new(fx, SPATIAL_FAST));
+                    if snap_initial {
+                        halo.snap(fx);
+                    } else {
+                        halo.set_target(fx);
+                    }
+                }
+            }
+        }
+        self.ws_morph.retain(|k, _| live_ids.contains(k));
+        self.ws_width.retain(|k, _| live_ids.contains(k));
+        self.ws_height.retain(|k, _| live_ids.contains(k));
+        self.focus_halo_x.retain(|k, _| live_ids.contains(k));
+    }
+
+    pub fn is_animating(&self) -> bool {
+        !self.bat_fill.is_settled()
+            || !self.bat_bolt.is_settled()
+            || !self.media_viz_opacity.is_settled()
+            || self.ws_morph.values().any(|s| !s.is_settled())
+            || self.ws_width.values().any(|s| !s.is_settled())
+            || self.ws_height.values().any(|s| !s.is_settled())
+            || self.focus_halo_x.values().any(|s| !s.is_settled())
+            || self.pill_hover.values().any(|s| !s.is_settled())
+            || self.tray_hover.values().any(|s| !s.is_settled())
+    }
+
+    pub fn tick(&mut self, dt: f32, scale: MotionScale) {
+        self.bat_fill.step(dt, scale);
+        self.bat_bolt.step(dt, scale);
+        self.media_viz_opacity.step(dt, scale);
+        for s in self.ws_morph.values_mut() {
+            s.step(dt, scale);
+        }
+        for s in self.ws_width.values_mut() {
+            s.step(dt, scale);
+        }
+        for s in self.ws_height.values_mut() {
+            s.step(dt, scale);
+        }
+        for s in self.focus_halo_x.values_mut() {
+            s.step(dt, scale);
+        }
+        for s in self.pill_hover.values_mut() {
+            s.step(dt, scale);
+        }
+        for s in self.tray_hover.values_mut() {
+            s.step(dt, scale);
+        }
+        self.pill_hover.retain(|k, s| {
+            !s.is_settled() || s.value() > 0.01 || self.hovered_pill.as_deref() == Some(k)
+        });
+        self.tray_hover.retain(|k, s| {
+            !s.is_settled() || s.value() > 0.01 || self.hovered_tray.as_deref() == Some(k)
+        });
+    }
+
+    pub fn ws_t(&self, ws_id: &str, active: bool) -> f32 {
+        self.ws_morph
+            .get(ws_id)
+            .map(|s| s.value().clamp(0.0, 1.0))
+            .unwrap_or(if active { 1.0 } else { 0.0 })
+    }
+
+    pub fn ws_size(&self, ws_id: &str, fallback_w: f32, fallback_h: f32) -> (f32, f32) {
+        let w = self
+            .ws_width
+            .get(ws_id)
+            .map(|s| s.value().max(4.0))
+            .unwrap_or(fallback_w);
+        let h = self
+            .ws_height
+            .get(ws_id)
+            .map(|s| s.value().max(4.0))
+            .unwrap_or(fallback_h);
+        (w, h)
+    }
+
+    pub fn halo_x(&self, ws_id: &str, fallback_idx: usize) -> f32 {
+        self.focus_halo_x
+            .get(ws_id)
+            .map(|s| s.value())
+            .unwrap_or(fallback_idx as f32 * 22.0)
+    }
 }
 
 pub struct TopBarContext<'a> {
@@ -60,42 +320,54 @@ pub struct TopBarContext<'a> {
     pub icon_cache: &'a RefCell<AppIconCache>,
     pub active_shade: Option<&'a str>,
     pub media_hovered: bool,
+    pub anim: &'a TopBarAnimState,
     pub now_local: chrono::DateTime<chrono::Local>,
+    pub is_bottom_bar: bool,
 }
 
-/// Uniform bar pill surface styling honoring global `bar.pill_surface_mode` & per-module `pill_overrides`.
 struct PillStyle {
     bg: Color,
     fg: Color,
     border: Color,
     border_width: f32,
     radius: f32,
+    is_surface_none: bool,
 }
 
+/// Exact port of `TopBar.qml`'s `pillSurface` / `pillBgColor` / `pillBorderWidth` / `pillFgColor`.
 fn resolve_pill_style(
     module_id: &str,
-    default_filled: bool,
+    default_mode: &str, // "filled" for workspaces/media; "none" for clock/pss/tray/kb/notif/status
     active_override: bool,
+    hover_t: f32,
     bar: &BarConfig,
     theme: &ExpdTheme,
 ) -> PillStyle {
     let c = theme.colors;
     let ov: Option<&PillOverride> = bar.pill_overrides.get(module_id);
-    let mode = ov
+    let surface_mode = ov
         .map(|o| o.surface.as_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or(bar.pill_surface_mode.as_str());
+        .unwrap_or_else(|| match bar.pill_surface_mode.as_str() {
+            "filled" => "filled",
+            "border" => "border",
+            _ => default_mode,
+        });
 
     let radius = if bar.pill_radius < 0 {
         theme.radii.full
     } else {
         (bar.pill_radius as f32).clamp(0.0, 24.0)
     };
-    let bw = ov
-        .filter(|o| o.border_width >= 0)
-        .map(|o| o.border_width.min(6) as f32)
-        .unwrap_or(bar.pill_border_width.min(6) as f32);
+    let bw = if surface_mode == "none" {
+        0.0
+    } else {
+        ov.filter(|o| o.border_width >= 0)
+            .map(|o| o.border_width.min(6) as f32)
+            .unwrap_or(bar.pill_border_width.min(6) as f32)
+    };
     let pill_alpha = (bar.pill_opacity as f32).clamp(0.15, 1.0);
+    let ht = hover_t.clamp(0.0, 1.0);
 
     if active_override {
         return PillStyle {
@@ -104,30 +376,57 @@ fn resolve_pill_style(
             border: Color::TRANSPARENT,
             border_width: 0.0,
             radius,
+            is_surface_none: false,
         };
     }
 
-    let (base_bg, fg) = match ov.map(|o| o.bg_tone.as_str()).unwrap_or("") {
-        "primary" => (c.primary, c.on_primary),
-        "primaryContainer" => (c.primary_container, c.on_primary_container),
-        "secondary" => (c.secondary, c.surface),
-        "secondaryContainer" => (c.secondary_container, c.on_secondary_container),
-        "tertiary" => (c.tertiary, c.surface),
-        "surface" => (c.surface_container, c.on_surface),
-        _ => (c.surface_container_high, c.on_surface),
+    let tone_str = ov.map(|o| o.bg_tone.as_str()).unwrap_or("");
+    let tone_bg = match tone_str {
+        "surface" => Some((c.surface_container, c.on_surface)),
+        "primary" => Some((c.primary, c.on_primary)),
+        "primaryContainer" => Some((c.primary_container, c.on_primary_container)),
+        "secondary" => Some((c.secondary, c.surface)),
+        "secondaryContainer" => Some((c.secondary_container, c.on_secondary_container)),
+        "tertiary" => Some((c.tertiary, c.surface)),
+        _ => None,
     };
 
-    let (bg, border, border_width) = match mode {
-        "none" => (Color::TRANSPARENT, Color::TRANSPARENT, 0.0),
-        "border" => (Color::TRANSPARENT, c.glass_border(), bw.max(1.0)),
-        "filled" => (with_alpha(base_bg, 0.78 * pill_alpha), c.glass_border(), bw),
-        _ => {
-            // "default": filled only for default_filled modules (workspaces, media)
-            if default_filled {
-                (with_alpha(base_bg, 0.78 * pill_alpha), c.glass_border(), bw)
+    let (bg, fg, border) = match surface_mode {
+        "none" => {
+            let hover_bg = if ht > 0.005 {
+                with_alpha(c.surface_container_high, 0.75 * ht)
             } else {
-                (with_alpha(base_bg, 0.56 * pill_alpha), c.glass_border(), bw.min(1.0))
-            }
+                Color::TRANSPARENT
+            };
+            (hover_bg, c.on_surface, Color::TRANSPARENT)
+        }
+        "border" => {
+            let bcol = tone_bg
+                .map(|(col, _)| with_alpha(col, 0.75))
+                .unwrap_or_else(|| c.glass_border());
+            let hover_bg = if ht > 0.005 {
+                with_alpha(c.surface_container_high, 0.55 * ht)
+            } else {
+                Color::TRANSPARENT
+            };
+            (hover_bg, c.on_surface, bcol)
+        }
+        _ => {
+            // "filled"
+            let (base_bg, fg) = tone_bg.unwrap_or((c.surface_container, c.on_surface));
+            let base_alpha = if tone_bg.is_some() {
+                pill_alpha
+            } else {
+                (if c.dark_mode { 0.62 } else { 0.74 }) * pill_alpha
+            };
+            let rest_col = with_alpha(base_bg, base_alpha);
+            let hover_col = with_alpha(c.surface_container_high, (base_alpha + 0.14).min(1.0));
+            let bg = if ht > 0.005 {
+                expd_ui::theme::lerp_color(rest_col, hover_col, ht)
+            } else {
+                rest_col
+            };
+            (bg, fg, c.glass_border())
         }
     };
 
@@ -135,8 +434,9 @@ fn resolve_pill_style(
         bg,
         fg,
         border,
-        border_width,
+        border_width: bw,
         radius,
+        is_surface_none: surface_mode == "none",
     }
 }
 
@@ -163,15 +463,13 @@ fn bar_pill<'a>(
 
 pub fn view<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
     let bar = &ctx.cfg.bar;
-    let bar_h = (bar.height.clamp(26, 64)) as f32;
-    let pill_h = (bar_h - 8.0).clamp(22.0, 32.0);
     let spacing = bar.section_spacing.min(32) as f32;
     let edge = bar.edge_margin.min(48) as f32;
 
     let build_section = |ids: &[String]| -> Element<'a, TopBarMessage> {
         let mut r = row![].spacing(spacing).align_y(Alignment::Center);
         for id in ids {
-            if let Some(el) = render_module(id, ctx, pill_h) {
+            if let Some(el) = render_module(id, ctx) {
                 r = r.push(el);
             }
         }
@@ -196,15 +494,14 @@ pub fn view<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
 
     let c = ctx.theme.colors;
     let bg_op = (bar.bg_opacity as f32).clamp(0.0, 1.0);
-    let is_bottom = bar.position == "bottom";
+    let is_bottom = ctx.is_bottom_bar;
     let floating_r = if bar.pill_radius < 0 {
         ctx.theme.radii.full
     } else {
         (bar.pill_radius as f32).clamp(0.0, 24.0)
     };
 
-    let bar_bg = bar.bg_style.as_str();
-    let styled_bar: Element<'a, TopBarMessage> = match bar_bg {
+    let styled_bar: Element<'a, TopBarMessage> = match bar.bg_style.as_str() {
         "transparent" => container(bar_row)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -237,14 +534,14 @@ pub fn view<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(iced::Padding {
-            top: if is_bottom { 2.0 } else { 4.0 },
-            bottom: if is_bottom { 4.0 } else { 2.0 },
+            top: if is_bottom { 2.0 } else { 6.0 },
+            bottom: if is_bottom { 6.0 } else { 2.0 },
             left: edge,
             right: edge,
         })
         .into(),
         _ => {
-            // "gradient": 3-stop vertical scrim (surface @ op -> 0.54*op @ 62% -> transparent)
+            // Exact v2 3-stop gradient scrim (flipped cleanly if bottom bar).
             let angle = if is_bottom { 0.0 } else { std::f32::consts::PI };
             let grad = Linear::new(angle)
                 .add_stop(0.0, with_alpha(c.surface, bg_op))
@@ -267,91 +564,134 @@ pub fn view<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
         .into()
 }
 
-fn render_module<'a>(
-    id: &str,
-    ctx: &TopBarContext<'a>,
-    pill_h: f32,
-) -> Option<Element<'a, TopBarMessage>> {
+fn render_module<'a>(id: &str, ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>> {
     match id {
-        "clock" => Some(render_clock(ctx, pill_h)),
-        "pss" => render_pss(ctx, pill_h),
-        "workspaces" => Some(render_workspaces(ctx, pill_h)),
-        "media" => render_media(ctx, pill_h),
-        "tray" => render_tray(ctx, pill_h),
-        "keyboard" => render_keyboard(ctx, pill_h),
-        "notifications" => render_notifications(ctx, pill_h),
-        "status" => Some(render_status(ctx, pill_h)),
-        _ => None, // Phase 7 plugin slots hook in here!
+        "clock" => Some(render_clock(ctx)),
+        "pss" => render_pss(ctx),
+        "workspaces" => Some(render_workspaces(ctx)),
+        "media" => render_media(ctx),
+        "tray" => render_tray(ctx),
+        "keyboard" => render_keyboard(ctx),
+        "notifications" => render_notifications(ctx),
+        "status" => Some(render_status(ctx)),
+        _ => None,
     }
 }
 
-fn render_clock<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Element<'a, TopBarMessage> {
+fn render_clock<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
     let bar = &ctx.cfg.bar;
     let now = ctx.now_local;
     let use_24h = ctx.cfg.appearance.use_24h_clock;
-
-    let label = if bar.clock_date_format == "custom" && !bar.clock_strftime.trim().is_empty() {
-        now.format(bar.clock_strftime.trim()).to_string()
+    let active = ctx.active_shade == Some("calendar");
+    let hover_t = ctx.anim.pill_hover_t("clock");
+    let st = resolve_pill_style("clock", "none", active, hover_t, bar, ctx.theme);
+    let fg = st.fg;
+    let date_fg = if active {
+        fg
     } else {
-        let time_fmt = match (use_24h, bar.clock_show_seconds) {
-            (true, true) => "%H:%M:%S",
-            (true, false) => "%H:%M",
-            (false, true) => "%-I:%M:%S %p",
-            (false, false) => "%-I:%M %p",
-        };
-        let time_str = now.format(time_fmt).to_string();
-        if bar.clock_show_date {
-            let date_fmt = match bar.clock_date_format.as_str() {
-                "numeric" => "%m/%d",
-                "iso" => "%Y-%m-%d",
-                "weekday" => "%A",
-                _ => "%a, %b %-d",
-            };
-            format!("{time_str}  {}", now.format(date_fmt))
-        } else {
-            time_str
-        }
+        with_alpha(ctx.theme.colors.on_surface_variant, 0.90)
     };
 
-    let active = ctx.active_shade == Some("calendar");
-    let st = resolve_pill_style("clock", false, active, bar, ctx.theme);
-    let fg = st.fg;
-    let pill_box = bar_pill(
-        text(label).size(ctx.theme.typo.label).color(fg),
-        st,
-        pill_h,
-        11.0,
-    );
+    let content: Element<'a, TopBarMessage> =
+        if bar.clock_date_format == "custom" && !bar.clock_strftime.trim().is_empty() {
+            text(now.format(bar.clock_strftime.trim()).to_string())
+                .size(12.0)
+                .font(ctx.theme.font_sans_bold)
+                .color(fg)
+                .into()
+        } else {
+            let time_fmt = match (use_24h, bar.clock_show_seconds) {
+                (true, true) => "%H:%M:%S",
+                (true, false) => "%H:%M",
+                (false, true) => "%-I:%M:%S %p",
+                (false, false) => "%-I:%M %p",
+            };
+            let time_str = now.format(time_fmt).to_string();
+            let mut r = row![
+                text(time_str)
+                    .size(12.0)
+                    .font(ctx.theme.font_sans_bold)
+                    .color(fg)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
 
-    mouse_area(pill_box)
+            if bar.clock_show_date {
+                let date_fmt = match bar.clock_date_format.as_str() {
+                    "numeric" => "%m/%d",
+                    "iso" => "%Y-%m-%d",
+                    "weekday" => "%A",
+                    _ => "%a, %b %-d",
+                };
+                r = r.push(
+                    text(now.format(date_fmt).to_string())
+                        .size(12.0)
+                        .font(ctx.theme.font_sans_medium)
+                        .color(date_fg),
+                );
+            }
+            r.into()
+        };
+
+    mouse_area(bar_pill(content, st, 26.0, 9.0))
         .on_press(TopBarMessage::ToggleShade("calendar".into()))
+        .on_enter(TopBarMessage::PillHover(Some("clock".into())))
+        .on_exit(TopBarMessage::PillHover(None))
+        .interaction(mouse::Interaction::Pointer)
         .into()
 }
 
-fn render_pss<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Option<Element<'a, TopBarMessage>> {
+fn render_pss<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>> {
     if ctx.memory.pss_mib <= 0.05 {
         return None;
     }
-    let st = resolve_pill_style("pss", false, false, &ctx.cfg.bar, ctx.theme);
-    let fg = ctx.theme.colors.on_surface_variant;
+    let st = resolve_pill_style("pss", "none", false, 0.0, &ctx.cfg.bar, ctx.theme);
+    let fg = with_alpha(ctx.theme.colors.on_surface_variant, 0.82);
+    let pad = if st.is_surface_none { 4.0 } else { 8.0 };
     Some(
         bar_pill(
             text(format!("PSS {:.1} MiB", ctx.memory.pss_mib))
-                .size(10.5)
-                .font(iced::Font::MONOSPACE)
+                .size(10.0)
+                .font(ctx.theme.font_mono)
                 .color(fg),
             st,
-            pill_h,
-            9.0,
+            24.0,
+            pad,
         )
         .into(),
     )
 }
 
-fn render_workspaces<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Element<'a, TopBarMessage> {
+/// Gliding circular `18x18` focus halo rendered behind the active workspace's window icons.
+struct FocusHaloProgram {
+    halo_x: f32,
+    color: Color,
+}
+
+impl<Message> canvas::Program<Message> for FocusHaloProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let cy = bounds.height * 0.5;
+        let cx = self.halo_x + 9.0;
+        let circle = Path::circle(Point::new(cx, cy), 9.0);
+        frame.fill(&circle, self.color);
+        vec![frame.into_geometry()]
+    }
+}
+
+fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
     let bar = &ctx.cfg.bar;
     let c = ctx.theme.colors;
-    let st = resolve_pill_style("workspaces", true, false, bar, ctx.theme);
+    let st = resolve_pill_style("workspaces", "filled", false, 0.0, bar, ctx.theme);
 
     let mut ws_list: Vec<&expd_core::umbriel::Workspace> = ctx
         .compositor
@@ -362,10 +702,24 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Element<'a, To
         .collect();
     ws_list.sort_by_key(|w| w.index);
 
+    let first_active = ws_list
+        .first()
+        .is_some_and(|w| w.active || w.focused);
+    let pads = if bar.ws_show_scratchpads {
+        ctx.compositor.scratchpads()
+    } else {
+        Vec::new()
+    };
+    let last_edge_active = pads
+        .last()
+        .map(|s| s.visible)
+        .unwrap_or_else(|| ws_list.last().is_some_and(|w| w.active || w.focused));
+    let pad_left = if first_active { 2.0 } else { 9.0 };
+    let pad_right = if last_edge_active { 2.0 } else { 9.0 };
+
     let mut items = row![].spacing(6).align_y(Alignment::Center);
 
     if ws_list.is_empty() {
-        // Fallback indicator when compositor IPC hasn't reported workspaces yet.
         items = items.push(
             container(Space::new().width(18.0).height(8.0)).style(move |_| container::Style {
                 background: Some(Background::Color(c.primary)),
@@ -381,171 +735,215 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Element<'a, To
             let is_active = ws.active || ws.focused;
             let ws_index = ws.index;
             let ws_output = ws.output.clone();
+            let t = ctx.anim.ws_t(&ws.id, is_active);
+            let dot_sz = if ws.occupied { 8.0 } else { 6.0 };
+            let wins = ctx.compositor.windows_in_workspace(&ws.id);
+            let shown_wins: Vec<_> = wins.into_iter().take(6).collect();
+            let active_w = if shown_wins.is_empty() {
+                26.0
+            } else {
+                let icons_w = (shown_wins.len() as f32) * 18.0
+                    + ((shown_wins.len().saturating_sub(1)) as f32) * 4.0;
+                (icons_w + 10.0).max(26.0)
+            };
+            let (pill_w, pill_h) = ctx.anim.ws_size(
+                &ws.id,
+                if is_active { active_w } else { dot_sz },
+                if is_active { 22.0 } else { dot_sz },
+            );
 
-            if is_active {
-                let wins = ctx.compositor.windows_in_workspace(&ws.id);
-                let mut active_row = row![].spacing(4).align_y(Alignment::Center);
-                if wins.is_empty() {
-                    active_row = active_row.push(
-                        text(if ws.name.is_empty() {
-                            ws.index.to_string()
-                        } else {
-                            ws.name.clone()
-                        })
-                        .size(11.0)
-                        .color(c.on_primary_container),
-                    );
+            let inactive_col = if ws.urgent {
+                c.error
+            } else if ws.occupied {
+                with_alpha(c.on_surface, 0.72)
+            } else {
+                with_alpha(c.on_surface_variant, 0.35)
+            };
+            let pill_bg = expd_ui::theme::lerp_color(inactive_col, c.primary_container, t);
+
+            let inner: Element<'a, TopBarMessage> = if t <= 0.12 && !is_active {
+                Space::new().width(Length::Fill).height(Length::Fill).into()
+            } else if shown_wins.is_empty() {
+                let lbl = if ws.name.is_empty() {
+                    ws.index.to_string()
                 } else {
-                    for win in wins.into_iter().take(6) {
-                        let focused = win.focused;
-                        let wid = win.id.clone();
-                        let icon_key = ctx
-                            .apps
-                            .icon_for_app_id(&win.app_id)
-                            .unwrap_or_else(|| win.app_id.clone());
-                        let icon_el = render_small_app_icon(
-                            &icon_key,
-                            &win.app_id,
-                            14.0,
-                            c.on_primary_container,
-                            ctx.icon_cache,
-                        );
-                        let halo_bg = if focused {
-                            with_alpha(c.primary, 0.34)
-                        } else {
-                            Color::TRANSPARENT
-                        };
-                        let win_chip = mouse_area(
+                    ws.name.clone()
+                };
+                container(
+                    text(lbl)
+                        .size(11.0)
+                        .font(ctx.theme.font_sans_semibold)
+                        .color(with_alpha(c.on_primary_container, t)),
+                )
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into()
+            } else {
+                let focused_idx = shown_wins.iter().position(|w| w.focused);
+                let total_w = (shown_wins.len() as f32) * 18.0
+                    + ((shown_wins.len().saturating_sub(1)) as f32) * 4.0;
+
+                let mut icon_row = row![].spacing(4).align_y(Alignment::Center);
+                for win in &shown_wins {
+                    let wid = win.id.clone();
+                    let icon_key = ctx
+                        .apps
+                        .icon_for_app_id(&win.app_id)
+                        .unwrap_or_else(|| win.app_id.clone());
+                    let icon_el = render_small_app_icon(
+                        &icon_key,
+                        &win.app_id,
+                        14.0,
+                        c.on_primary_container,
+                        ctx.icon_cache,
+                    );
+                    icon_row = icon_row.push(
+                        mouse_area(
                             container(icon_el)
                                 .width(Length::Fixed(18.0))
                                 .height(Length::Fixed(18.0))
                                 .center_x(Length::Fixed(18.0))
-                                .center_y(Length::Fixed(18.0))
-                                .style(move |_| container::Style {
-                                    background: Some(Background::Color(halo_bg)),
-                                    border: Border {
-                                        radius: 999.0.into(),
-                                        ..Default::default()
-                                    },
-                                    ..Default::default()
-                                }),
+                                .center_y(Length::Fixed(18.0)),
                         )
-                        .on_press(TopBarMessage::FocusWindow(wid));
-                        active_row = active_row.push(win_chip);
-                    }
+                        .on_press(TopBarMessage::FocusWindow(wid))
+                        .interaction(mouse::Interaction::Pointer),
+                    );
                 }
-                let pill_inner = container(active_row)
-                    .height(Length::Fixed((pill_h - 6.0).max(18.0)))
-                    .padding([0.0, 8.0])
+
+                let body: Element<'a, TopBarMessage> = if let Some(fidx) = focused_idx {
+                    let halo_x = ctx.anim.halo_x(&ws.id, fidx);
+                    stack![
+                        Canvas::new(FocusHaloProgram {
+                            halo_x,
+                            color: with_alpha(c.primary, 0.36 * t),
+                        })
+                        .width(Length::Fixed(total_w))
+                        .height(Length::Fixed(22.0)),
+                        container(icon_row)
+                            .height(Length::Fixed(22.0))
+                            .center_y(Length::Fixed(22.0)),
+                    ]
+                    .into()
+                } else {
+                    icon_row.into()
+                };
+
+                container(body)
+                    .center_x(Length::Fill)
                     .center_y(Length::Fill)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(c.primary_container)),
-                        border: Border {
-                            radius: 999.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    });
-                items = items.push(
-                    mouse_area(pill_inner).on_press(TopBarMessage::FocusWorkspace {
-                        index: ws_index,
-                        output: ws_output,
-                    }),
-                );
-            } else {
-                let dot_sz = if ws.occupied { 8.0 } else { 6.0 };
-                let dot_col = if ws.urgent {
-                    c.error
-                } else if ws.occupied {
-                    c.on_surface_variant
-                } else {
-                    with_alpha(c.outline, 0.55)
-                };
-                let dot = container(Space::new().width(dot_sz).height(dot_sz)).style(move |_| {
-                    container::Style {
-                        background: Some(Background::Color(dot_col)),
-                        border: Border {
-                            radius: 999.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }
-                });
-                items = items.push(
-                    mouse_area(
-                        container(dot)
-                            .padding([4.0, 2.0])
-                            .center_y(Length::Shrink),
-                    )
-                    .on_press(TopBarMessage::FocusWorkspace {
-                        index: ws_index,
-                        output: ws_output,
-                    }),
-                );
-            }
-        }
-    }
+                    .into()
+            };
 
-    // Scratchpad chips
-    if bar.ws_show_scratchpads {
-        let pads = ctx.compositor.scratchpads();
-        if !pads.is_empty() {
-            items = items.push(
-                container(Space::new().width(1.0).height(12.0)).style(move |_| container::Style {
-                    background: Some(Background::Color(with_alpha(c.outline_variant, 0.7))),
+            let pill_box = container(inner)
+                .width(Length::Fixed(pill_w))
+                .height(Length::Fixed(pill_h))
+                .clip(true)
+                .center_x(Length::Fixed(pill_w))
+                .center_y(Length::Fixed(pill_h))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(pill_bg)),
+                    border: Border {
+                        radius: 999.0.into(),
+                        ..Default::default()
+                    },
                     ..Default::default()
-                }),
+                });
+
+            items = items.push(
+                mouse_area(
+                    container(pill_box)
+                        .height(Length::Fixed(26.0))
+                        .center_y(Length::Fixed(26.0)),
+                )
+                .on_press(TopBarMessage::FocusWorkspace {
+                    index: ws_index,
+                    output: ws_output,
+                })
+                .interaction(mouse::Interaction::Pointer),
             );
-            for sp in pads {
-                let sp_name = sp.name.clone();
-                let icon_key = ctx
-                    .apps
-                    .icon_for_app_id(&sp.app_id)
-                    .unwrap_or_else(|| sp.app_id.clone());
-                let chip_fg = if sp.visible {
-                    c.on_primary_container
-                } else {
-                    c.on_surface_variant
-                };
-                let chip_bg = if sp.visible {
-                    c.primary_container
-                } else {
-                    with_alpha(c.surface_container_highest, 0.65)
-                };
-                let mut sp_row = row![render_small_app_icon(
-                    &icon_key,
-                    &sp.app_id,
-                    13.0,
-                    chip_fg,
-                    ctx.icon_cache
-                )]
-                .spacing(4)
-                .align_y(Alignment::Center);
-                if sp.visible {
-                    sp_row = sp_row.push(text(sp.name.clone()).size(10.5).color(chip_fg));
-                }
-                items = items.push(
-                    mouse_area(
-                        container(sp_row)
-                            .height(Length::Fixed(20.0))
-                            .padding([0.0, if sp.visible { 7.0 } else { 4.0 }])
-                            .center_y(Length::Fixed(20.0))
-                            .style(move |_| container::Style {
-                                background: Some(Background::Color(chip_bg)),
-                                border: Border {
-                                    radius: 999.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            }),
-                    )
-                    .on_press(TopBarMessage::ToggleScratchpad(sp_name)),
-                );
-            }
         }
     }
 
-    let box_el = bar_pill(items, st, pill_h, 8.0);
+    if !pads.is_empty() {
+        items = items.push(
+            container(Space::new().width(1.0).height(12.0)).style(move |_| container::Style {
+                background: Some(Background::Color(with_alpha(c.outline_variant, 0.7))),
+                ..Default::default()
+            }),
+        );
+        for sp in pads {
+            let sp_name = sp.name.clone();
+            let icon_key = ctx
+                .apps
+                .icon_for_app_id(&sp.app_id)
+                .unwrap_or_else(|| sp.app_id.clone());
+            let chip_fg = if sp.visible {
+                c.on_primary_container
+            } else {
+                c.on_surface_variant
+            };
+            let chip_bg = if sp.visible {
+                c.primary_container
+            } else {
+                with_alpha(c.surface_container_highest, 0.65)
+            };
+            let mut sp_row = row![render_small_app_icon(
+                &icon_key,
+                &sp.app_id,
+                13.0,
+                chip_fg,
+                ctx.icon_cache
+            )]
+            .spacing(4)
+            .align_y(Alignment::Center);
+            if sp.visible {
+                sp_row = sp_row.push(
+                    text(sp.name.clone())
+                        .size(10.5)
+                        .font(ctx.theme.font_sans_medium)
+                        .color(chip_fg),
+                );
+            }
+            items = items.push(
+                mouse_area(
+                    container(sp_row)
+                        .height(Length::Fixed(20.0))
+                        .padding([0.0, if sp.visible { 7.0 } else { 4.0 }])
+                        .center_y(Length::Fixed(20.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(chip_bg)),
+                            border: Border {
+                                radius: 999.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                )
+                .on_press(TopBarMessage::ToggleScratchpad(sp_name))
+                .interaction(mouse::Interaction::Pointer),
+            );
+        }
+    }
+
+    let box_el = container(items)
+        .height(Length::Fixed(26.0))
+        .padding(iced::Padding {
+            top: 0.0,
+            bottom: 0.0,
+            left: pad_left,
+            right: pad_right,
+        })
+        .center_y(Length::Fixed(26.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(st.bg)),
+            border: Border {
+                color: st.border,
+                width: st.border_width,
+                radius: st.radius.into(),
+            },
+            ..Default::default()
+        });
+
     let mut area = mouse_area(box_el).on_middle_press(TopBarMessage::ToggleOverview);
     if bar.ws_scroll_switch {
         area = area.on_scroll(|delta| match delta {
@@ -561,6 +959,7 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Element<'a, To
     area.into()
 }
 
+/// Exact v2 `TopBarMediaPill.qml` rounded-bar audio visualizer (`step=4.5, barW=2.2, r=1.1`).
 struct SpectrumBgProgram {
     bands: [f32; BAND_COUNT],
     color: Color,
@@ -578,27 +977,39 @@ impl<Message> canvas::Program<Message> for SpectrumBgProgram {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        if bounds.width <= 4.0 || bounds.height <= 4.0 {
+        if bounds.width < 24.0 || bounds.height <= 6.0 || self.color.a <= 0.01 {
             return vec![frame.into_geometry()];
         }
-        let n = BAND_COUNT as f32;
-        let step = bounds.width / n;
-        let bar_w = (step * 0.58).max(1.5);
-        for (i, &val) in self.bands.iter().enumerate() {
-            let v = val.clamp(0.0, 1.0);
-            if v < 0.02 {
-                continue;
-            }
-            let h = (v * bounds.height * 0.85).max(2.0);
-            let x = i as f32 * step + (step - bar_w) * 0.5;
-            let y = bounds.height - h;
-            frame.fill_rectangle(Point::new(x, y), Size::new(bar_w, h), self.color);
+        let pad_x = 6.0f32;
+        let usable_w = bounds.width - pad_x * 2.0;
+        let step = 4.5f32;
+        let bar_w = 2.2f32;
+        let count = ((usable_w / step).floor() as usize).max(4);
+        let total_w = (count.saturating_sub(1) as f32) * step + bar_w;
+        let start_x = (bounds.width - total_w) * 0.5;
+        let max_h = bounds.height - 6.0;
+
+        for i in 0..count {
+            let pos = if count > 1 {
+                (i as f32 / (count - 1) as f32) * (BAND_COUNT - 1) as f32
+            } else {
+                0.0
+            };
+            let lo = (pos.floor() as usize).min(BAND_COUNT - 1);
+            let hi = (lo + 1).min(BAND_COUNT - 1);
+            let frac = pos - lo as f32;
+            let val = (self.bands[lo] * (1.0 - frac) + self.bands[hi] * frac).clamp(0.0, 1.0);
+            let bh = (max_h * (0.12 + 0.88 * val)).max(2.5);
+            let bx = start_x + i as f32 * step;
+            let by = bounds.height - 3.0 - bh;
+            let p = Path::rounded_rectangle(Point::new(bx, by), Size::new(bar_w, bh), 1.1.into());
+            frame.fill(&p, self.color);
         }
         vec![frame.into_geometry()]
     }
 }
 
-fn render_media<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Option<Element<'a, TopBarMessage>> {
+fn render_media<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>> {
     let bar = &ctx.cfg.bar;
     let has_media = !ctx.media.bus_name.is_empty() && !ctx.media.title.is_empty();
     if !has_media && !bar.media_always_show {
@@ -606,11 +1017,36 @@ fn render_media<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Option<Element<'a, 
     }
 
     let c = ctx.theme.colors;
-    let active_shade = ctx.active_shade == Some("media");
-    let mut st = resolve_pill_style("media", true, active_shade, bar, ctx.theme);
-    if !active_shade && ctx.media.is_playing && bar.media_dynamic_color {
-        st.bg = with_alpha(c.primary_container, 0.88);
-        st.fg = c.on_primary_container;
+    let media_open =
+        ctx.active_shade == Some("media") || ctx.active_shade == Some("mediaVolume");
+    let active_play_shift = bar.media_dynamic_color && ctx.media.is_playing;
+    let pill_alpha = (bar.pill_opacity as f32).clamp(0.15, 1.0);
+    let mut st = resolve_pill_style("media", "filled", media_open, 0.0, bar, ctx.theme);
+    if !media_open {
+        let has_custom_tone = bar
+            .pill_overrides
+            .get("media")
+            .is_some_and(|o| !o.bg_tone.is_empty());
+        if !has_custom_tone && !st.is_surface_none {
+            st.bg = with_alpha(
+                if active_play_shift {
+                    c.primary_container
+                } else {
+                    c.surface_container_low
+                },
+                pill_alpha,
+            );
+            st.fg = if active_play_shift {
+                c.on_primary_container
+            } else {
+                c.on_surface
+            };
+            st.border = if active_play_shift {
+                with_alpha(c.primary, 0.35)
+            } else {
+                with_alpha(c.on_surface, 0.28)
+            };
+        }
     }
     let fg = st.fg;
     let max_w = (bar.media_max_width.clamp(96, 360)) as f32;
@@ -618,55 +1054,102 @@ fn render_media<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Option<Element<'a, 
     let label = if !has_media {
         "No media".to_string()
     } else if bar.media_show_artist && !ctx.media.artist.is_empty() {
-        format!("{} · {}", ctx.media.title, ctx.media.artist)
+        format!("{} – {}", ctx.media.artist, ctx.media.title)
     } else {
         ctx.media.title.clone()
     };
 
-    let play_icon = if ctx.media.is_playing {
-        IconName::Pause
+    // Exact v2 behavior: show player AppIcon normally, morph to Play/Pause on hover!
+    let show_play_btn = has_media && bar.media_show_play_controls && ctx.media_hovered;
+    let leading: Element<'a, TopBarMessage> = if show_play_btn {
+        let play_icon = if ctx.media.is_playing {
+            IconName::Pause
+        } else {
+            IconName::Play
+        };
+        mouse_area(
+            container(vector_icon(play_icon, 13.0, fg))
+                .width(Length::Fixed(18.0))
+                .height(Length::Fixed(18.0))
+                .center_x(Length::Fixed(18.0))
+                .center_y(Length::Fixed(18.0)),
+        )
+        .on_press(TopBarMessage::MediaTogglePlay)
+        .interaction(mouse::Interaction::Pointer)
+        .into()
     } else {
-        IconName::Play
+        let de = if !ctx.media.desktop_entry.is_empty() {
+            ctx.media.desktop_entry.as_str()
+        } else {
+            ctx.media.player_name.as_str()
+        };
+        let icon_key = ctx
+            .apps
+            .icon_for_app_id(de)
+            .unwrap_or_else(|| de.to_string());
+        container(render_small_app_icon(&icon_key, de, 16.0, fg, ctx.icon_cache))
+            .width(Length::Fixed(18.0))
+            .height(Length::Fixed(18.0))
+            .center_x(Length::Fixed(18.0))
+            .center_y(Length::Fixed(18.0))
+            .into()
     };
 
-    let mut content_row = row![].spacing(6).align_y(Alignment::Center);
-    if bar.media_show_play_controls {
-        content_row = content_row.push(
-            mouse_area(vector_icon(play_icon, 13.0, fg)).on_press(TopBarMessage::MediaTogglePlay),
-        );
-    }
-    content_row = content_row.push(MarqueeText::new(
-        text(label).size(ctx.theme.typo.label).color(fg),
-        (max_w - 34.0).max(48.0),
-        ctx.media_hovered,
-    ));
+    let content_row = row![
+        leading,
+        MarqueeText::new(
+            text(label)
+                .size(11.5)
+                .font(ctx.theme.font_sans_medium)
+                .color(fg),
+            (max_w - 36.0).max(48.0),
+            ctx.media_hovered,
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
 
-    let show_viz = ctx.media.is_playing && ctx.cfg.media.visualizer_enabled;
-    let inner: Element<'a, TopBarMessage> = if show_viz {
+    let viz_op = ctx.anim.media_viz_opacity.value().clamp(0.0, 1.0);
+    let inner: Element<'a, TopBarMessage> = if viz_op > 0.01 {
+        let bar_col = if media_open {
+            with_alpha(c.on_primary, 0.24 * viz_op)
+        } else {
+            with_alpha(c.primary, 0.28 * viz_op)
+        };
         stack![
             Canvas::new(SpectrumBgProgram {
                 bands: *ctx.spectrum,
-                color: with_alpha(c.primary, 0.24),
+                color: bar_col,
             })
             .width(Length::Fill)
-            .height(Length::Fixed(pill_h)),
+            .height(Length::Fixed(24.0)),
             container(content_row)
-                .height(Length::Fixed(pill_h))
-                .padding([0.0, 10.0])
-                .center_y(Length::Fixed(pill_h)),
+                .height(Length::Fixed(24.0))
+                .padding(iced::Padding {
+                    top: 0.0,
+                    bottom: 0.0,
+                    left: 4.0,
+                    right: 10.0,
+                })
+                .center_y(Length::Fixed(24.0)),
         ]
         .into()
     } else {
         container(content_row)
-            .height(Length::Fixed(pill_h))
-            .padding([0.0, 10.0])
-            .center_y(Length::Fixed(pill_h))
+            .height(Length::Fixed(24.0))
+            .padding(iced::Padding {
+                top: 0.0,
+                bottom: 0.0,
+                left: 4.0,
+                right: 10.0,
+            })
+            .center_y(Length::Fixed(24.0))
             .into()
     };
 
     let pill_box = container(inner)
         .max_width(max_w)
-        .height(Length::Fixed(pill_h))
+        .height(Length::Fixed(24.0))
         .style(move |_| container::Style {
             background: Some(Background::Color(st.bg)),
             border: Border {
@@ -690,19 +1173,24 @@ fn render_media<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Option<Element<'a, 
             .on_right_press(right_msg)
             .on_enter(TopBarMessage::MediaHover(true))
             .on_exit(TopBarMessage::MediaHover(false))
+            .interaction(mouse::Interaction::Pointer)
             .into(),
     )
 }
 
-fn render_tray<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Option<Element<'a, TopBarMessage>> {
+/// Exact v2 `TopBarTrayPill.qml`: borderless tight row (`spacing = 0`), `max(22, icon_size + 6)`
+/// circular hover buttons, `icon_size + 11` slot width.
+fn render_tray<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>> {
     if ctx.tray.is_empty() {
         return None;
     }
-    let st = resolve_pill_style("tray", false, false, &ctx.cfg.bar, ctx.theme);
+    let st = resolve_pill_style("tray", "none", false, 0.0, &ctx.cfg.bar, ctx.theme);
     let icon_sz = (ctx.cfg.bar.tray_icon_size.clamp(12, 24)) as f32;
+    let btn_sz = (icon_sz + 6.0).max(22.0);
+    let slot_w = icon_sz + 11.0;
     let c = ctx.theme.colors;
 
-    let mut r = row![].spacing(6).align_y(Alignment::Center);
+    let mut r = row![].spacing(0).align_y(Alignment::Center);
     for item in ctx.tray {
         let icon_el: Element<'a, TopBarMessage> = if let Some(px) = &item.pixmap
             && px.width > 0
@@ -725,29 +1213,54 @@ fn render_tray<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Option<Element<'a, T
             )
         };
 
+        let ht = ctx.anim.tray_hover_t(&item.key);
+        let btn_bg = if ht > 0.005 {
+            with_alpha(c.surface_container_high, 0.75 * ht)
+        } else {
+            Color::TRANSPARENT
+        };
+
         let svc = item.service.clone();
         let obj = item.object_path.clone();
         let menu_svc = item.service.clone();
         let menu_path = item.menu_path.clone();
         let tip = if !item.title.is_empty() {
             item.title.clone()
-        } else {
+        } else if !item.id.is_empty() {
             item.id.clone()
+        } else {
+            item.service.clone()
         };
+        let key_owned = item.key.clone();
 
-        let mut ma = mouse_area(
-            container(icon_el)
-                .width(Length::Fixed(icon_sz + 4.0))
-                .height(Length::Fixed(icon_sz + 4.0))
-                .center_x(Length::Fill)
-                .center_y(Length::Fill),
-        )
-        .on_press(TopBarMessage::TrayActivate {
-            service: svc,
-            object_path: obj,
-        })
-        .on_enter(TopBarMessage::ShowTooltip(tip))
-        .on_exit(TopBarMessage::HideTooltip);
+        let btn_circle = container(icon_el)
+            .width(Length::Fixed(btn_sz))
+            .height(Length::Fixed(btn_sz))
+            .center_x(Length::Fixed(btn_sz))
+            .center_y(Length::Fixed(btn_sz))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(btn_bg)),
+                border: Border {
+                    radius: (btn_sz * 0.5).into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+
+        let slot = container(btn_circle)
+            .width(Length::Fixed(slot_w))
+            .height(Length::Fixed(btn_sz))
+            .center_x(Length::Fixed(slot_w))
+            .center_y(Length::Fixed(btn_sz));
+
+        let mut ma = mouse_area(slot)
+            .on_press(TopBarMessage::TrayActivate {
+                service: svc,
+                object_path: obj,
+            })
+            .on_enter(TopBarMessage::TrayHover(Some((key_owned, tip))))
+            .on_exit(TopBarMessage::TrayHover(None))
+            .interaction(mouse::Interaction::Pointer);
 
         if !menu_path.is_empty() {
             ma = ma.on_right_press(TopBarMessage::TrayMenu {
@@ -758,15 +1271,20 @@ fn render_tray<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Option<Element<'a, T
         r = r.push(ma);
     }
 
-    Some(bar_pill(r, st, pill_h, 8.0).into())
+    if st.is_surface_none {
+        Some(r.into())
+    } else {
+        Some(bar_pill(r, st, (btn_sz + 2.0).max(24.0), 4.0).into())
+    }
 }
 
-fn render_keyboard<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Option<Element<'a, TopBarMessage>> {
+fn render_keyboard<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>> {
     if !ctx.compositor.has_multiple_layouts() && !ctx.cfg.bar.kb_always_show {
         return None;
     }
     let active = ctx.active_shade == Some("keyboard");
-    let st = resolve_pill_style("keyboard", false, active, &ctx.cfg.bar, ctx.theme);
+    let hover_t = ctx.anim.pill_hover_t("keyboard");
+    let st = resolve_pill_style("keyboard", "none", active, hover_t, &ctx.cfg.bar, ctx.theme);
     let fg = st.fg;
     let code = ctx.compositor.current_layout_code();
     let label = if code.is_empty() {
@@ -777,27 +1295,31 @@ fn render_keyboard<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Option<Element<'
 
     Some(
         mouse_area(bar_pill(
-            text(label).size(ctx.theme.typo.label).color(fg),
+            text(label)
+                .size(11.5)
+                .font(ctx.theme.font_sans_semibold)
+                .color(fg),
             st,
-            pill_h,
-            9.0,
+            24.0,
+            7.0,
         ))
         .on_press(TopBarMessage::ToggleShade("keyboard".into()))
         .on_right_press(TopBarMessage::NextKeyboardLayout)
+        .on_enter(TopBarMessage::PillHover(Some("keyboard".into())))
+        .on_exit(TopBarMessage::PillHover(None))
+        .interaction(mouse::Interaction::Pointer)
         .into(),
     )
 }
 
-fn render_notifications<'a>(
-    ctx: &TopBarContext<'a>,
-    pill_h: f32,
-) -> Option<Element<'a, TopBarMessage>> {
+fn render_notifications<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>> {
     let bar = &ctx.cfg.bar;
     if bar.notif_hide_when_empty && ctx.notif_count == 0 && !ctx.dnd {
         return None;
     }
     let active = ctx.active_shade == Some("notifications");
-    let st = resolve_pill_style("notifications", false, active, bar, ctx.theme);
+    let hover_t = ctx.anim.pill_hover_t("notifications");
+    let st = resolve_pill_style("notifications", "none", active, hover_t, bar, ctx.theme);
     let fg = st.fg;
     let c = ctx.theme.colors;
     let icon = if ctx.dnd {
@@ -806,7 +1328,7 @@ fn render_notifications<'a>(
         IconName::Bell
     };
 
-    let mut r = row![vector_icon(icon, 14.0, fg)]
+    let mut r = row![vector_icon(icon, 15.0, fg)]
         .spacing(4)
         .align_y(Alignment::Center);
     if bar.notif_show_badge && ctx.notif_count > 0 && !ctx.dnd {
@@ -824,18 +1346,26 @@ fn render_notifications<'a>(
     }
 
     Some(
-        mouse_area(bar_pill(r, st, pill_h, 8.0))
+        mouse_area(bar_pill(r, st, 24.0, 6.0))
             .on_press(TopBarMessage::ToggleShade("notifications".into()))
+            .on_enter(TopBarMessage::PillHover(Some("notifications".into())))
+            .on_exit(TopBarMessage::PillHover(None))
+            .interaction(mouse::Interaction::Pointer)
             .into(),
     )
 }
 
+/// Exact port of `TopBarStatusPill.qml`'s `27x16` animated rounded-shell battery capsule:
+/// - Outer rounded shell `23x12` at `(0.7, 2.0)`, `r=3.5`, stroke `1.32px`
+/// - Rounded terminal nub `2x5` at `(24.9, 5.5)`, `r=1.0`
+/// - Spring-animated proportional inner fill bar (`fill_frac`), green charging / red <=20% / primary
+/// - Spring-animated filled lightning bolt (`bolt_t` scale `0.4 + 0.6 * bolt_t`) with dark cutout halo
 struct BatteryCapsuleProgram {
-    percent: u32,
-    charging: bool,
+    fill_frac: f32,
+    bolt_t: f32,
     fg: Color,
     fill: Color,
-    outline: Color,
+    halo_bg: Color,
 }
 
 impl<Message> canvas::Program<Message> for BatteryCapsuleProgram {
@@ -850,79 +1380,104 @@ impl<Message> canvas::Program<Message> for BatteryCapsuleProgram {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let body_w = (bounds.width - 3.0).max(12.0);
-        let body_h = (bounds.height - 2.0).max(8.0);
-        let y0 = (bounds.height - body_h) * 0.5;
+        let sx = bounds.width / 27.0;
+        let sy = bounds.height / 16.0;
+        let cy = 8.0 * sy;
+        let body_w = 23.0 * sx;
+        let body_h = 12.0 * sy;
+        let bx = 0.7 * sx;
+        let by = cy - body_h * 0.5;
 
-        // Outer shell
-        let body = Path::rounded_rectangle(Point::new(0.5, y0), Size::new(body_w, body_h), 3.5.into());
+        let outline_col = with_alpha(self.fg, 0.86);
+
+        // 1. Outer rounded battery shell
+        let body = Path::rounded_rectangle(
+            Point::new(bx, by),
+            Size::new(body_w, body_h),
+            (3.5 * sx).into(),
+        );
         frame.stroke(
             &body,
             canvas::Stroke::default()
-                .with_color(self.outline)
-                .with_width(1.3),
+                .with_color(outline_col)
+                .with_width(1.32 * sx),
         );
 
-        // Positive terminal nub
-        frame.fill_rectangle(
-            Point::new(body_w + 1.2, bounds.height * 0.5 - 2.5),
-            Size::new(2.0, 5.0),
-            self.outline,
+        // 2. Positive terminal nub
+        let nub = Path::rounded_rectangle(
+            Point::new(bx + body_w + 1.2 * sx, cy - 2.5 * sy),
+            Size::new(2.0 * sx, 5.0 * sy),
+            (1.0 * sx).into(),
         );
+        frame.fill(&nub, outline_col);
 
-        // Fill bar
-        let frac = (self.percent.min(100) as f32) / 100.0;
-        let inner_w = ((body_w - 4.0) * frac).max(if self.percent > 0 { 2.0 } else { 0.0 });
-        if inner_w > 0.0 {
-            let fill_rect = Path::rounded_rectangle(
-                Point::new(2.5, y0 + 2.0),
-                Size::new(inner_w, (body_h - 4.0).max(2.0)),
-                2.0.into(),
-            );
-            frame.fill(&fill_rect, self.fill);
-        }
+        // 3. Proportional inner fill bar
+        let fill_w = ((body_w - 4.2 * sx) * self.fill_frac.clamp(0.0, 1.0)).max(1.8 * sx);
+        let fill_rect = Path::rounded_rectangle(
+            Point::new(bx + 2.1 * sx, by + 2.1 * sy),
+            Size::new(fill_w, (body_h - 4.2 * sy).max(1.0)),
+            (2.0 * sx).into(),
+        );
+        frame.fill(&fill_rect, self.fill);
 
-        // Tiny charging lightning bolt centered
-        if self.charging {
-            let cx = 0.5 + body_w * 0.5;
-            let cy = bounds.height * 0.5;
+        // 4. Spring-animated filled charging lightning bolt with cutout halo
+        if self.bolt_t > 0.02 {
+            let sc = 0.4 + 0.6 * self.bolt_t;
+            let cx = bx + body_w * 0.5;
+            let bolt_pts = [
+                (0.8f32, -5.0f32),
+                (-3.2, 0.5),
+                (-0.3, 0.5),
+                (-1.0, 5.0),
+                (3.2, -0.7),
+                (0.3, -0.7),
+            ];
             let bolt = Path::new(|b| {
-                b.move_to(Point::new(cx + 1.0, cy - 4.0));
-                b.line_to(Point::new(cx - 2.0, cy + 0.5));
-                b.line_to(Point::new(cx + 0.5, cy + 0.5));
-                b.line_to(Point::new(cx - 1.0, cy + 4.0));
+                for (i, &(px, py)) in bolt_pts.iter().enumerate() {
+                    let pt = Point::new(cx + px * sc * sx, cy + py * sc * sy);
+                    if i == 0 {
+                        b.move_to(pt);
+                    } else {
+                        b.line_to(pt);
+                    }
+                }
+                b.close();
             });
+            // Cutout halo underneath so the bolt stays razor-sharp against the green fill
             frame.stroke(
                 &bolt,
                 canvas::Stroke::default()
-                    .with_color(self.fg)
-                    .with_width(1.3),
+                    .with_color(with_alpha(self.halo_bg, self.bolt_t.clamp(0.0, 1.0)))
+                    .with_width(2.4 * sx)
+                    .with_line_join(canvas::LineJoin::Round)
+                    .with_line_cap(canvas::LineCap::Round),
             );
+            frame.fill(&bolt, with_alpha(self.fg, self.bolt_t.clamp(0.0, 1.0)));
         }
 
         vec![frame.into_geometry()]
     }
 }
 
-fn render_status<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Element<'a, TopBarMessage> {
+fn render_status<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
     let bar = &ctx.cfg.bar;
     let c = ctx.theme.colors;
     let active = ctx.active_shade == Some("qs");
-    let st = resolve_pill_style("status", false, active, bar, ctx.theme);
+    let hover_t = ctx.anim.pill_hover_t("status");
+    let st = resolve_pill_style("status", "none", active, hover_t, bar, ctx.theme);
     let fg = st.fg;
+    let accent = if active { fg } else { c.primary };
+    let err_col = if active { fg } else { c.error };
+    let halo_bg = if active { c.primary } else { c.surface };
 
     let mut r = row![].spacing(7).align_y(Alignment::Center);
 
-    // 1. Mic muted indicator
-    if ctx.audio.mic_muted {
-        r = r.push(vector_icon(
-            IconName::MicOff,
-            13.5,
-            if active { fg } else { c.error },
-        ));
+    // 1. Mic muted
+    if bar.status_show_audio && ctx.audio.mic_muted {
+        r = r.push(vector_icon(IconName::MicOff, 15.0, err_col));
     }
 
-    // 2. Network (Ethernet / Wi-Fi)
+    // 2. Network
     if bar.status_show_network {
         let net_icon = if ctx.network.ethernet_connected {
             IconName::Ethernet
@@ -936,17 +1491,17 @@ fn render_status<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Element<'a, TopBar
         } else {
             with_alpha(fg, 0.5)
         };
-        r = r.push(vector_icon(net_icon, 14.0, net_col));
+        r = r.push(vector_icon(net_icon, 15.5, net_col));
     }
 
     // 3. Bluetooth
     if bar.status_show_bluetooth && ctx.bluetooth.available && ctx.bluetooth.powered {
         let bt_col = if !ctx.bluetooth.connected_name.is_empty() {
-            if active { fg } else { c.primary }
+            accent
         } else {
-            with_alpha(fg, 0.7)
+            with_alpha(fg, 0.72)
         };
-        r = r.push(vector_icon(IconName::Bluetooth, 13.5, bt_col));
+        r = r.push(vector_icon(IconName::Bluetooth, 15.0, bt_col));
     }
 
     // 4. Audio speaker + optional %
@@ -958,47 +1513,61 @@ fn render_status<'a>(ctx: &TopBarContext<'a>, pill_h: f32) -> Element<'a, TopBar
         } else {
             IconName::VolumeHigh
         };
-        r = r.push(vector_icon(vol_icon, 14.0, fg));
+        let mut aud_row = row![vector_icon(vol_icon, 15.5, fg)]
+            .spacing(3)
+            .align_y(Alignment::Center);
         if bar.status_show_volume_pct {
-            r = r.push(
+            aud_row = aud_row.push(
                 text(format!("{}%", (ctx.audio.volume * 100.0).round() as i32))
                     .size(11.0)
+                    .font(ctx.theme.font_sans_medium)
                     .color(fg),
             );
         }
+        r = r.push(aud_row);
     }
 
-    // 5. HiDPI Canvas battery capsule + optional %
+    // 5. Animated 27x16 Battery capsule + optional %
     if bar.status_show_battery && ctx.battery.has_battery {
-        let fill_col = if ctx.battery.charging {
-            Color::from_rgb8(116, 224, 152)
+        let fill_col = if active {
+            with_alpha(fg, 0.92)
+        } else if ctx.battery.charging {
+            Color::from_rgba(0.30, 0.85, 0.40, 0.95)
         } else if ctx.battery.percent <= 20 {
-            c.error
+            Color::from_rgba(1.0, 0.45, 0.42, 0.95)
         } else {
-            fg
+            with_alpha(accent, 0.92)
         };
-        r = r.push(
+        let mut bat_row = row![
             Canvas::new(BatteryCapsuleProgram {
-                percent: ctx.battery.percent,
-                charging: ctx.battery.charging,
-                fg: c.surface,
+                fill_frac: ctx.anim.bat_fill.value(),
+                bolt_t: ctx.anim.bat_bolt.value(),
+                fg,
                 fill: fill_col,
-                outline: with_alpha(fg, 0.8),
+                halo_bg,
             })
-            .width(Length::Fixed(25.0))
-            .height(Length::Fixed(14.0)),
-        );
+            .width(Length::Fixed(27.0))
+            .height(Length::Fixed(16.0))
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+
         if bar.status_show_battery_pct {
-            r = r.push(
-                text(format!("{}%", ctx.battery.percent))
-                    .size(11.0)
+            bat_row = bat_row.push(
+                text(format!("{}%", ctx.battery.percent.min(100)))
+                    .size(12.0)
+                    .font(ctx.theme.font_sans_semibold)
                     .color(fg),
             );
         }
+        r = r.push(bat_row);
     }
 
-    mouse_area(bar_pill(r, st, pill_h, 10.0))
+    mouse_area(bar_pill(r, st, 24.0, 7.0))
         .on_press(TopBarMessage::ToggleShade("qs".into()))
+        .on_enter(TopBarMessage::PillHover(Some("status".into())))
+        .on_exit(TopBarMessage::PillHover(None))
+        .interaction(mouse::Interaction::Pointer)
         .into()
 }
 
@@ -1025,19 +1594,12 @@ fn render_small_app_icon<'a>(
                 .unwrap_or('•')
                 .to_ascii_uppercase()
                 .to_string();
-            button(
-                container(text(initial).size((size * 0.72).max(9.0)).color(tint))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .width(Length::Fixed(size))
-            .height(Length::Fixed(size))
-            .padding(0)
-            .style(|_, _| button::Style {
-                background: None,
-                ..Default::default()
-            })
-            .into()
+            container(text(initial).size((size * 0.72).max(9.0)).color(tint))
+                .width(Length::Fixed(size))
+                .height(Length::Fixed(size))
+                .center_x(Length::Fixed(size))
+                .center_y(Length::Fixed(size))
+                .into()
         }
     }
 }
