@@ -7,7 +7,3 @@ license.workspace = true
 [dependencies]
 expd-core = { path = "../expd-core" }
 iced.workspace = true
-image.workspace = true
-resvg.workspace = true
-tiny-skia.workspace = true
-tracing.workspace = true
