@@ -138,6 +138,26 @@ ColumnLayout {
         }
     }
 
+    // Master feature toggle
+    SettingCard {
+        id: dockMasterCard
+        readonly property bool featureOn: root.dockMode !== "off"
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text { text: "Enable Dock"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+                Text { text: dockMasterCard.featureOn ? "Dock is active (mode: " + root.dockMode + ")" : "Dock is unmounted; toggle on to restore your last mode"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            TogglePill {
+                checked: dockMasterCard.featureOn
+                onToggled: Core.dispatch("features.set", { id: "dock", enabled: !dockMasterCard.featureOn })
+            }
+        }
+    }
+
     SettingCard {
         Text {
             text: "Dock mode"

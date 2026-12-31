@@ -72,6 +72,26 @@ ColumnLayout {
         Text { text: "Battery alerts, idle timers, and power profile"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 12 }
     }
 
+    // Master feature toggle
+    SettingCard {
+        id: powerMasterCard
+        readonly property bool featureOn: !Core.config || Core.config.featurePower !== false
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text { text: "Enable Power Management"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+                Text { text: powerMasterCard.featureOn ? "Idle lock/suspend timers and power profiles are active" : "Idle timers, auto-lock on sleep, and power actions are paused"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            TogglePill {
+                checked: powerMasterCard.featureOn
+                onToggled: Core.dispatch("features.set", { id: "power", enabled: !powerMasterCard.featureOn })
+            }
+        }
+    }
+
     SettingCard {
         RowLayout {
             Layout.fillWidth: true

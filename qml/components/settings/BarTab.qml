@@ -168,6 +168,26 @@ ColumnLayout {
         }
     }
 
+    // Master feature toggle
+    SettingCard {
+        id: barMasterCard
+        readonly property bool featureOn: !Core.config || Core.config.featureTopBar !== false
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text { text: "Enable Top Bar"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+                Text { text: barMasterCard.featureOn ? "Top bar surface is mounted and active" : "Top bar is unmounted to save resources"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            BarToggle {
+                checked: barMasterCard.featureOn
+                onToggled: Core.dispatch("features.set", { id: "topBar", enabled: !barMasterCard.featureOn })
+            }
+        }
+    }
+
     SettingCard {
         RowLayout {
             Layout.fillWidth: true

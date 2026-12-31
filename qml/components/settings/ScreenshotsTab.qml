@@ -75,6 +75,26 @@ ColumnLayout {
         Text { text: "Capture directory, image format, and tool dependencies"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 12 }
     }
 
+    // Master feature toggle
+    SettingCard {
+        id: shotMasterCard
+        readonly property bool featureOn: !Core.config || Core.config.featureScreenshots !== false
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text { text: "Enable Screenshots & Capture"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+                Text { text: shotMasterCard.featureOn ? "Screenshot, recording, and color picker tools are active" : "Capture overlays and recording IPC commands are disabled"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            TogglePill {
+                checked: shotMasterCard.featureOn
+                onToggled: Core.dispatch("features.set", { id: "screenshots", enabled: !shotMasterCard.featureOn })
+            }
+        }
+    }
+
     // Quick launch capture actions
     SettingCard {
         RowLayout {

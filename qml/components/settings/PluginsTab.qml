@@ -405,6 +405,26 @@ ColumnLayout {
         }
     }
 
+    // Master feature toggle
+    SettingCard {
+        id: pluginsMasterCard
+        readonly property bool featureOn: !Core.config || Core.config.featurePlugins !== false
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text { text: "Enable Plugins"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+                Text { text: pluginsMasterCard.featureOn ? "Plugin runners, hot-reload watcher, and slots are active" : "All plugin runners are stopped (your enabled list is kept)"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            TogglePill {
+                checked: pluginsMasterCard.featureOn
+                onToggled: Core.dispatch("features.set", { id: "plugins", enabled: !pluginsMasterCard.featureOn })
+            }
+        }
+    }
+
     // Installed, Discover, and per-plugin settings sub-tabs (matching Umbriel sub-tab strip)
     RowLayout {
         Layout.fillWidth: true

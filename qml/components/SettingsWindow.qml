@@ -42,33 +42,87 @@ Window {
 
     readonly property bool hasCompositor: Boolean(Core.compositor && Core.compositor.available)
     readonly property bool hasDisplays: Boolean(Core.displays && Core.displays.available) || hasCompositor
+    readonly property bool compositorHandlesDisplays: {
+        if (!hasCompositor) return false;
+        const caps = (Core.compositor && Core.compositor.capabilities) ? Core.compositor.capabilities : null;
+        if (!caps || !caps.subTabs) return true;
+        for (let i = 0; i < caps.subTabs.length; i++) {
+            if (String(caps.subTabs[i]) === "outputs") return true;
+        }
+        return false;
+    }
     readonly property string compositorLabel: (Core.compositor && Core.compositor.compositorName) ? String(Core.compositor.compositorName) : "Compositor"
+    readonly property bool hideDisabledTabs: String((Core.config && Core.config.disabledSidebarMode) || "dim") === "hide"
+
+    function isTabFeatureEnabled(tabId) {
+        const c = Core.config || ({});
+        switch (tabId) {
+            case "bar": return c.featureTopBar !== false;
+            case "dock": return String(c.dockMode || "popup") !== "off";
+            case "wallpapers": return c.featureWallpapers !== false;
+            case "templates": return c.featureTemplates !== false;
+            case "nightLight": return (Core.nightLight && Core.nightLight.enabled !== undefined) ? Boolean(Core.nightLight.enabled) : Boolean(c.nightLightEnabled);
+            case "sounds": return Boolean(c.soundsEnabled);
+            case "screenshots": return c.featureScreenshots !== false;
+            case "power": return c.featurePower !== false;
+            case "plugins": return c.featurePlugins !== false;
+            default: return true;
+        }
+    }
+
+    readonly property var coreTabs: [
+        { id: "general",    label: "General",    icon: "settings",  group: "core" },
+        { id: "appearance", label: "Appearance", icon: "palette",   group: "core" },
+        { id: "features",   label: "Features",   icon: "customize", group: "core" },
+        { id: "system",     label: "System",     icon: "sysmon",    group: "core" }
+    ]
+
+    readonly property var featureTabs: [
+        { id: "bar",         label: "Top Bar",     icon: "topBar",     group: "feature" },
+        { id: "dock",        label: "Dock",        icon: "dock",       group: "feature" },
+        { id: "wallpapers",  label: "Wallpapers",  icon: "wallpaper",  group: "feature" },
+        { id: "templates",   label: "Templates",   icon: "template",   group: "feature" },
+        { id: "nightLight",  label: "Night Light", icon: "moon",       group: "feature" },
+        { id: "sounds",      label: "Sounds",      icon: "sounds",     group: "feature" },
+        { id: "screenshots", label: "Screenshots", icon: "screenshot", group: "feature" },
+        { id: "power",       label: "Power",       icon: "bolt",       group: "feature" },
+        { id: "plugins",     label: "Plugins",     icon: "plugin",     group: "feature" }
+    ]
 
     readonly property var tabs: {
-        const list = [
-            { id: "general", label: "General", icon: "settings" },
-            { id: "appearance", label: "Appearance", icon: "palette" },
-            { id: "bar", label: "Top Bar", icon: "topBar" },
-            { id: "dock", label: "Dock", icon: "dock" },
-            { id: "wallpapers", label: "Wallpapers", icon: "wallpaper" },
-            { id: "templates", label: "Templates", icon: "template" },
-            { id: "nightLight", label: "Night Light", icon: "moon" },
-            { id: "sounds", label: "Sounds", icon: "sounds" },
-            { id: "screenshots", label: "Screenshots", icon: "screenshot" },
-            { id: "power", label: "Power", icon: "bolt" }
-        ];
-        if (hasDisplays) {
-            list.push({ id: "displays", label: "Displays", icon: "display" });
+        const list = coreTabs.slice();
+        for (let i = 0; i < featureTabs.length; i++) {
+            const ft = featureTabs[i];
+            if (!hideDisabledTabs || isTabFeatureEnabled(ft.id)) {
+                list.push(ft);
+            }
         }
-        list.push({ id: "plugins", label: "Plugins", icon: "plugin" });
-        list.push({ id: "system", label: "System", icon: "sysmon" });
         return list;
+    }
+
+    readonly property int navRowStride: 44
+    readonly property int navDividerH: 13
+    readonly property int firstFeatureIdx: {
+        for (let i = 0; i < tabs.length; i++) {
+            if (tabs[i].group === "feature") return i;
+        }
+        return -1;
+    }
+
+    function navTabY(idx) {
+        if (idx < 0) return 0;
+        let y = idx * navRowStride;
+        if (firstFeatureIdx >= 0 && idx >= firstFeatureIdx) {
+            y += navDividerH;
+        }
+        return y;
     }
 
     readonly property var shellTabFallbackKeys: ({
         general:     "general clock 24 hour time launcher usage typography ui font mono font startup",
         appearance:  "appearance dark light mode theme polarity material 3 palette colors scheme visualizer spectrum fft bars media font icon cursor pointer size",
-        bar:         "bar top bar floating height position margin spacing opacity radius border clock seconds date format strftime workspaces empty scratchpads scroll media artist width play visualizer status network bluetooth audio volume battery percentage notifications bell badge tray icon size keyboard layout",
+        features:    "features modules toggle enable disable sidebar dimmed hidden top bar dock wallpapers templates night light sounds screenshots power plugins desktop widgets notifications clipboard emoji osd google calendar",
+        bar:         "bar top bar floating height position margin spacing opacity radius border clock seconds date format strftime workspaces empty scratchpads scroll media artist width play visualizer status network bluetooth audio volume battery percentage notifications bell badge tray icon size keyboard layout calendar event action hyperlink button",
         dock:        "dock taskbar mode auto hide popup always visible tooltips pinned apps game mode exclude suppress fullscreen borderless",
         wallpapers:  "wallpapers wallpaper background image picker folder awww transitions",
         templates:   "templates noctalia themes apps chromium kitty hyprland colors",
@@ -109,6 +163,7 @@ Window {
         switch (tabId) {
             case "general": return tabGeneral;
             case "appearance": return tabAppearance;
+            case "features": return tabFeatures;
             case "bar": return tabBar;
             case "dock": return tabDock;
             case "wallpapers": return tabWallpapers;
@@ -308,6 +363,7 @@ Window {
         return [
             { id: "general",     item: tabGeneral },
             { id: "appearance",  item: tabAppearance },
+            { id: "features",    item: tabFeatures },
             { id: "bar",         item: tabBar },
             { id: "dock",        item: tabDock },
             { id: "wallpapers",  item: tabWallpapers },
@@ -357,6 +413,8 @@ Window {
         const matchedIds = [];
 
         for (let t = 0; t < tabs.length; t++) {
+            const tabId = tabs[t].id;
+            if (hideDisabledTabs && !isTabFeatureEnabled(tabId)) continue;
             const tab = tabs[t].item;
             if (!tab || !tab.children) continue;
             let tabHasMatch = false;
@@ -496,8 +554,19 @@ Window {
         else if (low === "sound" || low === "sounds" || low === "audio") id = "sounds";
         else if (low === "screenshot" || low === "screenshots") id = "screenshots";
         else if (low === "template" || low === "templates") id = "templates";
-        else if (low === "display" || low === "displays" || low === "monitor" || low === "monitors" || low === "outputs") id = hasDisplays ? "displays" : "general";
+        else if (low === "display" || low === "displays" || low === "monitor" || low === "monitors" || low === "outputs") {
+            if (compositorHandlesDisplays) {
+                activeTab = "compositor";
+                if (compositorTab) compositorTab.switchSubTab("outputs");
+                if (pageScroll) pageScroll.contentY = 0;
+                Qt.callLater(win.ensureActiveTabVisible);
+                pageFade.restart();
+                return;
+            }
+            id = hasDisplays ? "displays" : "general";
+        }
         else if (low === "umbriel" || low === "compositor") id = hasCompositor ? "compositor" : "general";
+        else if (low === "feature" || low === "features" || low === "modules") id = "features";
         if (id.startsWith("plugin:")) {
             const pid = id.slice(7);
             activeTab = "plugins";
@@ -533,18 +602,22 @@ Window {
             if (tabs[i].id === activeTab) return;
         }
         if (activeTab === "displays") {
+            if (compositorHandlesDisplays) {
+                activeTab = "compositor";
+                return;
+            }
             if (Core.displays && Core.displays.available !== undefined
                 && Core.compositor && Core.compositor.available !== undefined) {
                 activeTab = "general";
             }
             return;
         }
-        activeTab = "general";
+        activeTab = hideDisabledTabs ? "features" : "general";
     }
 
     function ensureActiveTabVisible() {
         if (!navFlick || navFlick.height <= 0 || activeTabIndex < 0) return;
-        const itemY = activeTabIndex * 44;
+        const itemY = navTabY(activeTabIndex);
         const itemBottom = itemY + 38;
         const maxY = Math.max(0, navFlick.contentHeight - navFlick.height);
         if (itemY < navFlick.contentY) {
@@ -756,7 +829,7 @@ Window {
                         Item {
                             id: navListItem
                             width: navFlick.width - (navFlick.needsScroll ? 12 : 0)
-                            implicitHeight: win.tabs.length * 44 - 6
+                            implicitHeight: win.tabs.length * win.navRowStride - 6 + (win.firstFeatureIdx >= 0 ? win.navDividerH : 0)
 
                             Rectangle {
                                 id: activeNavPill
@@ -768,7 +841,7 @@ Window {
                                 height: 38
                                 radius: 19
                                 color: Theme.primaryContainer
-                                y: Math.max(0, win.activeTabIndex) * 44
+                                y: win.navTabY(win.activeTabIndex)
                                 Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                                 Behavior on scale { SpringAnimation { spring: Motion.popSpring; damping: Motion.popDamping; epsilon: 0.002 } }
 
@@ -784,71 +857,149 @@ Window {
                             Column {
                                 z: 1
                                 anchors.fill: parent
-                                spacing: 6
+                                spacing: 0
 
                                 Repeater {
                                     model: win.tabs
 
-                                    delegate: Rectangle {
-                                        id: navBtn
+                                    delegate: Item {
+                                        id: navEntry
                                         required property var modelData
+                                        required property int index
+                                        readonly property bool isFirstFeature: index === win.firstFeatureIdx
                                         readonly property bool selected: !win.searching && win.activeTab === modelData.id
+                                        readonly property bool featureOn: win.isTabFeatureEnabled(modelData.id)
 
                                         width: parent.width
-                                        height: 38
-                                        radius: 19
-                                        color: "transparent"
-                                        scale: navM.pressed ? 0.96 : 1.0
+                                        height: (isFirstFeature ? win.navDividerH : 0) + 38 + (index < win.tabs.length - 1 ? 6 : 0)
 
-                                        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
-
-                                        // Subtle hover tint (only when unselected; fades via opacity so it never flashes black)
                                         Rectangle {
-                                            anchors.fill: parent
-                                            radius: parent.radius
-                                            visible: !navBtn.selected
-                                            color: Theme.alpha(Theme.fgSurface, 0.08)
-                                            opacity: navM.containsMouse ? 1.0 : 0.0
-                                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutQuad } }
+                                            visible: navEntry.isFirstFeature
+                                            x: 8
+                                            y: 6
+                                            width: parent.width - 16
+                                            height: 1
+                                            color: Theme.alpha(Theme.outlineVariant, 0.32)
                                         }
 
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 12
-                                            anchors.rightMargin: 12
-                                            spacing: 10
+                                        Rectangle {
+                                            id: navBtn
+                                            y: navEntry.isFirstFeature ? win.navDividerH : 0
+                                            width: parent.width
+                                            height: 38
+                                            radius: 19
+                                            color: "transparent"
+                                            opacity: navEntry.featureOn ? 1.0 : (navEntry.selected ? 0.88 : 0.45)
+                                            scale: navM.pressed ? 0.96 : 1.0
 
-                                            VectorIcon {
-                                                name: navBtn.modelData.icon
-                                                iconSize: 16
-                                                color: navBtn.selected ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                            Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+                                            Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                radius: parent.radius
+                                                visible: !navEntry.selected
+                                                color: Theme.alpha(Theme.fgSurface, 0.08)
+                                                opacity: navM.containsMouse ? 1.0 : 0.0
+                                                Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.OutQuad } }
                                             }
 
-                                            Text {
-                                                Layout.fillWidth: true
-                                                text: navBtn.modelData.label
-                                                elide: Text.ElideRight
-                                                color: navBtn.selected ? Theme.fgPrimaryContainer : Theme.fgSurface
-                                                font.family: Theme.fontSans
-                                                font.pixelSize: 12
-                                                font.weight: navBtn.selected ? Font.DemiBold : Font.Medium
-                                                Behavior on color { ColorAnimation { duration: Motion.fast } }
-                                            }
-                                        }
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 12
+                                                anchors.rightMargin: 12
+                                                spacing: 10
 
-                                        MouseArea {
-                                            id: navM
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onEntered: Core.playSound("hover", 0)
-                                            onClicked: {
-                                                Core.playSound("settingsButton", 0);
-                                                win.selectTab(navBtn.modelData.id);
+                                                VectorIcon {
+                                                    name: navEntry.modelData.icon
+                                                    iconSize: 16
+                                                    color: navEntry.selected ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                                }
+
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    text: navEntry.modelData.label
+                                                    elide: Text.ElideRight
+                                                    color: navEntry.selected ? Theme.fgPrimaryContainer : (navEntry.featureOn ? Theme.fgSurface : Theme.fgSurfaceVariant)
+                                                    font.family: Theme.fontSans
+                                                    font.pixelSize: 12
+                                                    font.weight: navEntry.selected ? Font.DemiBold : Font.Medium
+                                                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                                }
+
+                                                Rectangle {
+                                                    visible: !navEntry.featureOn
+                                                    Layout.preferredWidth: 6
+                                                    Layout.preferredHeight: 6
+                                                    radius: 3
+                                                    color: Theme.alpha(Theme.fgSurfaceVariant, 0.65)
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: navM
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onEntered: Core.playSound("hover", 0)
+                                                onClicked: {
+                                                    Core.playSound("settingsButton", 0);
+                                                    win.selectTab(navEntry.modelData.id);
+                                                }
                                             }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Displays footer button when compositor does not expose its own Outputs tab
+                    Rectangle {
+                        id: displaysFooterBtn
+                        visible: win.hasDisplays && !win.compositorHandlesDisplays
+                        readonly property bool selected: !win.searching && win.activeTab === "displays"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 36
+                        radius: 18
+                        color: selected
+                            ? Theme.primaryContainer
+                            : (dispFooterM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                        scale: dispFooterM.pressed ? 0.96 : 1.0
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            spacing: 8
+
+                            VectorIcon {
+                                name: "display"
+                                iconSize: 15
+                                color: displaysFooterBtn.selected ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: "Displays"
+                                color: displaysFooterBtn.selected ? Theme.fgPrimaryContainer : Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: displaysFooterBtn.selected ? Font.DemiBold : Font.Medium
+                            }
+                        }
+
+                        MouseArea {
+                            id: dispFooterM
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onEntered: Core.playSound("hover", 0)
+                            onClicked: {
+                                Core.playSound("settingsButton", 0);
+                                win.selectTab("displays");
                             }
                         }
                     }
@@ -1128,6 +1279,13 @@ Window {
                                 id: tabAppearance
                                 visible: win.searching ? (win._matchedTabIds.indexOf("appearance") !== -1) : (win.activeTab === "appearance")
                                 Layout.fillWidth: true
+                            }
+
+                            FeaturesTab {
+                                id: tabFeatures
+                                visible: win.searching ? (win._matchedTabIds.indexOf("features") !== -1) : (win.activeTab === "features")
+                                Layout.fillWidth: true
+                                onOpenTab: tabId => win.selectTab(tabId)
                             }
 
                             BarTab {

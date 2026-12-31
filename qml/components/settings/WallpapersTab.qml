@@ -94,6 +94,26 @@ ColumnLayout {
         }
     }
 
+    // Master feature toggle
+    SettingCard {
+        id: wpMasterCard
+        readonly property bool featureOn: !Core.config || Core.config.featureWallpapers !== false
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text { text: "Enable Wallpapers"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+                Text { text: wpMasterCard.featureOn ? "Wallpaper layers, video playback, and rotation are active" : "Wallpaper surfaces and auto-rotation are stopped"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            TogglePill {
+                checked: wpMasterCard.featureOn
+                onToggled: Core.dispatch("features.set", { id: "wallpapers", enabled: !wpMasterCard.featureOn })
+            }
+        }
+    }
+
     // Current wallpaper preview
     SettingCard {
         RowLayout {

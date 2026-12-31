@@ -127,6 +127,26 @@ ColumnLayout {
         Text { text: "Noctalia-compatible app templates, auto-applied on toggle and wallpaper change"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 12 }
     }
 
+    // Master feature toggle
+    SettingCard {
+        id: tplMasterCard
+        readonly property bool featureOn: !Core.config || Core.config.featureTemplates !== false
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text { text: "Enable Templates"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+                Text { text: tplMasterCard.featureOn ? "Automatic app theme generation is active" : "Template generation is paused on theme/wallpaper changes"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            TogglePill {
+                checked: tplMasterCard.featureOn
+                onToggled: Core.dispatch("features.set", { id: "templates", enabled: !tplMasterCard.featureOn })
+            }
+        }
+    }
+
     // Search bar
     Rectangle {
         readonly property bool ignoreGlobalSearch: true
