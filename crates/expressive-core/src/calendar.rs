@@ -2,8 +2,10 @@ use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, Proxy};
 
@@ -73,10 +75,35 @@ pub struct NewCalendarEvent {
 pub struct CalendarHandle {
     pub state_rx: watch::Receiver<CalendarState>,
     refresh_tx: mpsc::UnboundedSender<()>,
+    enabled: Arc<AtomicBool>,
+    wake: Arc<Notify>,
+    state_tx: watch::Sender<CalendarState>,
 }
 
 impl CalendarHandle {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_enabled(&self, on: bool) {
+        let was = self.enabled.swap(on, Ordering::Relaxed);
+        if was == on {
+            return;
+        }
+        if !on {
+            let _ = self.state_tx.send(CalendarState::default());
+        } else {
+            let cached = load_cached();
+            let _ = self.state_tx.send(cached);
+            self.wake.notify_one();
+            let _ = self.refresh_tx.send(());
+        }
+    }
+
     pub fn refresh_now(&self) {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return;
+        }
         let _ = self.refresh_tx.send(());
     }
 
@@ -85,6 +112,9 @@ impl CalendarHandle {
     /// Falls back to opening the pre-filled Google Calendar web composer if the
     /// API request fails (e.g. offline or read-only token).
     pub fn create_event(&self, rt: &tokio::runtime::Handle, ev: NewCalendarEvent) {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return;
+        }
         let refresh_tx = self.refresh_tx.clone();
         rt.spawn(async move {
             match create_goa_event(&ev).await {
@@ -576,31 +606,52 @@ fn sort_events(events: &mut [CalendarEvent]) {
 
 /// Native GOA (`org.gnome.OnlineAccounts`) + Google Calendar HTTPS fetcher.
 /// Eliminates `scripts/fetch-calendar.py` completely.
-pub fn spawn_calendar(rt: &tokio::runtime::Handle) -> CalendarHandle {
-    let initial = load_cached();
+pub fn spawn_calendar(rt: &tokio::runtime::Handle, initial_enabled: bool) -> CalendarHandle {
+    let initial = if initial_enabled {
+        load_cached()
+    } else {
+        CalendarState::default()
+    };
     let (state_tx, state_rx) = watch::channel(initial);
     let (refresh_tx, mut refresh_rx) = mpsc::unbounded_channel::<()>();
+    let enabled = Arc::new(AtomicBool::new(initial_enabled));
+    let wake = Arc::new(Notify::new());
 
+    let tx_task = state_tx.clone();
+    let en_task = Arc::clone(&enabled);
+    let wake_task = Arc::clone(&wake);
     rt.spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(900)); // 15 min
         loop {
+            if !en_task.load(Ordering::Relaxed) {
+                wake_task.notified().await;
+                continue;
+            }
             tokio::select! {
                 _ = tick.tick() => {}
                 Some(()) = refresh_rx.recv() => {}
+                _ = wake_task.notified() => {}
+            }
+            if !en_task.load(Ordering::Relaxed) {
+                continue;
             }
             {
-                let mut cur = state_tx.borrow().clone();
+                let mut cur = tx_task.borrow().clone();
                 cur.syncing = true;
-                let _ = state_tx.send(cur);
+                let _ = tx_task.send(cur);
             }
             match fetch_goa_calendar().await {
                 Ok(Some(next)) => {
-                    let _ = state_tx.send(next);
+                    if en_task.load(Ordering::Relaxed) {
+                        let _ = tx_task.send(next);
+                    }
                 }
                 _ => {
-                    let mut cur = state_tx.borrow().clone();
-                    cur.syncing = false;
-                    let _ = state_tx.send(cur);
+                    if en_task.load(Ordering::Relaxed) {
+                        let mut cur = tx_task.borrow().clone();
+                        cur.syncing = false;
+                        let _ = tx_task.send(cur);
+                    }
                 }
             }
         }
@@ -609,6 +660,9 @@ pub fn spawn_calendar(rt: &tokio::runtime::Handle) -> CalendarHandle {
     CalendarHandle {
         state_rx,
         refresh_tx,
+        enabled,
+        wake,
+        state_tx,
     }
 }
 

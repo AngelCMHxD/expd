@@ -47,6 +47,7 @@ pub enum NotificationEvent {
 struct NotifInner {
     next_id: AtomicU32,
     dnd: AtomicBool,
+    enabled: AtomicBool,
     history: Mutex<Vec<NotificationEntry>>,
     history_tx: watch::Sender<Vec<NotificationEntry>>,
     event_tx: broadcast::Sender<NotificationEvent>,
@@ -57,10 +58,100 @@ pub struct NotificationHandle {
     pub history_rx: watch::Receiver<Vec<NotificationEntry>>,
     pub event_rx: broadcast::Receiver<NotificationEvent>,
     conn: Mutex<Option<Connection>>,
+    watcher_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    rt: tokio::runtime::Handle,
     pub owns_bus: AtomicBool,
 }
 
 impl NotificationHandle {
+    pub fn is_enabled(&self) -> bool {
+        self.inner.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_enabled(self: &Arc<Self>, on: bool) {
+        let was = self.inner.enabled.swap(on, Ordering::Relaxed);
+        if was == on {
+            return;
+        }
+        let h_clone = Arc::clone(self);
+        if !on {
+            self.owns_bus.store(false, Ordering::Relaxed);
+            self.rt.spawn(async move {
+                if let Some(task) = h_clone.watcher_task.lock().await.take() {
+                    task.abort();
+                }
+                let _ = h_clone.conn.lock().await.take();
+                tracing::info!("Released org.freedesktop.Notifications (notifications feature disabled)");
+            });
+        } else {
+            self.spawn_dbus_owner();
+        }
+    }
+
+    fn spawn_dbus_owner(self: &Arc<Self>) {
+        let h_clone = Arc::clone(self);
+        let task = self.rt.spawn(async move {
+            let Ok(conn) = Connection::session().await else {
+                return;
+            };
+            if !h_clone.inner.enabled.load(Ordering::Relaxed) {
+                return;
+            }
+            let server = NotifDbusServer {
+                inner: Arc::clone(&h_clone.inner),
+            };
+            if conn
+                .object_server()
+                .at("/org/freedesktop/Notifications", server)
+                .await
+                .is_err()
+            {
+                return;
+            }
+            match conn.request_name("org.freedesktop.Notifications").await {
+                Ok(_) => {
+                    if !h_clone.inner.enabled.load(Ordering::Relaxed) {
+                        drop(conn);
+                        return;
+                    }
+                    h_clone.owns_bus.store(true, Ordering::Relaxed);
+                    *h_clone.conn.lock().await = Some(conn);
+                    tracing::info!("Owned org.freedesktop.Notifications D-Bus server");
+                }
+                Err(err) => {
+                    tracing::info!(
+                        "org.freedesktop.Notifications already owned (side-by-side mode?): {err}; watching for release"
+                    );
+                    if let Ok(dbus_proxy) = zbus::fdo::DBusProxy::new(&conn).await
+                        && let Ok(mut stream) = dbus_proxy.receive_name_owner_changed().await
+                    {
+                        use zbus::export::ordered_stream::OrderedStreamExt;
+                        while let Some(sig) = stream.next().await {
+                            if !h_clone.inner.enabled.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if let Ok(args) = sig.args()
+                                && args.name.as_str() == "org.freedesktop.Notifications"
+                                && args.new_owner.as_ref().is_none_or(|o| o.is_empty())
+                                && conn.request_name("org.freedesktop.Notifications").await.is_ok()
+                            {
+                                h_clone.owns_bus.store(true, Ordering::Relaxed);
+                                *h_clone.conn.lock().await = Some(conn);
+                                tracing::info!("Claimed org.freedesktop.Notifications after previous owner exited");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let h_store = Arc::clone(self);
+        self.rt.spawn(async move {
+            if let Some(prev) = h_store.watcher_task.lock().await.replace(task) {
+                prev.abort();
+            }
+        });
+    }
     pub fn subscribe_events(&self) -> broadcast::Receiver<NotificationEvent> {
         self.inner.event_tx.subscribe()
     }
@@ -133,6 +224,9 @@ impl NotificationHandle {
     }
 
     pub async fn push_local(&self, app_name: &str, icon: &str, summary: &str, body: &str) -> u32 {
+        if !self.inner.enabled.load(Ordering::Relaxed) {
+            return 0;
+        }
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let entry = NotificationEntry {
             id,
@@ -204,6 +298,9 @@ impl NotifDbusServer {
         hints: HashMap<String, Value<'_>>,
         expire_timeout: i32,
     ) -> u32 {
+        if !self.inner.enabled.load(Ordering::Relaxed) {
+            return 0;
+        }
         let id = if replaces_id > 0 {
             replaces_id
         } else {
@@ -506,12 +603,13 @@ fn strip_html(input: &str) -> String {
 
 /// Spawn native `org.freedesktop.Notifications` D-Bus daemon.
 /// Gracefully stays usable for local test notifications if another daemon (e.g. `qs`) owns the bus.
-pub fn spawn_notifications(rt: &tokio::runtime::Handle) -> Arc<NotificationHandle> {
+pub fn spawn_notifications(rt: &tokio::runtime::Handle, initial_enabled: bool) -> Arc<NotificationHandle> {
     let (history_tx, history_rx) = watch::channel(Vec::new());
     let (event_tx, event_rx) = broadcast::channel(64);
     let inner = Arc::new(NotifInner {
         next_id: AtomicU32::new(1),
         dnd: AtomicBool::new(false),
+        enabled: AtomicBool::new(initial_enabled),
         history: Mutex::new(Vec::new()),
         history_tx,
         event_tx,
@@ -522,56 +620,14 @@ pub fn spawn_notifications(rt: &tokio::runtime::Handle) -> Arc<NotificationHandl
         history_rx,
         event_rx,
         conn: Mutex::new(None),
+        watcher_task: Mutex::new(None),
+        rt: rt.clone(),
         owns_bus: AtomicBool::new(false),
     });
 
-    let h_clone = Arc::clone(&handle);
-    rt.spawn(async move {
-        let Ok(conn) = Connection::session().await else {
-            return;
-        };
-        let server = NotifDbusServer {
-            inner: Arc::clone(&h_clone.inner),
-        };
-        if conn
-            .object_server()
-            .at("/org/freedesktop/Notifications", server)
-            .await
-            .is_err()
-        {
-            return;
-        }
-        match conn.request_name("org.freedesktop.Notifications").await {
-            Ok(_) => {
-                h_clone.owns_bus.store(true, Ordering::Relaxed);
-                *h_clone.conn.lock().await = Some(conn);
-                tracing::info!("Owned org.freedesktop.Notifications D-Bus server");
-            }
-            Err(err) => {
-                tracing::info!(
-                    "org.freedesktop.Notifications already owned (side-by-side mode?): {err}; watching for release"
-                );
-                // Auto-claim org.freedesktop.Notifications if the previous daemon (e.g. qs) exits
-                if let Ok(dbus_proxy) = zbus::fdo::DBusProxy::new(&conn).await
-                    && let Ok(mut stream) = dbus_proxy.receive_name_owner_changed().await
-                {
-                    use zbus::export::ordered_stream::OrderedStreamExt;
-                    while let Some(sig) = stream.next().await {
-                        if let Ok(args) = sig.args()
-                            && args.name.as_str() == "org.freedesktop.Notifications"
-                            && args.new_owner.as_ref().is_none_or(|o| o.is_empty())
-                            && conn.request_name("org.freedesktop.Notifications").await.is_ok()
-                        {
-                            h_clone.owns_bus.store(true, Ordering::Relaxed);
-                            *h_clone.conn.lock().await = Some(conn);
-                            tracing::info!("Claimed org.freedesktop.Notifications after previous owner exited");
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    });
+    if initial_enabled {
+        handle.spawn_dbus_owner();
+    }
 
     handle
 }

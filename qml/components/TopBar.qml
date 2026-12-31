@@ -628,7 +628,7 @@ LayerWindow {
             readonly property bool notifOpen: topBar.activeOverlay === "notifications"
             readonly property bool hideWhenEmpty: Boolean(topBar.cfg.notifHideWhenEmpty)
             readonly property bool showBadge: topBar.cfg.notifShowBadge !== undefined ? Boolean(topBar.cfg.notifShowBadge) : true
-            readonly property bool barShown: !hideWhenEmpty || unreadCount > 0 || dnd || notifOpen
+            readonly property bool barShown: (topBar.cfg.featureNotifications !== false) && (!hideWhenEmpty || unreadCount > 0 || dnd || notifOpen)
             visible: barShown
 
             Layout.preferredWidth: barShown ? 24 : 0

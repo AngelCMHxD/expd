@@ -309,6 +309,7 @@ struct PluginInner {
     /// Per-plugin cache-busting counter incremented on selective reload.
     plugin_reload_seqs: HashMap<String, u64>,
     reload_seq: u64,
+    master_enabled: bool,
 }
 
 pub struct PluginManager {
@@ -1331,6 +1332,9 @@ fn desired_runners(
     shell_cfg: &ShellConfig,
 ) -> HashMap<RunnerKey, (PathBuf, DataSourceSpec, Option<String>)> {
     let mut out = HashMap::new();
+    if !shell_cfg.features.plugins {
+        return out;
+    }
     let by_id: HashMap<&str, &PluginRecord> = records
         .iter()
         .filter(|r| r.status == "ok")
@@ -1405,6 +1409,13 @@ fn desired_runners(
 }
 
 fn build_snapshot(inner: &PluginInner) -> Value {
+    if !inner.master_enabled {
+        return json!({
+            "masterEnabled": false,
+            "reloadSeq": inner.reload_seq,
+            "items": {},
+        });
+    }
     let mut plugins_map = Map::new();
     for rec in &inner.records {
         let mut bar_slots = Vec::new();
@@ -1723,6 +1734,7 @@ fn build_snapshot(inner: &PluginInner) -> Value {
     }
 
     json!({
+        "masterEnabled": true,
         "reloadSeq": inner.reload_seq,
         "items": plugins_map,
     })
@@ -1734,7 +1746,11 @@ impl PluginManager {
         initial_cfg: &ShellConfig,
         emit: impl Fn(&Value) + Send + Sync + 'static,
     ) -> Arc<Self> {
-        let records = discover_plugins(&initial_cfg.plugins);
+        let records = if initial_cfg.features.plugins {
+            discover_plugins(&initial_cfg.plugins)
+        } else {
+            Vec::new()
+        };
         let mgr = Arc::new(Self {
             rt: rt.clone(),
             emit: Arc::new(emit),
@@ -1746,10 +1762,40 @@ impl PluginManager {
                 logs: HashMap::new(),
                 plugin_reload_seqs: HashMap::new(),
                 reload_seq: 0,
+                master_enabled: initial_cfg.features.plugins,
             })),
         });
-        mgr.sync_runners(initial_cfg);
+        if initial_cfg.features.plugins {
+            mgr.sync_runners(initial_cfg);
+        }
         mgr
+    }
+
+    pub fn set_master_enabled(&self, on: bool, shell_cfg: &ShellConfig) -> Value {
+        let changed = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.master_enabled == on {
+                false
+            } else {
+                guard.master_enabled = on;
+                if !on {
+                    for (_, runner) in guard.runners.drain() {
+                        runner.task.abort();
+                    }
+                    guard.runner_states.clear();
+                } else {
+                    guard.records = discover_plugins(&shell_cfg.plugins);
+                    guard.plugins_cfg = shell_cfg.plugins.clone();
+                }
+                true
+            }
+        };
+        if changed && on {
+            self.sync_runners(shell_cfg);
+        }
+        let snap = self.snapshot();
+        (self.emit)(&snap);
+        snap
     }
 
     pub fn snapshot(&self) -> Value {
@@ -1955,7 +2001,9 @@ impl PluginManager {
                         }
                     }
                     let snap_cfg = cfg.lock().ok().map(|c| c.clone());
-                    if let Some(c) = snap_cfg {
+                    if let Some(c) = snap_cfg
+                        && c.features.plugins
+                    {
                         let pm_c = Arc::clone(&pm);
                         let cb = Arc::clone(&on_reloaded);
                         rt.spawn(async move {
@@ -2474,6 +2522,7 @@ mod tests {
             logs: HashMap::new(),
             plugin_reload_seqs: HashMap::new(),
             reload_seq: 0,
+            master_enabled: true,
         };
         inner.runner_states.insert(
             RunnerKey {

@@ -20,7 +20,7 @@ QtObject {
     property string previousPath: ""
     property string _trackedPath: ""
     property bool exitTransitionActive: false
-    readonly property bool shouldShow: !Core.sideBySide && ((!Boolean(wp.useAwww) || isVideoWallpaper || exitTransitionActive) && currentPath.length > 0)
+    readonly property bool shouldShow: !Core.sideBySide && (cfg.featureWallpapers !== false) && ((!Boolean(wp.useAwww) || isVideoWallpaper || exitTransitionActive) && currentPath.length > 0)
     property int activeTransitions: 0
     readonly property bool anyTransitioning: activeTransitions > 0
 

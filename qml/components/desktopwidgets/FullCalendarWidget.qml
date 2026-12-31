@@ -36,6 +36,7 @@ ColumnLayout {
     }
 
     function eventsForDate(y, m, d) {
+        if (Core.config && Core.config.featureCalendar === false) return [];
         const list = (Core.calendar && Core.calendar.events) ? Core.calendar.events : [];
         const key = dateKey(y, m, d);
         const out = [];

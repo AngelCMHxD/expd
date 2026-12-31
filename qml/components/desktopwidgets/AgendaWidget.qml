@@ -10,7 +10,8 @@ ColumnLayout {
     anchors.margins: 16
     spacing: 8
 
-    readonly property var events: card.todayEvents()
+    readonly property bool calEnabled: !Core.config || Core.config.featureCalendar !== false
+    readonly property var events: calEnabled ? card.todayEvents() : []
     readonly property string eventActionMode: String((Core.config && Core.config.calendarEventAction) || "button")
     property string expandedKey: ""
 

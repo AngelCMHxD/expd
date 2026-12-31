@@ -272,6 +272,19 @@ fn config_json(c: &ShellConfig) -> Value {
         "soundsTuning": sounds_tuning_json(&c.sounds.tuning),
         "soundsScroll": sounds_scroll_json(&c.sounds.scroll),
         "plugins": plugins::plugins_config_json(&c.plugins),
+        "featureTopBar": c.features.top_bar,
+        "featureWallpapers": c.features.wallpapers,
+        "featureTemplates": c.features.templates,
+        "featureScreenshots": c.features.screenshots,
+        "featurePower": c.features.power,
+        "featurePlugins": c.features.plugins,
+        "featureNotifications": c.features.notifications,
+        "featureClipboard": c.features.clipboard,
+        "featureEmoji": c.features.emoji,
+        "featureOsd": c.features.osd,
+        "featureCalendar": c.features.calendar,
+        "disabledSidebarMode": c.features.disabled_sidebar_mode,
+        "lastDockMode": c.features.last_dock_mode,
     })
 }
 
@@ -703,11 +716,11 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
     let net_handle = Arc::new(network::spawn_network(&h));
     let bt_handle = Arc::new(bluetooth::spawn_bluetooth(&h));
     let ppd_handle = Arc::new(power_profiles::spawn_power_profiles(&h));
-    let notif_handle = notifications::spawn_notifications(&h);
-    let cal_handle = Arc::new(calendar::spawn_calendar(&h));
+    let notif_handle = notifications::spawn_notifications(&h, cfg.features.notifications);
+    let cal_handle = Arc::new(calendar::spawn_calendar(&h, cfg.features.calendar));
     let tray_handle = tray::spawn_tray(&h);
     let bang_catalog = BangCatalog::spawn(&h);
-    let wallpaper_handle = WallpaperHandle::spawn(&cfg.wallpaper, &h);
+    let wallpaper_handle = WallpaperHandle::spawn(&cfg.wallpaper, cfg.features.wallpapers, &h);
     let apps_rx = desktop::spawn_app_watcher();
     let initial_catalog = apps_rx.borrow().clone();
     let catalog = Arc::new(RwLock::new(Arc::clone(&initial_catalog)));
@@ -744,8 +757,8 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
         })
     };
     let emoji_handle = expressive_core::emoji::EmojiHandle::new();
-    let initial_idle_lock_sec = cfg.power.idle_lock_sec;
-    let initial_idle_suspend_sec = cfg.power.idle_suspend_sec;
+    let initial_idle_lock_sec = if cfg.features.power { cfg.power.idle_lock_sec } else { 0 };
+    let initial_idle_suspend_sec = if cfg.features.power { cfg.power.idle_suspend_sec } else { 0 };
     if !side_by_side {
         let boot_dark = cfg.appearance.dark_mode;
         let boot_cursor_theme = cfg.appearance.cursor_theme.clone();
@@ -796,7 +809,7 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
     };
     let clipboard_handle = {
         let s = sink.clone();
-        expressive_core::clipboard::ClipboardHandle::spawn(&h, move |list| {
+        expressive_core::clipboard::ClipboardHandle::spawn(&h, cfg.features.clipboard, move |list| {
             if let Ok(v) = serde_json::to_value(list) {
                 s.emit("clipboard", &v);
             }
@@ -847,7 +860,12 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
         let locking_sleep = Arc::clone(&session_locking);
         let lock_sleep = Arc::clone(&lock_handle);
         logind::spawn_prepare_for_sleep_watcher(&h, side_by_side, move || {
-            trigger_session_lock_parts(&cfg_sleep, &locking_sleep, &lock_sleep)
+            let power_on = cfg_sleep.lock().map(|c| c.features.power).unwrap_or(true);
+            if power_on {
+                trigger_session_lock_parts(&cfg_sleep, &locking_sleep, &lock_sleep)
+            } else {
+                true
+            }
         });
     }
     let idle_handle = {
@@ -1335,12 +1353,15 @@ fn es_core_start_inner(cb: EsEventCallback, user_data: *mut c_void) -> *mut EsCo
     }
     {
         let mut ev_rx = notif_handle.subscribe_events();
+        let nh_ev = Arc::clone(&notif_handle);
         let s = sink.clone();
         h.spawn(async move {
             loop {
                 match ev_rx.recv().await {
                     Ok(NotificationEvent::Added(entry)) => {
-                        s.emit("toast", &json!({ "kind": "added", "entry": notif_json(&entry) }));
+                        if nh_ev.is_enabled() {
+                            s.emit("toast", &json!({ "kind": "added", "entry": notif_json(&entry) }));
+                        }
                     }
                     Ok(NotificationEvent::Closed(id)) => {
                         s.emit("toast", &json!({ "kind": "closed", "id": id }));
@@ -2376,9 +2397,15 @@ fn es_core_dispatch_inner(
                 core.bluetooth.disconnect(p.to_string());
             }
         }
-        "power.cycle" => core.power.cycle(),
+        "power.cycle" => {
+            if core.cfg.lock().map(|c| c.features.power).unwrap_or(true) {
+                core.power.cycle();
+            }
+        }
         "power.setProfile" => {
-            if let Some(p) = payload.get("profile").and_then(Value::as_str) {
+            if core.cfg.lock().map(|c| c.features.power).unwrap_or(true)
+                && let Some(p) = payload.get("profile").and_then(Value::as_str)
+            {
                 core.power.set_profile(p.to_string());
             }
         }
@@ -2620,12 +2647,12 @@ fn es_core_dispatch_inner(
             core.dark_mode.store(next, Ordering::Relaxed);
             let pal = Palette::load(next);
             core.sink.emit("palette", &palette_json(&pal));
-            let (enabled_tpls, cfg_ev) = if let Ok(mut c) = core.cfg.lock() {
+            let (tpl_enabled, enabled_tpls, cfg_ev) = if let Ok(mut c) = core.cfg.lock() {
                 c.appearance.dark_mode = next;
                 let _ = c.save();
-                (c.appearance.enabled_templates.clone(), Some(config_json(&c)))
+                (c.features.templates, c.appearance.enabled_templates.clone(), Some(config_json(&c)))
             } else {
-                (Vec::new(), None)
+                (true, Vec::new(), None)
             };
             if let Some(ev) = cfg_ev {
                 core.sink.emit("config", &ev);
@@ -2633,7 +2660,7 @@ fn es_core_dispatch_inner(
             h.spawn(async move {
                 let _ = tokio::task::spawn_blocking(move || {
                     expressive_core::system_theme::sync_system_color_scheme(next);
-                    if !enabled_tpls.is_empty() {
+                    if tpl_enabled && !enabled_tpls.is_empty() {
                         let mode = if next { "dark" } else { "light" };
                         expressive_core::templates::apply_enabled_templates(
                             &enabled_tpls,
@@ -2649,6 +2676,9 @@ fn es_core_dispatch_inner(
         "dock.setMode" => {
             if let Some(m) = payload.get("mode").and_then(Value::as_str) {
                 let res = core.cfg.lock().ok().map(|mut c| {
+                    if m == "popup" || m == "always" {
+                        c.features.last_dock_mode = m.to_string();
+                    }
                     c.dock.mode = m.to_string();
                     let _ = c.save();
                     let ev = config_json(&c);
@@ -3062,6 +3092,78 @@ fn es_core_dispatch_inner(
         }
 
         // Generic live config updates (persisted to config.toml and re-emitted to QML)
+        "features.set" => {
+            let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(enabled) = payload.get("enabled").and_then(Value::as_bool) else {
+                return;
+            };
+            let res = core.cfg.lock().ok().map(|mut c| {
+                match id {
+                    "topBar" => c.features.top_bar = enabled,
+                    "dock" => {
+                        if enabled {
+                            let restore = if matches!(c.features.last_dock_mode.as_str(), "popup" | "always") {
+                                c.features.last_dock_mode.clone()
+                            } else {
+                                "popup".to_string()
+                            };
+                            c.dock.mode = restore;
+                        } else {
+                            if matches!(c.dock.mode.as_str(), "popup" | "always") {
+                                c.features.last_dock_mode = c.dock.mode.clone();
+                            }
+                            c.dock.mode = "off".to_string();
+                        }
+                    }
+                    "wallpapers" => c.features.wallpapers = enabled,
+                    "templates" => c.features.templates = enabled,
+                    "nightLight" => c.night_light.enabled = enabled,
+                    "sounds" => c.sounds.enabled = enabled,
+                    "screenshots" => c.features.screenshots = enabled,
+                    "power" => c.features.power = enabled,
+                    "plugins" => c.features.plugins = enabled,
+                    "desktopWidgets" => c.desktop.widgets_visible = enabled,
+                    "notifications" => c.features.notifications = enabled,
+                    "clipboard" => c.features.clipboard = enabled,
+                    "emoji" => c.features.emoji = enabled,
+                    "osd" => c.features.osd = enabled,
+                    "calendar" => c.features.calendar = enabled,
+                    _ => return None,
+                }
+                let _ = c.save();
+                Some((c.clone(), config_json(&c)))
+            }).flatten();
+            if let Some((snap, ev)) = res {
+                match id {
+                    "wallpapers" => core.wallpaper.set_enabled(enabled),
+                    "nightLight" => core.nightlight.set_enabled(enabled),
+                    "sounds" => core.sounds.apply_config(snap.sounds.clone()),
+                    "screenshots" => {
+                        if !enabled {
+                            let _ = std::process::Command::new("pkill")
+                                .args(["-INT", "-x", "wf-recorder"])
+                                .status();
+                        }
+                    }
+                    "power" => {
+                        if enabled {
+                            core.idle.apply(snap.power.idle_lock_sec, snap.power.idle_suspend_sec);
+                        } else {
+                            core.idle.apply(0, 0);
+                        }
+                    }
+                    "plugins" => {
+                        core.plugins.set_master_enabled(enabled, &snap);
+                    }
+                    "notifications" => core.notifications.set_enabled(enabled),
+                    "clipboard" => core.clipboard.set_enabled(enabled),
+                    "calendar" => core.calendar.set_enabled(enabled),
+                    "dock" => core.plugins.sync_runners(&snap),
+                    _ => {}
+                }
+                core.sink.emit("config", &ev);
+            }
+        }
         "config.set" => {
             if let Ok(mut c) = core.cfg.lock() {
                 let mut cursor_dirty = false;
@@ -3599,8 +3701,39 @@ fn es_core_dispatch_inner(
                 {
                     c.power.secondary_lock_display = v.to_string();
                 }
+                if let Some(v) = payload.get("disabledSidebarMode").and_then(Value::as_str)
+                    && matches!(v, "dim" | "hide")
+                {
+                    c.features.disabled_sidebar_mode = v.to_string();
+                }
+                let mut features_changed = false;
+                if let Some(v) = payload.get("featureTopBar").and_then(Value::as_bool) { c.features.top_bar = v; features_changed = true; }
+                if let Some(v) = payload.get("featureWallpapers").and_then(Value::as_bool) { c.features.wallpapers = v; core.wallpaper.set_enabled(v); features_changed = true; }
+                if let Some(v) = payload.get("featureTemplates").and_then(Value::as_bool) { c.features.templates = v; features_changed = true; }
+                if let Some(v) = payload.get("featureScreenshots").and_then(Value::as_bool) {
+                    c.features.screenshots = v;
+                    if !v {
+                        let _ = std::process::Command::new("pkill").args(["-INT", "-x", "wf-recorder"]).status();
+                    }
+                    features_changed = true;
+                }
+                if let Some(v) = payload.get("featurePower").and_then(Value::as_bool) {
+                    c.features.power = v;
+                    idle_dirty = true;
+                    features_changed = true;
+                }
+                if let Some(v) = payload.get("featurePlugins").and_then(Value::as_bool) { c.features.plugins = v; features_changed = true; }
+                if let Some(v) = payload.get("featureNotifications").and_then(Value::as_bool) { c.features.notifications = v; core.notifications.set_enabled(v); features_changed = true; }
+                if let Some(v) = payload.get("featureClipboard").and_then(Value::as_bool) { c.features.clipboard = v; core.clipboard.set_enabled(v); features_changed = true; }
+                if let Some(v) = payload.get("featureEmoji").and_then(Value::as_bool) { c.features.emoji = v; features_changed = true; }
+                if let Some(v) = payload.get("featureOsd").and_then(Value::as_bool) { c.features.osd = v; features_changed = true; }
+                if let Some(v) = payload.get("featureCalendar").and_then(Value::as_bool) { c.features.calendar = v; core.calendar.set_enabled(v); features_changed = true; }
                 if idle_dirty {
-                    core.idle.apply(c.power.idle_lock_sec, c.power.idle_suspend_sec);
+                    if c.features.power {
+                        core.idle.apply(c.power.idle_lock_sec, c.power.idle_suspend_sec);
+                    } else {
+                        core.idle.apply(0, 0);
+                    }
                 }
                 let cursor_sync = if cursor_dirty {
                     Some((
@@ -3615,6 +3748,9 @@ fn es_core_dispatch_inner(
                 let snap = c.clone();
                 drop(c);
                 core.sink.emit("config", &ev);
+                if features_changed {
+                    core.plugins.set_master_enabled(snap.features.plugins, &snap);
+                }
                 core.plugins.sync_runners(&snap);
                 if updates_cfg_changed {
                     core.updates.refresh_local();
@@ -4762,6 +4898,9 @@ fn es_core_dispatch_inner(
             });
         }
         "templates.toggle" => {
+            if !core.cfg.lock().map(|c| c.features.templates).unwrap_or(true) {
+                return;
+            }
             let id = payload
                 .get("id")
                 .and_then(Value::as_str)
@@ -4811,11 +4950,14 @@ fn es_core_dispatch_inner(
             let _ = enabled_list;
         }
         "templates.apply" => {
-            let enabled = core
+            let (tpl_on, enabled) = core
                 .cfg
                 .lock()
-                .map(|c| c.appearance.enabled_templates.clone())
-                .unwrap_or_default();
+                .map(|c| (c.features.templates, c.appearance.enabled_templates.clone()))
+                .unwrap_or((true, Vec::new()));
+            if !tpl_on {
+                return;
+            }
             let dark = core.dark_mode.load(Ordering::Relaxed);
             let mode = if dark { "dark" } else { "light" };
             h.spawn(async move {
@@ -4906,7 +5048,7 @@ fn es_core_dispatch_inner(
 
         // Screen recording (wf-recorder)
         "capture.startRecord" => {
-            if !has_bin("wf-recorder") {
+            if !core.cfg.lock().map(|c| c.features.screenshots).unwrap_or(true) || !has_bin("wf-recorder") {
                 return;
             }
             let geometry = payload
@@ -5056,6 +5198,9 @@ fn es_core_dispatch_inner(
             core.clipboard.clear();
         }
         "emoji.search" => {
+            if !core.cfg.lock().map(|c| c.features.emoji).unwrap_or(true) {
+                return;
+            }
             let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
             let cat = payload.get("category").and_then(Value::as_str).unwrap_or("all");
             let res = core.emoji.search(q, cat);
@@ -5075,11 +5220,17 @@ fn es_core_dispatch_inner(
             }
         }
         "emoji.preparePaste" => {
+            if !core.cfg.lock().map(|c| c.features.emoji).unwrap_or(true) {
+                return;
+            }
             if let Some(ch) = payload.get("ch").and_then(Value::as_str) {
                 expressive_core::emoji::prepare_paste(ch, &core.clipboard);
             }
         }
         "emoji.type" => {
+            if !core.cfg.lock().map(|c| c.features.emoji).unwrap_or(true) {
+                return;
+            }
             if let Some(ch) = payload.get("ch").and_then(Value::as_str) {
                 expressive_core::emoji::type_emoji(ch, &core.clipboard);
             }
@@ -5196,6 +5347,9 @@ fn es_core_dispatch_inner(
             }
         }
         "wallpaper.apply" => {
+            if !core.cfg.lock().map(|c| c.features.wallpapers).unwrap_or(true) {
+                return;
+            }
             if let Some(p) = payload.get("path").and_then(Value::as_str) {
                 let dark = core.dark_mode.load(Ordering::Relaxed);
                 core.wallpaper.apply_wallpaper(p, dark, true);
@@ -5206,6 +5360,9 @@ fn es_core_dispatch_inner(
             }
         }
         "wallpaper.random" => {
+            if !core.cfg.lock().map(|c| c.features.wallpapers).unwrap_or(true) {
+                return;
+            }
             let dark = core.dark_mode.load(Ordering::Relaxed);
             core.wallpaper.random_next(dark);
             let cur = core.wallpaper.snapshot().current;
@@ -5242,7 +5399,9 @@ fn es_core_dispatch_inner(
 
         // Session (Qt/QML LockScreen.qml by default; optional experimental native ext-session-lock-v1)
         "session.lock" => {
-            trigger_session_lock(core);
+            if core.cfg.lock().map(|c| c.features.power).unwrap_or(true) {
+                trigger_session_lock(core);
+            }
         }
         "lock.submit" => {
             if let Some(pw) = payload.get("password").and_then(Value::as_str) {

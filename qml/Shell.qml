@@ -206,7 +206,41 @@ QtObject {
 
     property var unpinnedDockOrder: []
 
+    function syncTopBar() {
+        const want = !Core.config || Core.config.featureTopBar !== false;
+        if (want && !shellRoot.topBar) {
+            const obj = createLazy("components/TopBar.qml", {
+                activeOverlay: Qt.binding(() => shellRoot.activeOverlay)
+            });
+            if (obj) {
+                obj.toggleOverlay.connect(name => shellRoot.toggleOverlay(name));
+                obj.toggleMediaVolume.connect(anchorX => shellRoot.toggleMediaVolume(anchorX));
+                obj.closeOverlay.connect(() => shellRoot.closeOverlay());
+                obj.openPluginPopup.connect((slotRef, popupUrl, api, anchorX, reloadSeq) => shellRoot.openPluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq));
+                obj.togglePluginPopup.connect((slotRef, popupUrl, api, anchorX, reloadSeq) => shellRoot.togglePluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq));
+                obj.tooltipRequested.connect((text, anchorX, fromBottom, barH) => shellRoot.showBarTooltip(text, anchorX, fromBottom, barH));
+                obj.tooltipDismissed.connect(immediate => shellRoot.hideBarTooltip(immediate));
+                shellRoot.topBar = obj;
+            }
+        } else if (!want && shellRoot.topBar) {
+            const old = shellRoot.topBar;
+            shellRoot.topBar = null;
+            old.destroy();
+            Core.trimHeap();
+        }
+    }
+
     function syncBottomDock(screenName) {
+        const wantDock = !Core.config || String(Core.config.dockMode || "popup") !== "off";
+        if (!wantDock) {
+            if (shellRoot.bottomDock) {
+                const old = shellRoot.bottomDock;
+                shellRoot.bottomDock = null;
+                old.destroy();
+                Core.trimHeap();
+            }
+            return;
+        }
         const desired = (screenName && screenName.length > 0) ? String(screenName) : primaryScreenName();
         if (shellRoot.bottomDock && shellRoot.bottomDock.targetScreenName === desired) {
             return;
@@ -243,7 +277,8 @@ QtObject {
     }
 
     function syncExtraDocks() {
-        const wantAll = Boolean(Core.config && Core.config.dockAllMonitors);
+        const dockEnabled = !Core.config || String(Core.config.dockMode || "popup") !== "off";
+        const wantAll = dockEnabled && Boolean(Core.config && Core.config.dockAllMonitors);
         const screens = Qt.application.screens || [];
         const primaryName = shellRoot.primaryScreenName();
         const desired = [];
@@ -294,6 +329,7 @@ QtObject {
         if (Core.lockState && Core.lockState.locked) {
             shellRoot.ensureLockScreens();
         }
+        shellRoot.syncTopBar();
         shellRoot.syncBottomDock("");
         Qt.callLater(shellRoot.syncExtraDocks);
         const reopenTab = String(Core.reopenSettingsTab || "");
@@ -305,9 +341,47 @@ QtObject {
     property Connections _dockMonitorConn: Connections {
         target: Core
         function onConfigChanged() {
+            const c = Core.config || ({});
+            shellRoot.syncTopBar();
+            shellRoot.syncBottomDock("");
             shellRoot.syncExtraDocks();
-            if (Boolean(Core.config && Core.config.dockAllMonitors)) {
-                shellRoot.syncBottomDock("");
+            if (c.featureScreenshots === false && shellRoot.captureWins && shellRoot.captureWins.length > 0) {
+                shellRoot.closeAllCapture();
+            }
+            if (c.featureClipboard === false && shellRoot.clipWin) {
+                const oldClip = shellRoot.clipWin;
+                shellRoot.clipWin = null;
+                oldClip.destroy();
+                Core.trimHeap();
+            }
+            if (c.featureEmoji === false && shellRoot.emojiWin) {
+                const oldEmoji = shellRoot.emojiWin;
+                shellRoot.emojiWin = null;
+                oldEmoji.destroy();
+                Core.trimHeap();
+            }
+            if (c.featureOsd === false && shellRoot.osdWin) {
+                const oldOsd = shellRoot.osdWin;
+                shellRoot.osdWin = null;
+                oldOsd.destroy();
+                Core.trimHeap();
+            }
+            if (c.featureNotifications === false) {
+                if (shellRoot.toastWin) {
+                    const oldToast = shellRoot.toastWin;
+                    shellRoot.toastWin = null;
+                    oldToast.destroy();
+                    Core.trimHeap();
+                }
+                if (shellRoot.activeOverlay === "notifications") {
+                    shellRoot.closeOverlay();
+                }
+            }
+            if (c.featureWallpapers === false && shellRoot.activeOverlay === "wallpapers") {
+                shellRoot.closeOverlay();
+            }
+            if (c.featurePlugins === false && String(shellRoot.activeOverlay || "").startsWith("plugin:")) {
+                shellRoot.closeOverlay();
             }
         }
     }
@@ -420,6 +494,7 @@ QtObject {
     }
 
     function openCapture(mode) {
+        if (Core.config && Core.config.featureScreenshots === false) return;
         closeOverlay();
         if (menuWin) menuWin.closeMenu();
         if (captureWins && captureWins.length > 0) {
@@ -625,7 +700,16 @@ QtObject {
     property bool lastMicMuted: false
     property real lastBrightness: -1
 
+    function isOverlayFeatureEnabled(name) {
+        const c = Core.config || ({});
+        if (name === "notifications" && c.featureNotifications === false) return false;
+        if (name === "wallpapers" && c.featureWallpapers === false) return false;
+        if (String(name || "").startsWith("plugin:") && c.featurePlugins === false) return false;
+        return true;
+    }
+
     function toggleOverlay(name) {
+        if (!isOverlayFeatureEnabled(name)) return;
         if (menuWin) menuWin.closeMenu();
         if (activeOverlay === name) {
             if (isBottomOverlayName(name)
@@ -677,6 +761,7 @@ QtObject {
     }
 
     function openOverlay(name) {
+        if (!isOverlayFeatureEnabled(name)) return;
         if (menuWin) menuWin.closeMenu();
         activeOverlay = name;
     }
@@ -826,6 +911,7 @@ QtObject {
     }
 
     function triggerOsd(iconName, val, muted, label) {
+        if (Core.config && Core.config.featureOsd === false) return;
         if (!osdArmed) return;
         if (activeOverlay === "qs") return; // Don't double-flash OSD while dragging QS sliders
         if (!osdWin) {
@@ -983,19 +1069,10 @@ QtObject {
         });
     }
 
-    // ── Always-Alive Chrome: Static WallpaperLayer (standalone), TopBar + BottomDock, then deferred DesktopWidgets ──
+    // ── Always-Alive Chrome: Static WallpaperLayer (standalone), lazy TopBar + BottomDock, then deferred DesktopWidgets ──
     property WallpaperLayer wallpaperLayer: WallpaperLayer {}
 
-    property TopBar topBar: TopBar {
-        activeOverlay: shellRoot.activeOverlay
-        onToggleOverlay: name => shellRoot.toggleOverlay(name)
-        onToggleMediaVolume: anchorX => shellRoot.toggleMediaVolume(anchorX)
-        onCloseOverlay: shellRoot.closeOverlay()
-        onOpenPluginPopup: (slotRef, popupUrl, api, anchorX, reloadSeq) => shellRoot.openPluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq)
-        onTogglePluginPopup: (slotRef, popupUrl, api, anchorX, reloadSeq) => shellRoot.togglePluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq)
-        onTooltipRequested: (text, anchorX, fromBottom, barH) => shellRoot.showBarTooltip(text, anchorX, fromBottom, barH)
-        onTooltipDismissed: immediate => shellRoot.hideBarTooltip(immediate)
-    }
+    property var topBar: null
 
     property var bottomDock: null
 
@@ -1004,6 +1081,7 @@ QtObject {
     }
 
     function openClipboard() {
+        if (Core.config && Core.config.featureClipboard === false) return;
         closeOverlay();
         if (menuWin) menuWin.closeMenu();
         if (clipWin) {
@@ -1022,6 +1100,7 @@ QtObject {
     }
 
     function openEmoji() {
+        if (Core.config && Core.config.featureEmoji === false) return;
         closeOverlay();
         if (menuWin) menuWin.closeMenu();
         if (emojiWin) {
@@ -1146,6 +1225,7 @@ QtObject {
         }
 
         function onToastEvent(ev) {
+            if (Core.config && Core.config.featureNotifications === false) return;
             if (!ev) return;
             if (ev.kind === "added" && ev.entry) {
                 const isDnd = Boolean(Core.notifications && Core.notifications.dnd);
@@ -1261,7 +1341,9 @@ QtObject {
             } else if (cmd === "emoji" || cmd === "toggle emoji") {
                 shellRoot.openEmoji();
             } else if (cmd === "lock") {
-                Core.dispatch("session.lock", {});
+                if (!Core.config || Core.config.featurePower !== false) {
+                    Core.dispatch("session.lock", {});
+                }
             } else if (cmd === "toggle launcher" || cmd === "launcher") {
                 shellRoot.toggleOverlay("launcher");
             } else if (cmd === "toggle wallpapers" || cmd === "wallpapers") {

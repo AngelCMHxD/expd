@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::runtime::Handle;
@@ -159,6 +159,7 @@ struct ClipboardInner {
     entries: Mutex<Vec<ClipboardEntry>>,
     cancel_handle: Mutex<Option<CancelHandle>>,
     suppress_until_ms: AtomicU64,
+    enabled: AtomicBool,
     on_change: Arc<dyn Fn(Vec<ClipboardEntryView>) + Send + Sync>,
     runtime: Handle,
 }
@@ -219,12 +220,18 @@ fn spawn_native_watcher(inner: Arc<ClipboardInner>) {
                     return;
                 }
             };
+            if !inner.enabled.load(Ordering::Relaxed) {
+                return;
+            }
             if let Ok(mut g) = inner.cancel_handle.lock() {
                 *g = Some(watcher.cancel_handle());
             }
             info!("clipboard: started native wl-clipboard-rs Wayland watcher");
 
             loop {
+                if !inner.enabled.load(Ordering::Relaxed) {
+                    break;
+                }
                 match watcher.next_event() {
                     Ok(Some(ClipboardEvent::Changed {
                         mime_types,
@@ -354,6 +361,7 @@ impl Drop for ClipboardHandle {
 impl ClipboardHandle {
     pub fn spawn(
         runtime: &Handle,
+        initial_enabled: bool,
         on_change: impl Fn(Vec<ClipboardEntryView>) + Send + Sync + 'static,
     ) -> Arc<Self> {
         let initial = load_entries();
@@ -361,12 +369,35 @@ impl ClipboardHandle {
             entries: Mutex::new(initial),
             cancel_handle: Mutex::new(None),
             suppress_until_ms: AtomicU64::new(0),
+            enabled: AtomicBool::new(initial_enabled),
             on_change: Arc::new(on_change),
             runtime: runtime.clone(),
         });
 
-        spawn_native_watcher(Arc::clone(&inner));
+        if initial_enabled {
+            spawn_native_watcher(Arc::clone(&inner));
+        }
         Arc::new(Self { inner })
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.inner.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_enabled(&self, on: bool) {
+        let was = self.inner.enabled.swap(on, Ordering::Relaxed);
+        if was == on {
+            return;
+        }
+        if !on {
+            if let Ok(mut g) = self.inner.cancel_handle.lock()
+                && let Some(handle) = g.take()
+            {
+                handle.cancel();
+            }
+        } else {
+            spawn_native_watcher(Arc::clone(&self.inner));
+        }
     }
 
     pub fn emit_list(&self) {

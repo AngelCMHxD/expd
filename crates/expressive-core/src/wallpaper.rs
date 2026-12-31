@@ -1,7 +1,7 @@
 use crate::config::{ShellConfig, WallpaperConfig};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
@@ -44,10 +44,11 @@ pub struct WallpaperHandle {
     pub state_rx: watch::Receiver<WallpaperState>,
     rt: tokio::runtime::Handle,
     color_gen: Arc<AtomicU64>,
+    enabled: Arc<AtomicBool>,
 }
 
 impl WallpaperHandle {
-    pub fn spawn(cfg: &WallpaperConfig, rt: &tokio::runtime::Handle) -> Arc<Self> {
+    pub fn spawn(cfg: &WallpaperConfig, initial_enabled: bool, rt: &tokio::runtime::Handle) -> Arc<Self> {
         let has_awww = find_in_path("awww");
         let dir = expand_tilde(&cfg.dir);
         let wallpapers = scan_wallpapers_dir(&dir);
@@ -94,7 +95,8 @@ impl WallpaperHandle {
             },
         };
 
-        let boot_awww = if initial.use_awww
+        let boot_awww = if initial_enabled
+            && initial.use_awww
             && !initial.current.is_empty()
             && !WallpaperState::is_video_file(&initial.current)
         {
@@ -110,6 +112,7 @@ impl WallpaperHandle {
             state_rx,
             rt: rt.clone(),
             color_gen: Arc::new(AtomicU64::new(0)),
+            enabled: Arc::new(AtomicBool::new(initial_enabled)),
         });
 
         // Start awww-daemon and restore the current wallpaper on boot when awww backend is enabled.
@@ -125,6 +128,10 @@ impl WallpaperHandle {
             let mut elapsed = 0u64;
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                if !h_rot.enabled.load(Ordering::Relaxed) {
+                    elapsed = 0;
+                    continue;
+                }
                 let (enabled, interval, count) = {
                     let s = h_rot.state.lock().unwrap();
                     (s.auto_rotate, s.rotate_interval_sec.max(30), s.wallpapers.len())
@@ -143,6 +150,32 @@ impl WallpaperHandle {
         });
 
         handle
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_enabled(&self, on: bool) {
+        let was = self.enabled.swap(on, Ordering::Relaxed);
+        if was == on {
+            return;
+        }
+        let (use_awww, current, animate) = {
+            let s = self.state.lock().unwrap();
+            (s.use_awww && s.has_awww, s.current.clone(), s.animate)
+        };
+        if !on {
+            if use_awww {
+                self.rt.spawn(async move {
+                    set_awww_paused(true).await;
+                });
+            }
+        } else if use_awww && !current.is_empty() && !WallpaperState::is_video_file(&current) {
+            self.rt.spawn(async move {
+                run_awww(&current, "none", animate).await;
+            });
+        }
     }
 
     pub fn snapshot(&self) -> WallpaperState {
@@ -272,7 +305,7 @@ impl WallpaperHandle {
     }
 
     pub fn apply_wallpaper(&self, path: &str, dark_mode: bool, update_colors: bool) {
-        if path.is_empty() {
+        if path.is_empty() || !self.enabled.load(Ordering::Relaxed) {
             return;
         }
         let (use_awww, animate, was_video, path_owned, scheme, transition) = {
@@ -329,6 +362,9 @@ impl WallpaperHandle {
     }
 
     pub fn random_next(&self, dark_mode: bool) {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return;
+        }
         let pick = {
             let s = self.state.lock().unwrap();
             if s.wallpapers.is_empty() {
@@ -353,6 +389,9 @@ impl WallpaperHandle {
     }
 
     pub fn next_wallpaper(&self, dark_mode: bool) {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return;
+        }
         let (order, pick_alpha) = {
             let s = self.state.lock().unwrap();
             if s.wallpapers.is_empty() {
@@ -644,7 +683,7 @@ async fn apply_native_colors(wallpaper_path: &str, dark_mode: bool, scheme: &str
     let res = tokio::task::spawn_blocking(move || {
         crate::palette_gen::generate_colors_from_wallpaper(&wp, dark_mode, &sch)?;
         let cfg = ShellConfig::load_or_default();
-        if !cfg.appearance.enabled_templates.is_empty() {
+        if cfg.features.templates && !cfg.appearance.enabled_templates.is_empty() {
             let mode = if dark_mode { "dark" } else { "light" };
             crate::templates::apply_enabled_templates_noninteractive(
                 &cfg.appearance.enabled_templates,

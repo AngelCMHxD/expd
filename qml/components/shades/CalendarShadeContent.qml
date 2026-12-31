@@ -53,8 +53,9 @@ Item {
     readonly property string monthDay: monthNames[currentMonth] + " " + currentDay
     readonly property string monthLabel: monthNames[viewMonth] + " " + viewYear
 
-    readonly property bool calConnected: Boolean(Core.calendar && Core.calendar.connected)
-    readonly property bool calSyncing: Boolean(Core.calendar && Core.calendar.syncing)
+    readonly property bool calFeatureEnabled: !Core.config || Core.config.featureCalendar !== false
+    readonly property bool calConnected: calFeatureEnabled && Boolean(Core.calendar && Core.calendar.connected)
+    readonly property bool calSyncing: calFeatureEnabled && Boolean(Core.calendar && Core.calendar.syncing)
     readonly property string eventActionMode: String((Core.config && Core.config.calendarEventAction) || "button")
     property string expandedEventKey: ""
     property bool evListHovered: false
@@ -144,6 +145,7 @@ Item {
     }
 
     function eventsForDate(y, m, d) {
+        if (!calFeatureEnabled) return [];
         const list = (Core.calendar && Core.calendar.events) ? Core.calendar.events : [];
         const key = dateKey(y, m, d);
         const out = [];
@@ -195,7 +197,7 @@ Item {
             agendaDay = effectiveDay;
             agendaCol.opacity = 1.0;
             agendaSlide.x = 0;
-            Core.dispatch("calendar.refresh");
+            if (calFeatureEnabled) Core.dispatch("calendar.refresh");
         } else {
             composerOpen = false;
             expandedEventKey = "";

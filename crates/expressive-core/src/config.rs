@@ -21,6 +21,47 @@ pub struct ShellConfig {
     pub sounds: SoundsConfig,
     pub updates: UpdatesConfig,
     pub compositor: CompositorShellConfig,
+    pub features: FeaturesConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FeaturesConfig {
+    pub top_bar: bool,
+    pub wallpapers: bool,
+    pub templates: bool,
+    pub screenshots: bool,
+    pub power: bool,
+    pub plugins: bool,
+    pub notifications: bool,
+    pub clipboard: bool,
+    pub emoji: bool,
+    pub osd: bool,
+    pub calendar: bool,
+    /// `"dim"` or `"hide"`
+    pub disabled_sidebar_mode: String,
+    /// Remembered non-off dock mode (`"popup"` | `"always"`)
+    pub last_dock_mode: String,
+}
+
+impl Default for FeaturesConfig {
+    fn default() -> Self {
+        Self {
+            top_bar: true,
+            wallpapers: true,
+            templates: true,
+            screenshots: true,
+            power: true,
+            plugins: true,
+            notifications: true,
+            clipboard: true,
+            emoji: true,
+            osd: true,
+            calendar: true,
+            disabled_sidebar_mode: "dim".to_string(),
+            last_dock_mode: "popup".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -559,6 +600,7 @@ impl Default for ShellConfig {
             sounds: SoundsConfig::default(),
             updates: UpdatesConfig::default(),
             compositor: CompositorShellConfig::default(),
+            features: FeaturesConfig::default(),
         }
     }
 }
