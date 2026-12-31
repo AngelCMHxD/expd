@@ -1,6 +1,4 @@
 /target
-/build
-Cargo.lock
 *.swp
 *.swo
 .DS_Store
