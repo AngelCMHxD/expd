@@ -5,7 +5,7 @@
 
 pub mod wayland;
 
-use iced::{Task, window};
+use iced::{Subscription, Task, window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceLayer {
@@ -38,16 +38,44 @@ pub struct SurfaceMargins {
     pub left: i32,
 }
 
+/// Opaque output handle isolated inside `platform`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputTarget {
+    Active,
+    Output(wayland::OutputHandle),
+}
+
+#[derive(Debug, Clone)]
+pub enum PlatformOutputEvent {
+    Created {
+        key: u32,
+        name: String,
+        handle: wayland::OutputHandle,
+        logical_size: (u32, u32),
+    },
+    Updated {
+        key: u32,
+        name: String,
+        logical_size: (u32, u32),
+    },
+    Removed {
+        key: u32,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct LayerSurfaceSpec {
     pub id: window::Id,
     pub namespace: String,
     pub layer: SurfaceLayer,
+    pub output: OutputTarget,
     pub anchors: EdgeAnchors,
     pub size: Option<(Option<u32>, Option<u32>)>,
     pub exclusive_zone: i32,
     pub margins: SurfaceMargins,
     pub keyboard: KeyboardFocus,
+    /// When `Some(rects)`, configures the initial Wayland input region (empty Vec = click-through).
+    pub input_zones: Option<Vec<InputRect>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -78,6 +106,10 @@ impl PlatformSurface {
         wayland::set_keyboard_focus(id, mode)
     }
 
+    pub fn listen_outputs() -> Subscription<PlatformOutputEvent> {
+        wayland::listen_outputs()
+    }
+
     pub fn lock_session<M: 'static>() -> Task<M> {
         wayland::lock_session()
     }
@@ -88,10 +120,7 @@ impl PlatformSurface {
 
     /// Open a frameless floating `xdg_toplevel` window (`decorations: false` avoids slow
     /// CPU `sctk-adwaita` CSD shadows on Umbriel).
-    pub fn open_floating_window(
-        width: f32,
-        height: f32,
-    ) -> (window::Id, Task<window::Id>) {
+    pub fn open_floating_window(width: f32, height: f32) -> (window::Id, Task<window::Id>) {
         wayland::open_floating_window(width, height)
     }
 }

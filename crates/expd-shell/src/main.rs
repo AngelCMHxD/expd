@@ -2,6 +2,7 @@ mod app;
 mod cli;
 mod instance;
 mod platform;
+mod views;
 
 use cli::{CliAction, handle_cli};
 use instance::{InstanceLock, init_process_hygiene};

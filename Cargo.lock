@@ -1427,12 +1427,15 @@ name = "expd-shell"
 version = "3.0.0-dev"
 dependencies = [
  "anyhow",
+ "chrono",
  "expd-core",
  "expd-ui",
  "iced",
+ "image",
  "libc",
  "tokio",
  "tracing",
+ "wayland-client",
 ]
 
 [[package]]

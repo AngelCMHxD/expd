@@ -10,9 +10,12 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 expd-core = { path = "../expd-core" }
 expd-ui = { path = "../expd-ui" }
 iced.workspace = true
+image.workspace = true
 libc.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+wayland-client.workspace = true
