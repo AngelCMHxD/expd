@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 
-pub const ALL_DEP_IDS: &[&str] = &["awww", "wfRecorder", "goa"];
+pub const ALL_DEP_IDS: &[&str] = &["wfRecorder", "goa"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageManager {
@@ -266,28 +266,6 @@ pub struct DepItemStatus {
 /// Resolves packages and availability hint for a logical dependency ID.
 pub fn resolve_dep_packages(dep_id: &str, pm: Option<PackageManager>) -> (Option<&'static [&'static str]>, &'static str) {
     match (dep_id, pm) {
-        // awww (animated wallpaper daemon)
-        ("awww", Some(PackageManager::Pacman)) => (Some(&["awww"]), ""),
-        ("awww", Some(PackageManager::Zypper)) => (Some(&["awww"]), ""),
-        ("awww", Some(PackageManager::Apk)) => (Some(&["awww"]), ""),
-        ("awww", Some(PackageManager::Dnf)) => (
-            None,
-            "Not in default Fedora repos (enable COPR scottames/awww or run `cargo install awww`)",
-        ),
-        ("awww", Some(PackageManager::Apt)) => (
-            None,
-            "Not in default Debian/Ubuntu repos (install via `cargo install awww`)",
-        ),
-        ("awww", Some(PackageManager::Xbps)) => (
-            None,
-            "Check mirror for awww/swww or install via `cargo install awww`",
-        ),
-        ("awww", Some(PackageManager::Eopkg)) => (
-            None,
-            "Not in default Solus repos (install via `cargo install awww`)",
-        ),
-        ("awww", None) => (None, "Install `awww` from your package manager or `cargo install awww`"),
-
         // wf-recorder (Wayland screen recorder)
         ("wfRecorder", Some(PackageManager::Pacman))
         | ("wfRecorder", Some(PackageManager::Dnf))
@@ -420,7 +398,6 @@ pub fn extract_install_error(exit_code: Option<i32>, stderr: &str, stdout: &str)
 }
 
 pub fn deps_json(installing: &str, error_dep: &str, error: &str) -> Value {
-    let has_awww = has_bin("awww");
     let has_wf_recorder = has_bin("wf-recorder");
     let has_goa_daemon = Path::new("/usr/lib/goa-daemon").is_file()
         || Path::new("/usr/libexec/goa-daemon").is_file()
@@ -433,7 +410,6 @@ pub fn deps_json(installing: &str, error_dep: &str, error: &str) -> Value {
     let mut items: HashMap<&'static str, DepItemStatus> = HashMap::new();
     for &id in ALL_DEP_IDS {
         let installed = match id {
-            "awww" => has_awww,
             "wfRecorder" => has_wf_recorder,
             "goa" => has_goa,
             _ => false,
@@ -455,7 +431,6 @@ pub fn deps_json(installing: &str, error_dep: &str, error: &str) -> Value {
     }
 
     json!({
-        "awww": has_awww,
         "wfRecorder": has_wf_recorder,
         "goa": has_goa,
         "goaDaemon": has_goa_daemon,
@@ -548,9 +523,8 @@ mod tests {
     #[test]
     fn resolves_dep_availability_and_sanitizes_packages() {
         assert!(resolve_dep_packages("wfRecorder", Some(PackageManager::Dnf)).0.is_some());
-        assert!(resolve_dep_packages("awww", Some(PackageManager::Apt)).0.is_none());
-        assert!(!resolve_dep_packages("awww", Some(PackageManager::Apt)).1.is_empty());
         assert!(resolve_dep_packages("goa", Some(PackageManager::Zypper)).0.is_none());
+        assert!(!resolve_dep_packages("goa", Some(PackageManager::Zypper)).1.is_empty());
 
         assert!(is_valid_package_name("wf-recorder"));
         assert!(is_valid_package_name("gtk+3"));
@@ -563,8 +537,8 @@ mod tests {
         assert_eq!(primary, "wfRecorder");
         assert_eq!(pkgs, vec!["wf-recorder"]);
 
-        let unavail = json!({ "ids": ["awww"] });
-        assert!(resolve_install_request(&unavail, PackageManager::Apt).is_err());
+        let unavail = json!({ "ids": ["goa"] });
+        assert!(resolve_install_request(&unavail, PackageManager::Zypper).is_err());
     }
 
     #[test]

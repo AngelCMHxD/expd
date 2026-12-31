@@ -1,6 +1,5 @@
 use crate::config::{ShellConfig, WallpaperConfig};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -10,8 +9,6 @@ pub struct WallpaperState {
     pub dir: String,
     pub wallpapers: Vec<String>,
     pub current: String,
-    pub use_awww: bool,
-    pub has_awww: bool,
     pub animate: bool,
     pub auto_rotate: bool,
     pub rotate_interval_sec: u64,
@@ -48,7 +45,6 @@ pub struct WallpaperHandle {
 
 impl WallpaperHandle {
     pub fn spawn(cfg: &WallpaperConfig, rt: &tokio::runtime::Handle) -> Arc<Self> {
-        let has_awww = find_in_path("awww");
         let dir = expand_tilde(&cfg.dir);
         let wallpapers = scan_wallpapers_dir(&dir);
 
@@ -58,7 +54,6 @@ impl WallpaperHandle {
             expand_tilde(&cfg.current).to_string_lossy().to_string()
         };
         if current.is_empty() {
-            // Try reading wallpaper from existing colors.json
             if let Ok(raw) = std::fs::read_to_string(ShellConfig::colors_path())
                 && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
                 && let Some(wp) = val.get("wallpaper").and_then(|v| v.as_str())
@@ -76,8 +71,6 @@ impl WallpaperHandle {
             dir: dir.to_string_lossy().to_string(),
             wallpapers,
             current,
-            use_awww: cfg.use_awww && has_awww,
-            has_awww,
             animate: cfg.animate,
             auto_rotate: cfg.auto_rotate,
             rotate_interval_sec: cfg.rotate_interval_sec.max(30),
@@ -94,15 +87,6 @@ impl WallpaperHandle {
             },
         };
 
-        let boot_awww = if initial.use_awww
-            && !initial.current.is_empty()
-            && !WallpaperState::is_video_file(&initial.current)
-        {
-            Some((initial.current.clone(), initial.animate))
-        } else {
-            None
-        };
-
         let (tx, state_rx) = watch::channel(initial.clone());
         let handle = Arc::new(Self {
             state: Mutex::new(initial),
@@ -111,13 +95,6 @@ impl WallpaperHandle {
             rt: rt.clone(),
             color_gen: Arc::new(AtomicU64::new(0)),
         });
-
-        // Start awww-daemon and restore the current wallpaper on boot when awww backend is enabled.
-        if let Some((p, animate)) = boot_awww {
-            rt.spawn(async move {
-                run_awww(&p, "none", animate).await;
-            });
-        }
 
         // Background auto-rotation task (checks every 15s, triggers when elapsed >= interval)
         let h_rot = Arc::clone(&handle);
@@ -165,55 +142,10 @@ impl WallpaperHandle {
         let _ = self.tx.send(s.clone());
     }
 
-    pub fn refresh_awww(&self) {
-        let has_awww = find_in_path("awww");
-        let mut s = self.state.lock().unwrap();
-        let next_use = s.use_awww && has_awww;
-        if s.has_awww != has_awww || s.use_awww != next_use {
-            s.has_awww = has_awww;
-            s.use_awww = next_use;
-            let _ = self.tx.send(s.clone());
-        }
-    }
-
-    pub fn toggle_awww(&self) {
-        let (use_awww, current, animate) = {
-            let mut s = self.state.lock().unwrap();
-            let has_awww = find_in_path("awww");
-            s.has_awww = has_awww;
-            if !s.has_awww {
-                s.use_awww = false;
-                let _ = self.tx.send(s.clone());
-                return;
-            }
-            s.use_awww = !s.use_awww;
-            let _ = self.tx.send(s.clone());
-            (s.use_awww, s.current.clone(), s.animate)
-        };
-        if use_awww && !current.is_empty() && !WallpaperState::is_video_file(&current) {
-            self.rt.spawn(async move {
-                run_awww(&current, "none", animate).await;
-            });
-        } else if !use_awww {
-            self.rt.spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(260)).await;
-                let _ = Command::new("pkill").args(["-x", "awww-daemon"]).status();
-            });
-        }
-    }
-
     pub fn toggle_animate(&self) {
-        let (use_awww, animate) = {
-            let mut s = self.state.lock().unwrap();
-            s.animate = !s.animate;
-            let _ = self.tx.send(s.clone());
-            (s.use_awww && s.has_awww, s.animate)
-        };
-        if use_awww {
-            self.rt.spawn(async move {
-                set_awww_paused(!animate).await;
-            });
-        }
+        let mut s = self.state.lock().unwrap();
+        s.animate = !s.animate;
+        let _ = self.tx.send(s.clone());
     }
 
     pub fn toggle_auto_rotate(&self) -> bool {
@@ -275,25 +207,12 @@ impl WallpaperHandle {
         if path.is_empty() {
             return;
         }
-        let (use_awww, animate, path_owned, scheme, transition) = {
+        let (path_owned, scheme) = {
             let mut s = self.state.lock().unwrap();
             s.current = path.to_string();
             let _ = self.tx.send(s.clone());
-            (
-                s.use_awww && s.has_awww,
-                s.animate,
-                path.to_string(),
-                s.color_scheme.clone(),
-                s.transition.clone(),
-            )
+            (path.to_string(), s.color_scheme.clone())
         };
-
-        if use_awww && !WallpaperState::is_video_file(&path_owned) {
-            let p = path_owned.clone();
-            self.rt.spawn(async move {
-                run_awww(&p, &transition, animate).await;
-            });
-        }
 
         if update_colors {
             // Defer palette extraction + template hooks past the wallpaper transition so neither
@@ -545,79 +464,6 @@ fn scan_wallpapers_dir(root: &Path) -> Vec<String> {
     }
     out.sort();
     out
-}
-
-async fn set_awww_paused(paused: bool) {
-    let sub = if paused { "pause" } else { "unpause" };
-    let _ = tokio::process::Command::new("awww")
-        .arg(sub)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .await;
-}
-
-fn awww_transition_type(tx: &str) -> &str {
-    match tx {
-        "none" | "fade" | "left" | "right" | "top" | "bottom" | "wipe" | "wave" | "grow"
-        | "outer" | "any" | "random" => tx,
-        "slide" => "left",
-        _ => "grow",
-    }
-}
-
-async fn run_awww(path: &str, transition: &str, animate: bool) {
-    let is_gif = path.to_lowercase().ends_with(".gif");
-    let filter = if is_gif { "Nearest" } else { "Lanczos3" };
-    let tx_type = awww_transition_type(transition);
-
-    // Ensure awww-daemon is running
-    let query_ok = tokio::process::Command::new("awww")
-        .arg("query")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .await
-        .is_ok_and(|s| s.success());
-
-    if !query_ok {
-        let _ = Command::new("awww-daemon")
-            .args(["--no-cache", "-q"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        for _ in 0..15 {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            if tokio::process::Command::new("awww")
-                .arg("query")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .await
-                .is_ok_and(|s| s.success())
-            {
-                break;
-            }
-        }
-    }
-
-    let mut cmd = tokio::process::Command::new("awww");
-    cmd.args(["img", path, "--filter", filter, "--transition-type", tx_type]);
-    if tx_type != "none" {
-        cmd.args(["--transition-fps", "60", "--transition-duration", "0.55"]);
-    }
-    match cmd.output().await {
-        Ok(out) if !out.status.success() => {
-            let err = String::from_utf8_lossy(&out.stderr);
-            tracing::warn!("awww img failed ({}): {}", out.status, err.trim());
-        }
-        Err(e) => {
-            tracing::warn!("failed to run awww img: {}", e);
-        }
-        _ => {
-            set_awww_paused(!animate).await;
-        }
-    }
 }
 
 /// Generate Material 3 Expressive + Noctalia-compatible terminal colors natively in Rust

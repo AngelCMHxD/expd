@@ -194,7 +194,6 @@ pub enum CoreCommand {
     WallpaperRefresh,
     WallpaperApply(String),
     WallpaperRandom,
-    WallpaperToggleAwww,
     WallpaperToggleAnimate,
     WallpaperToggleAutoRotate,
 
@@ -790,11 +789,6 @@ impl CoreRuntime {
                 if !cur.is_empty() {
                     self.mutate_config(|c| c.wallpaper.current = cur);
                 }
-            }
-            CoreCommand::WallpaperToggleAwww => {
-                self.wallpaper.toggle_awww();
-                let v = self.wallpaper.snapshot().use_awww;
-                self.mutate_config(|c| c.wallpaper.use_awww = v);
             }
             CoreCommand::WallpaperToggleAnimate => {
                 self.wallpaper.toggle_animate();
