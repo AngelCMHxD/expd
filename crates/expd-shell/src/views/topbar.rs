@@ -1355,108 +1355,90 @@ fn render_notifications<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBa
     )
 }
 
-/// Exact port of `TopBarStatusPill.qml`'s `27x16` animated rounded-shell battery capsule:
-/// - Outer rounded shell `23x12` at `(0.7, 2.0)`, `r=3.5`, stroke `1.32px`
-/// - Rounded terminal nub `2x5` at `(24.9, 5.5)`, `r=1.0`
-/// - Spring-animated proportional inner fill bar (`fill_frac`), green charging / red <=20% / primary
-/// - Spring-animated filled lightning bolt (`bolt_t` scale `0.4 + 0.6 * bolt_t`) with dark cutout halo
-struct BatteryCapsuleProgram {
+fn svg_hex(col: Color) -> String {
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (col.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (col.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (col.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+/// Exact port of `TopBarStatusPill.qml`'s `27x16` animated rounded-shell battery capsule,
+/// rendered via `resvg` SVG so both `wgpu` and `tiny-skia` get identical 256-level analytic
+/// subpixel antialiasing (no coarse 4x MSAA stair-stepping on the tiny angled lightning bolt).
+fn render_battery_svg<'a>(
     fill_frac: f32,
     bolt_t: f32,
     fg: Color,
     fill: Color,
     halo_bg: Color,
-}
+) -> Element<'a, TopBarMessage> {
+    let bx = 0.7f32;
+    let by = 2.0f32;
+    let body_w = 23.0f32;
+    let body_h = 12.0f32;
+    let fill_w = ((body_w - 4.2) * fill_frac.clamp(0.0, 1.0)).max(1.8);
 
-impl<Message> canvas::Program<Message> for BatteryCapsuleProgram {
-    type State = ();
+    let fg_hex = svg_hex(fg);
+    let outline_op = (fg.a * 0.86).clamp(0.0, 1.0);
+    let fill_hex = svg_hex(fill);
+    let fill_op = fill.a.clamp(0.0, 1.0);
 
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let sx = bounds.width / 27.0;
-        let sy = bounds.height / 16.0;
-        let cy = 8.0 * sy;
-        let body_w = 23.0 * sx;
-        let body_h = 12.0 * sy;
-        let bx = 0.7 * sx;
-        let by = cy - body_h * 0.5;
-
-        let outline_col = with_alpha(self.fg, 0.86);
-
-        // 1. Outer rounded battery shell
-        let body = Path::rounded_rectangle(
-            Point::new(bx, by),
-            Size::new(body_w, body_h),
-            (3.5 * sx).into(),
-        );
-        frame.stroke(
-            &body,
-            canvas::Stroke::default()
-                .with_color(outline_col)
-                .with_width(1.32 * sx),
-        );
-
-        // 2. Positive terminal nub
-        let nub = Path::rounded_rectangle(
-            Point::new(bx + body_w + 1.2 * sx, cy - 2.5 * sy),
-            Size::new(2.0 * sx, 5.0 * sy),
-            (1.0 * sx).into(),
-        );
-        frame.fill(&nub, outline_col);
-
-        // 3. Proportional inner fill bar
-        let fill_w = ((body_w - 4.2 * sx) * self.fill_frac.clamp(0.0, 1.0)).max(1.8 * sx);
-        let fill_rect = Path::rounded_rectangle(
-            Point::new(bx + 2.1 * sx, by + 2.1 * sy),
-            Size::new(fill_w, (body_h - 4.2 * sy).max(1.0)),
-            (2.0 * sx).into(),
-        );
-        frame.fill(&fill_rect, self.fill);
-
-        // 4. Spring-animated filled charging lightning bolt with cutout halo
-        if self.bolt_t > 0.02 {
-            let sc = 0.4 + 0.6 * self.bolt_t;
-            let cx = bx + body_w * 0.5;
-            let bolt_pts = [
-                (0.8f32, -5.0f32),
-                (-3.2, 0.5),
-                (-0.3, 0.5),
-                (-1.0, 5.0),
-                (3.2, -0.7),
-                (0.3, -0.7),
-            ];
-            let bolt = Path::new(|b| {
-                for (i, &(px, py)) in bolt_pts.iter().enumerate() {
-                    let pt = Point::new(cx + px * sc * sx, cy + py * sc * sy);
-                    if i == 0 {
-                        b.move_to(pt);
-                    } else {
-                        b.line_to(pt);
-                    }
-                }
-                b.close();
-            });
-            // Cutout halo underneath so the bolt stays razor-sharp against the green fill
-            frame.stroke(
-                &bolt,
-                canvas::Stroke::default()
-                    .with_color(with_alpha(self.halo_bg, self.bolt_t.clamp(0.0, 1.0)))
-                    .with_width(2.4 * sx)
-                    .with_line_join(canvas::LineJoin::Round)
-                    .with_line_cap(canvas::LineCap::Round),
-            );
-            frame.fill(&bolt, with_alpha(self.fg, self.bolt_t.clamp(0.0, 1.0)));
+    let bolt_markup = if bolt_t > 0.02 {
+        let sc = 0.4 + 0.6 * bolt_t;
+        let op = bolt_t.clamp(0.0, 1.0);
+        let cx = bx + body_w * 0.5;
+        let cy = 8.0f32;
+        let pts = [
+            (0.8f32, -5.0f32),
+            (-3.2, 0.5),
+            (-0.3, 0.5),
+            (-1.0, 5.0),
+            (3.2, -0.7),
+            (0.3, -0.7),
+        ];
+        let mut pts_str = String::with_capacity(96);
+        for (i, &(px, py)) in pts.iter().enumerate() {
+            if i > 0 {
+                pts_str.push(' ');
+            }
+            pts_str.push_str(&format!("{:.2},{:.2}", cx + px * sc, cy + py * sc));
         }
+        let halo_hex = svg_hex(halo_bg);
+        format!(
+            r#"<polygon points="{pts}" fill="none" stroke="{halo}" stroke-opacity="{op:.3}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/><polygon points="{pts}" fill="{fg}" fill-opacity="{op:.3}"/>"#,
+            pts = pts_str,
+            halo = halo_hex,
+            fg = fg_hex,
+            op = op,
+        )
+    } else {
+        String::new()
+    };
 
-        vec![frame.into_geometry()]
-    }
+    let markup = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 27 16" width="27" height="16"><rect x="{bx:.2}" y="{by:.2}" width="{bw:.2}" height="{bh:.2}" rx="3.5" ry="3.5" fill="none" stroke="{fg}" stroke-opacity="{oop:.3}" stroke-width="1.32"/><rect x="{nx:.2}" y="5.5" width="2.0" height="5.0" rx="1.0" ry="1.0" fill="{fg}" fill-opacity="{oop:.3}"/><rect x="{fx:.2}" y="{fy:.2}" width="{fw:.2}" height="{fh:.2}" rx="2.0" ry="2.0" fill="{fill}" fill-opacity="{fop:.3}"/>{bolt}</svg>"#,
+        bx = bx,
+        by = by,
+        bw = body_w,
+        bh = body_h,
+        fg = fg_hex,
+        oop = outline_op,
+        nx = bx + body_w + 1.2,
+        fx = bx + 2.1,
+        fy = by + 2.1,
+        fw = fill_w,
+        fh = body_h - 4.2,
+        fill = fill_hex,
+        fop = fill_op,
+        bolt = bolt_markup,
+    );
+
+    svg(svg::Handle::from_memory(markup.into_bytes()))
+        .width(Length::Fixed(27.0))
+        .height(Length::Fixed(16.0))
+        .into()
 }
 
 fn render_status<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
@@ -1491,7 +1473,7 @@ fn render_status<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
         } else {
             with_alpha(fg, 0.5)
         };
-        r = r.push(vector_icon(net_icon, 15.5, net_col));
+        r = r.push(vector_icon(net_icon, 16.0, net_col));
     }
 
     // 3. Bluetooth
@@ -1513,7 +1495,7 @@ fn render_status<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
         } else {
             IconName::VolumeHigh
         };
-        let mut aud_row = row![vector_icon(vol_icon, 15.5, fg)]
+        let mut aud_row = row![vector_icon(vol_icon, 16.0, fg)]
             .spacing(3)
             .align_y(Alignment::Center);
         if bar.status_show_volume_pct {
@@ -1538,17 +1520,13 @@ fn render_status<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
         } else {
             with_alpha(accent, 0.92)
         };
-        let mut bat_row = row![
-            Canvas::new(BatteryCapsuleProgram {
-                fill_frac: ctx.anim.bat_fill.value(),
-                bolt_t: ctx.anim.bat_bolt.value(),
-                fg,
-                fill: fill_col,
-                halo_bg,
-            })
-            .width(Length::Fixed(27.0))
-            .height(Length::Fixed(16.0))
-        ]
+        let mut bat_row = row![render_battery_svg(
+            ctx.anim.bat_fill.value(),
+            ctx.anim.bat_bolt.value(),
+            fg,
+            fill_col,
+            halo_bg,
+        )]
         .spacing(4)
         .align_y(Alignment::Center);
 

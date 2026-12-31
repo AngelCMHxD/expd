@@ -366,10 +366,19 @@ struct TextureSlot {
     width: u32,
     height: u32,
     seq: u64,
+    format: wgpu::TextureFormat,
 }
 
 impl TextureSlot {
-    fn create(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, rgba: &[u8], seq: u64) -> Self {
+    fn create(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+        seq: u64,
+        format: wgpu::TextureFormat,
+    ) -> Self {
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("expd-wallpaper-slot"),
             size: wgpu::Extent3d {
@@ -380,7 +389,7 @@ impl TextureSlot {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -410,6 +419,7 @@ impl TextureSlot {
             width: w,
             height: h,
             seq,
+            format,
         }
     }
 
@@ -423,7 +433,15 @@ impl TextureSlot {
             return false;
         }
         if self.width != frame.width || self.height != frame.height {
-            *self = Self::create(device, queue, frame.width, frame.height, &frame.rgba, frame.seq);
+            *self = Self::create(
+                device,
+                queue,
+                frame.width,
+                frame.height,
+                &frame.rgba,
+                frame.seq,
+                self.format,
+            );
             return true;
         }
         queue.write_texture(
@@ -685,9 +703,14 @@ impl Pipeline for WallpaperPipeline {
             ..Default::default()
         });
 
+        let tex_format = if format.is_srgb() {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
         let black = [14u8, 21, 19, 255];
-        let cur_slot = TextureSlot::create(device, queue, 1, 1, &black, 0);
-        let prev_slot = TextureSlot::create(device, queue, 1, 1, &black, 0);
+        let cur_slot = TextureSlot::create(device, queue, 1, 1, &black, 0, tex_format);
+        let prev_slot = TextureSlot::create(device, queue, 1, 1, &black, 0, tex_format);
         let bind_group = Self::make_bind_group(
             device,
             &bind_group_layout,

@@ -17,11 +17,12 @@ bzip2 = "0.5"
 chrono = "0.4"
 dirs = "6"
 flate2 = "1"
-iced = { git = "https://github.com/pop-os/iced.git", rev = "80e685409186ca260fe447ab6d284b9d9d658e3f", default-features = false, features = [
+iced = { git = "https://github.com/AngelCMHxD/iced.git", rev = "428fab36e90fa55b3eb3dcce43bf9b0cab085ed2", default-features = false, features = [
     "winit",
     "wayland",
     "wgpu",
     "tiny-skia",
+    "web-colors",
     "tokio",
     "canvas",
     "svg",
