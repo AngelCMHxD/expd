@@ -236,6 +236,266 @@ fn read_gpu_model() -> String {
     String::new()
 }
 
+// ───────────────────────────── GPU sampling ─────────────────────────────
+
+#[derive(Debug, Default, Clone, Copy)]
+struct GpuSample {
+    busy_pct: Option<i64>,
+    temp_c: Option<i64>,
+    vram_used_mib: Option<f64>,
+    vram_total_mib: Option<f64>,
+}
+
+const NVML_SUCCESS: libc::c_int = 0;
+const NVML_TEMPERATURE_GPU: libc::c_uint = 0;
+
+#[repr(C)]
+struct NvmlUtilization {
+    gpu: libc::c_uint,
+    memory: libc::c_uint,
+}
+
+#[repr(C)]
+struct NvmlMemory {
+    total: u64,
+    free: u64,
+    used: u64,
+}
+
+struct NvmlClient {
+    lib: *mut libc::c_void,
+    shutdown: unsafe extern "C" fn() -> libc::c_int,
+    get_count: unsafe extern "C" fn(*mut libc::c_uint) -> libc::c_int,
+    get_handle: unsafe extern "C" fn(libc::c_uint, *mut *mut libc::c_void) -> libc::c_int,
+    get_util: unsafe extern "C" fn(*mut libc::c_void, *mut NvmlUtilization) -> libc::c_int,
+    get_temp: unsafe extern "C" fn(*mut libc::c_void, libc::c_uint, *mut libc::c_uint) -> libc::c_int,
+    get_mem: unsafe extern "C" fn(*mut libc::c_void, *mut NvmlMemory) -> libc::c_int,
+}
+
+// Safety: `NvmlClient` is only owned by `Sampler` and accessed via `&mut self` (never shared concurrently).
+unsafe impl Send for NvmlClient {}
+
+impl Drop for NvmlClient {
+    fn drop(&mut self) {
+        unsafe {
+            (self.shutdown)();
+            if !self.lib.is_null() {
+                libc::dlclose(self.lib);
+            }
+        }
+    }
+}
+
+impl NvmlClient {
+    fn load() -> Option<Self> {
+        unsafe {
+            let lib = libc::dlopen(c"libnvidia-ml.so.1".as_ptr(), libc::RTLD_LAZY);
+            if lib.is_null() {
+                return None;
+            }
+            macro_rules! load_sym {
+                ($name:expr, $ty:ty) => {{
+                    let ptr = libc::dlsym(lib, $name.as_ptr());
+                    if ptr.is_null() {
+                        libc::dlclose(lib);
+                        return None;
+                    }
+                    std::mem::transmute::<*mut libc::c_void, $ty>(ptr)
+                }};
+            }
+            let init: unsafe extern "C" fn() -> libc::c_int =
+                load_sym!(c"nvmlInit_v2", unsafe extern "C" fn() -> libc::c_int);
+            let shutdown = load_sym!(c"nvmlShutdown", unsafe extern "C" fn() -> libc::c_int);
+            let get_count = load_sym!(
+                c"nvmlDeviceGetCount_v2",
+                unsafe extern "C" fn(*mut libc::c_uint) -> libc::c_int
+            );
+            let get_handle = load_sym!(
+                c"nvmlDeviceGetHandleByIndex_v2",
+                unsafe extern "C" fn(libc::c_uint, *mut *mut libc::c_void) -> libc::c_int
+            );
+            let get_util = load_sym!(
+                c"nvmlDeviceGetUtilizationRates",
+                unsafe extern "C" fn(*mut libc::c_void, *mut NvmlUtilization) -> libc::c_int
+            );
+            let get_temp = load_sym!(
+                c"nvmlDeviceGetTemperature",
+                unsafe extern "C" fn(*mut libc::c_void, libc::c_uint, *mut libc::c_uint) -> libc::c_int
+            );
+            let get_mem = load_sym!(
+                c"nvmlDeviceGetMemoryInfo",
+                unsafe extern "C" fn(*mut libc::c_void, *mut NvmlMemory) -> libc::c_int
+            );
+
+            if init() != NVML_SUCCESS {
+                libc::dlclose(lib);
+                return None;
+            }
+
+            Some(Self {
+                lib,
+                shutdown,
+                get_count,
+                get_handle,
+                get_util,
+                get_temp,
+                get_mem,
+            })
+        }
+    }
+
+    fn sample(&self) -> Option<GpuSample> {
+        unsafe {
+            let mut count: libc::c_uint = 0;
+            if (self.get_count)(&mut count) != NVML_SUCCESS || count == 0 {
+                return None;
+            }
+            for idx in 0..count {
+                let mut dev: *mut libc::c_void = std::ptr::null_mut();
+                if (self.get_handle)(idx, &mut dev) != NVML_SUCCESS || dev.is_null() {
+                    continue;
+                }
+                let mut out = GpuSample::default();
+                let mut util = NvmlUtilization { gpu: 0, memory: 0 };
+                if (self.get_util)(dev, &mut util) == NVML_SUCCESS {
+                    out.busy_pct = Some((util.gpu as i64).clamp(0, 100));
+                }
+                let mut temp: libc::c_uint = 0;
+                if (self.get_temp)(dev, NVML_TEMPERATURE_GPU, &mut temp) == NVML_SUCCESS {
+                    out.temp_c = Some(temp as i64);
+                }
+                let mut mem = NvmlMemory {
+                    total: 0,
+                    free: 0,
+                    used: 0,
+                };
+                if (self.get_mem)(dev, &mut mem) == NVML_SUCCESS && mem.total > 0 {
+                    out.vram_used_mib = Some(mem.used as f64 / 1_048_576.0);
+                    out.vram_total_mib = Some(mem.total as f64 / 1_048_576.0);
+                }
+                if out.busy_pct.is_some() || out.temp_c.is_some() || out.vram_total_mib.is_some() {
+                    return Some(out);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn parse_nvidia_smi_csv(stdout: &str) -> Option<GpuSample> {
+    let line = stdout.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let cols: Vec<&str> = line.split(',').map(str::trim).collect();
+    if cols.is_empty() {
+        return None;
+    }
+    let parse_f64 = |idx: usize| -> Option<f64> {
+        let s = cols.get(idx)?.trim();
+        if s.is_empty() || s.eq_ignore_ascii_case("N/A") || s.eq_ignore_ascii_case("[Not Supported]")
+        {
+            return None;
+        }
+        s.parse::<f64>().ok()
+    };
+    let busy_pct = parse_f64(0).map(|v| v.round().clamp(0.0, 100.0) as i64);
+    let temp_c = parse_f64(1).map(|v| v.round() as i64);
+    let vram_used_mib = parse_f64(2).filter(|&v| v >= 0.0);
+    let vram_total_mib = parse_f64(3).filter(|&v| v > 0.0);
+    if busy_pct.is_none() && temp_c.is_none() && vram_total_mib.is_none() {
+        return None;
+    }
+    Some(GpuSample {
+        busy_pct,
+        temp_c,
+        vram_used_mib,
+        vram_total_mib,
+    })
+}
+
+fn read_nvidia_smi_gpu() -> Option<GpuSample> {
+    let out = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total",
+            "--format=csv,noheader,nounits",
+        ])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_nvidia_smi_csv(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn vram_stats_gib(used_mib: Option<f64>, total_mib: Option<f64>) -> (bool, f64, f64, f64, f64, f64) {
+    let round1 = |v: f64| (v * 10.0).round() / 10.0;
+    match (used_mib, total_mib) {
+        (Some(used), Some(total)) if total > 0.0 => {
+            let pct = ((used / total) * 100.0).round().clamp(0.0, 100.0);
+            (
+                true,
+                round1(used),
+                round1(total),
+                round1(used / 1024.0),
+                round1(total / 1024.0),
+                pct,
+            )
+        }
+        _ => (false, 0.0, 0.0, 0.0, 0.0, 0.0),
+    }
+}
+
+fn read_drm_gpu() -> GpuSample {
+    let mut out = GpuSample::default();
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return out;
+    };
+    let mut dev_dirs: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name();
+            let s = name.to_str()?;
+            if s.starts_with("card") && !s.contains('-') {
+                Some(e.path().join("device"))
+            } else {
+                None
+            }
+        })
+        .collect();
+    dev_dirs.sort();
+
+    for dev in dev_dirs {
+        if out.busy_pct.is_none()
+            && let Ok(raw) = std::fs::read_to_string(dev.join("gpu_busy_percent"))
+            && let Ok(pct) = raw.trim().parse::<i64>()
+        {
+            out.busy_pct = Some(pct.clamp(0, 100));
+        }
+        if out.vram_total_mib.is_none()
+            && let (Ok(used_raw), Ok(total_raw)) = (
+                std::fs::read_to_string(dev.join("mem_info_vram_used")),
+                std::fs::read_to_string(dev.join("mem_info_vram_total")),
+            )
+            && let (Ok(used_b), Ok(total_b)) = (
+                used_raw.trim().parse::<u64>(),
+                total_raw.trim().parse::<u64>(),
+            )
+            && total_b > 0
+        {
+            out.vram_used_mib = Some(used_b as f64 / 1_048_576.0);
+            out.vram_total_mib = Some(total_b as f64 / 1_048_576.0);
+        }
+    }
+    out
+}
+
+fn check_nvidia_smi_exists() -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| dir.join("nvidia-smi").is_file())
+        })
+        .unwrap_or(false)
+}
+
 // ───────────────────────────── live sampling ─────────────────────────────
 
 struct Sampler {
@@ -243,6 +503,9 @@ struct Sampler {
     prev_net: Option<(u64, u64, Instant)>,
     prev_proc_total_cpu: Option<u64>,
     prev_proc_ticks: HashMap<(i32, u64), u64>,
+    nvml: Option<NvmlClient>,
+    nvml_probed: bool,
+    has_nvidia_smi: Option<bool>,
     cpu_pct: f64,
     rx_kbps: f64,
     tx_kbps: f64,
@@ -273,6 +536,9 @@ impl Sampler {
             prev_net: None,
             prev_proc_total_cpu: None,
             prev_proc_ticks: HashMap::new(),
+            nvml: None,
+            nvml_probed: false,
+            has_nvidia_smi: None,
             cpu_pct: 0.0,
             rx_kbps: 0.0,
             tx_kbps: 0.0,
@@ -292,6 +558,41 @@ impl Sampler {
 
     fn has_proc_baseline(&self) -> bool {
         self.prev_proc_total_cpu.is_some()
+    }
+
+    fn sample_gpu(&mut self, temps: &[(String, i64)]) -> GpuSample {
+        if !self.nvml_probed {
+            self.nvml_probed = true;
+            self.nvml = NvmlClient::load();
+        }
+        let mut gpu = if let Some(nvml) = &self.nvml {
+            nvml.sample().unwrap_or_default()
+        } else {
+            let smi_ok = *self.has_nvidia_smi.get_or_insert_with(check_nvidia_smi_exists);
+            if smi_ok {
+                read_nvidia_smi_gpu().unwrap_or_default()
+            } else {
+                GpuSample::default()
+            }
+        };
+
+        // Fill any missing metrics from DRM (AMD/Intel) and hwmon sensors.
+        if gpu.busy_pct.is_none() || gpu.vram_total_mib.is_none() {
+            let drm = read_drm_gpu();
+            if gpu.busy_pct.is_none() {
+                gpu.busy_pct = drm.busy_pct;
+            }
+            if gpu.vram_total_mib.is_none() {
+                gpu.vram_used_mib = drm.vram_used_mib;
+                gpu.vram_total_mib = drm.vram_total_mib;
+            }
+        }
+        if gpu.temp_c.is_none() {
+            gpu.temp_c = ["amdgpu", "nouveau", "i915", "xe"]
+                .iter()
+                .find_map(|k| temps.iter().find(|(n, _)| n == k).map(|(_, t)| *t));
+        }
+        gpu
     }
 
     fn sample(&mut self, include_processes: bool, proc_filter: &str, push_history: bool) -> Value {
@@ -333,8 +634,11 @@ impl Sampler {
         let cpu_temp = ["k10temp", "coretemp", "zenpower", "cpu_thermal", "acpitz"]
             .iter()
             .find_map(|k| temps.iter().find(|(n, _)| n == k).map(|(_, t)| *t));
-        let gpu_temp = temps.iter().find(|(n, _)| n == "amdgpu").map(|(_, t)| *t);
-        let gpu_pct = read_gpu_busy();
+        let gpu = self.sample_gpu(&temps);
+        let gpu_pct = gpu.busy_pct;
+        let gpu_temp = gpu.temp_c;
+        let (has_gpu_vram, vram_used_mib, vram_total_mib, vram_used_gib, vram_total_gib, vram_pct) =
+            vram_stats_gib(gpu.vram_used_mib, gpu.vram_total_mib);
 
         let mem = read_meminfo();
         let mem_total = mem.0 as f64;
@@ -367,6 +671,12 @@ impl Sampler {
             "gpuPercent": gpu_pct.unwrap_or(0),
             "hasGpuTemp": gpu_temp.is_some(),
             "gpuTempC": gpu_temp.unwrap_or(0),
+            "hasGpuVram": has_gpu_vram,
+            "gpuVramUsedMiB": vram_used_mib,
+            "gpuVramTotalMiB": vram_total_mib,
+            "gpuVramUsedGiB": vram_used_gib,
+            "gpuVramTotalGiB": vram_total_gib,
+            "gpuVramPercent": vram_pct,
             "memUsedGiB": gib(mem_used),
             "memTotalGiB": gib(mem_total),
             "memPercent": mem_pct,
@@ -765,20 +1075,6 @@ fn read_hwmon_temps() -> Vec<(String, i64)> {
     out
 }
 
-fn read_gpu_busy() -> Option<i64> {
-    let mut paths: Vec<_> = std::fs::read_dir("/sys/class/drm")
-        .ok()?
-        .flatten()
-        .map(|e| e.path().join("device/gpu_busy_percent"))
-        .collect();
-    paths.sort();
-    paths.iter().find_map(|p| {
-        std::fs::read_to_string(p)
-            .ok()
-            .and_then(|s| s.trim().parse::<i64>().ok())
-    })
-}
-
 /// `(MemTotal, MemAvailable, SwapTotal, SwapFree)` in kB.
 fn read_meminfo() -> (u64, u64, u64, u64) {
     let (mut total, mut avail, mut free, mut st, mut sf) = (0u64, None, 0u64, 0u64, 0u64);
@@ -913,5 +1209,37 @@ mod tests {
         assert!(kill_process(1, 0, false).is_err());
         assert!(kill_process(0, 0, true).is_err());
         assert!(kill_process(std::process::id() as i32, 0, true).is_err());
+    }
+
+    #[test]
+    fn parse_nvidia_smi_csv_handles_valid_and_na_values() {
+        let g = parse_nvidia_smi_csv("60, 54, 1024, 4096\n").expect("valid csv");
+        assert_eq!(g.busy_pct, Some(60));
+        assert_eq!(g.temp_c, Some(54));
+        assert_eq!(g.vram_used_mib, Some(1024.0));
+        assert_eq!(g.vram_total_mib, Some(4096.0));
+
+        let partial = parse_nvidia_smi_csv("N/A, 48, [Not Supported], 4096\n").expect("partial csv");
+        assert_eq!(partial.busy_pct, None);
+        assert_eq!(partial.temp_c, Some(48));
+        assert_eq!(partial.vram_used_mib, None);
+        assert_eq!(partial.vram_total_mib, Some(4096.0));
+
+        assert!(parse_nvidia_smi_csv("N/A, N/A, N/A, N/A").is_none());
+        assert!(parse_nvidia_smi_csv("").is_none());
+    }
+
+    #[test]
+    fn vram_stats_gib_computes_expected_values() {
+        let (has, used_m, total_m, used_g, total_g, pct) = vram_stats_gib(Some(1536.0), Some(4096.0));
+        assert!(has);
+        assert_eq!(used_m, 1536.0);
+        assert_eq!(total_m, 4096.0);
+        assert_eq!(used_g, 1.5);
+        assert_eq!(total_g, 4.0);
+        assert_eq!(pct, 38.0);
+
+        let (has_none, _, _, _, _, _) = vram_stats_gib(Some(512.0), None);
+        assert!(!has_none);
     }
 }

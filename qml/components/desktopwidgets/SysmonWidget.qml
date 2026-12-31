@@ -29,7 +29,9 @@ ColumnLayout {
         Layout.fillWidth: true
         Text { text: "󰢮  GPU"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11; Layout.fillWidth: true }
         Text {
-            text: Math.round(Number(card.sm.gpuPercent || 0)) + "%" + (card.sm.hasGpuTemp ? (" · " + card.sm.gpuTempC + "°C") : "")
+            text: Math.round(Number(card.sm.gpuPercent || 0)) + "%"
+                + (card.sm.hasGpuTemp ? (" · " + card.sm.gpuTempC + "°C") : "")
+                + (card.sm.hasGpuVram ? (" · " + Number(card.sm.gpuVramUsedGiB || 0).toFixed(1) + "G") : "")
             color: Theme.secondary; font.family: Theme.fontSans; font.pixelSize: 11; font.weight: Font.DemiBold
         }
     }

@@ -474,28 +474,25 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignHCenter
                 spacing: 12
 
-                RowLayout {
-                    spacing: 4
-                    Text { text: "󰢮"; color: Theme.secondary; font.family: Theme.fontMono; font.pixelSize: 12 }
-                    Text {
-                        text: root.d.hasGpu ? (Number(root.d.gpuPercent || 0) + "%") : "N/A"
-                        color: Theme.secondary
-                        font.family: Theme.fontSans
-                        font.pixelSize: 11
-                        font.weight: Font.Medium
-                    }
+                StatBadge {
+                    icon: "󰢮"
+                    text: root.d.hasGpu ? (Number(root.d.gpuPercent || 0) + "%") : "N/A"
+                    color: Theme.secondary
+                    tip: "GPU Usage"
                 }
-                RowLayout {
+                StatBadge {
                     visible: Boolean(root.d.hasGpuTemp)
-                    spacing: 4
-                    Text { text: "󰈸"; color: Theme.error; font.family: Theme.fontMono; font.pixelSize: 12 }
-                    Text {
-                        text: Number(root.d.gpuTempC || 0) + "°C"
-                        color: Theme.error
-                        font.family: Theme.fontSans
-                        font.pixelSize: 11
-                        font.weight: Font.Medium
-                    }
+                    icon: "󰈸"
+                    text: Number(root.d.gpuTempC || 0) + "°C"
+                    color: Theme.error
+                    tip: "GPU Temp"
+                }
+                StatBadge {
+                    visible: Boolean(root.d.hasGpuVram)
+                    icon: "󰍛"
+                    text: Number(root.d.gpuVramUsedGiB || 0).toFixed(1) + "G"
+                    color: Theme.tertiary
+                    tip: "VRAM: " + Number(root.d.gpuVramUsedGiB || 0).toFixed(1) + " / " + Number(root.d.gpuVramTotalGiB || 0).toFixed(1) + " GiB (" + Number(root.d.gpuVramPercent || 0) + "%)"
                 }
             }
         }
@@ -574,6 +571,13 @@ ColumnLayout {
                 icon: "󰢮"
                 label: "GPU Load"
                 value: Number(root.d.gpuPercent || 0) + "%" + (root.d.hasGpuTemp ? (" · " + Number(root.d.gpuTempC || 0) + "°C") : "")
+            }
+            InfoRow {
+                visible: Boolean(root.d.hasGpuVram)
+                icon: "󰍛"
+                label: "VRAM"
+                value: Number(root.d.gpuVramUsedGiB || 0).toFixed(1) + " / " + Number(root.d.gpuVramTotalGiB || 0).toFixed(1) + " GiB"
+                tip: Number(root.d.gpuVramPercent || 0) + "% used"
             }
             InfoRow { icon: "󰍛"; label: "RAM"; value: Number(root.d.memUsedGiB || 0).toFixed(1) + " / " + Number(root.d.memTotalGiB || 0).toFixed(1) + " GiB" }
             InfoRow { icon: "󰯍"; label: "Swap"; value: Number(root.d.swapUsedGiB || 0).toFixed(1) + " / " + Number(root.d.swapTotalGiB || 0).toFixed(1) + " GiB" }
