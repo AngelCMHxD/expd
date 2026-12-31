@@ -1109,6 +1109,7 @@ pub fn run_daemon(side_by_side: bool) -> anyhow::Result<()> {
         ShellApp::update,
         ShellApp::view,
     )
+    .antialiasing(true)
     .default_font(default_font)
     .title(ShellApp::title)
     .theme(ShellApp::theme)
