@@ -242,6 +242,10 @@ fn config_json(c: &ShellConfig) -> Value {
         "screenshotWindowSnap": c.screenshots.window_snap,
         "screenshotDelaySec": c.screenshots.delay_sec,
         "screenshotMoveKey": c.screenshots.move_key,
+        "screenshotStickyCorners": c.screenshots.sticky_corners,
+        "screenshotStickyCornerMargin": c.screenshots.sticky_corner_margin.clamp(4, 24),
+        "screenshotShowCrosshair": c.screenshots.show_crosshair,
+        "screenshotShowLoupe": c.screenshots.show_loupe,
         "colorPickerFormat": c.screenshots.color_picker_format,
         "recentColors": c.screenshots.recent_colors,
         "desktopWidgetsVisible": c.desktop.widgets_visible,
@@ -3499,6 +3503,18 @@ fn es_core_dispatch_inner(
                     && (v == "shift" || v == "ctrl")
                 {
                     c.screenshots.move_key = v.to_string();
+                }
+                if let Some(v) = payload.get("screenshotStickyCorners").and_then(Value::as_bool) {
+                    c.screenshots.sticky_corners = v;
+                }
+                if let Some(v) = payload.get("screenshotStickyCornerMargin").and_then(Value::as_u64) {
+                    c.screenshots.sticky_corner_margin = (v as u32).clamp(4, 24);
+                }
+                if let Some(v) = payload.get("screenshotShowCrosshair").and_then(Value::as_bool) {
+                    c.screenshots.show_crosshair = v;
+                }
+                if let Some(v) = payload.get("screenshotShowLoupe").and_then(Value::as_bool) {
+                    c.screenshots.show_loupe = v;
                 }
                 if let Some(v) = payload.get("colorPickerFormat").and_then(Value::as_str)
                     && matches!(v, "hex" | "rgb" | "hsl")

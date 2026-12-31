@@ -39,6 +39,8 @@ class LayerWindow : public QQuickWindow, public QQmlParserStatus
     Q_PROPERTY(bool maskEnabled READ maskEnabled WRITE setMaskEnabled NOTIFY maskChanged)
     Q_PROPERTY(QRect maskRect READ maskRect WRITE setMaskRect NOTIFY maskChanged)
     Q_PROPERTY(QVariantList maskRects READ maskRects WRITE setMaskRects NOTIFY maskChanged)
+    Q_PROPERTY(bool stickyCorners READ stickyCorners WRITE setStickyCorners NOTIFY stickyCornersChanged)
+    Q_PROPERTY(int stickyCornerMargin READ stickyCornerMargin WRITE setStickyCornerMargin NOTIFY stickyCornersChanged)
 
 public:
     explicit LayerWindow(QWindow *parent = nullptr);
@@ -97,12 +99,19 @@ public:
     QVariantList maskRects() const { return m_maskRects; }
     void setMaskRects(const QVariantList &v);
 
+    bool stickyCorners() const { return m_stickyCorners; }
+    void setStickyCorners(bool v);
+
+    int stickyCornerMargin() const { return m_stickyCornerMargin; }
+    void setStickyCornerMargin(int v);
+
 signals:
     void layerVisibleChanged();
     void layoutPropsChanged();
     void targetScreenChanged();
     void targetScreenNameChanged();
     void maskChanged();
+    void stickyCornersChanged();
 
 protected:
     bool event(QEvent *ev) override;
@@ -111,6 +120,8 @@ protected:
 private:
     void applyLayerShell();
     void applyMask();
+    void updateStickyCornerConfinement(const QPointF &pos);
+    void releaseStickyConfinement();
     QScreen *resolvedScreen() const;
     QString resolvedScreenName() const;
     QString adjacentScreenForExit() const;
@@ -141,4 +152,9 @@ private:
     QPointF m_lastPointerPos;
     QPointF m_lastPointerDelta;
     QElapsedTimer m_lastMoveTimer;
+
+    bool m_stickyCorners = false;
+    int m_stickyCornerMargin = 8;
+    bool m_pointerInside = false;
+    void *m_confinedPointer = nullptr;
 };

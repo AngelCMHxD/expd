@@ -19,6 +19,7 @@ Rectangle {
     opacity: (bottomToolbar.shot.bottomBarNear && !toolbarHover.hovered) ? 0.28 : 1.0
     Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
 
+    readonly property bool hovered: toolbarHover.hovered
     HoverHandler { id: toolbarHover }
     MouseArea { anchors.fill: parent }
 

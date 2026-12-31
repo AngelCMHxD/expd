@@ -16,6 +16,8 @@ Rectangle {
     border.width: 1
     border.color: Theme.glassBorder
 
+    readonly property bool hovered: annoHover.hovered
+    HoverHandler { id: annoHover }
     MouseArea { anchors.fill: parent }
 
     RowLayout {

@@ -56,6 +56,10 @@ LayerWindow {
     readonly property bool windowSnap: cfg.screenshotWindowSnap !== undefined ? Boolean(cfg.screenshotWindowSnap) : true
     readonly property int delaySec: Number(cfg.screenshotDelaySec || 0)
     readonly property string moveKey: String(cfg.screenshotMoveKey || "shift")
+    readonly property bool stickyCornersEnabled: cfg.screenshotStickyCorners !== undefined ? Boolean(cfg.screenshotStickyCorners) : true
+    readonly property int stickyCornerMarginPx: cfg.screenshotStickyCornerMargin !== undefined ? Number(cfg.screenshotStickyCornerMargin) : 8
+    readonly property bool showCrosshairCfg: cfg.screenshotShowCrosshair !== undefined ? Boolean(cfg.screenshotShowCrosshair) : true
+    readonly property bool showScreenshotLoupeCfg: cfg.screenshotShowLoupe !== undefined ? Boolean(cfg.screenshotShowLoupe) : true
 
     readonly property bool ready: session ? Boolean(session.ready) : false
     readonly property bool errorState: session ? Boolean(session.errorState) : false
@@ -183,8 +187,23 @@ LayerWindow {
     property int pickedB: 255
     property int loupeSize: 9
     property var loupeGrid: []
-    readonly property bool showLoupe: ready && (mode === "colorpicker" || activeTool === "eyedrop")
+    readonly property bool isActiveScreen: !session || !session.activeScreenName || session.activeScreenName === targetScreenName
+    readonly property bool showLoupe: ready && (
+        mode === "colorpicker"
+        || activeTool === "eyedrop"
+        || (showScreenshotLoupeCfg && mode === "screenshot" && activeTool === "select" && isActiveScreen && hasPointerPos && !textInputActive && !delayPopupOpen && !colorPickerOpen)
+    )
+    readonly property bool showCrosshair: ready && showCrosshairCfg && mode !== "colorpicker"
+        && (mode === "record" || activeTool === "select")
+        && isActiveScreen && hasPointerPos && !textInputActive && !delayPopupOpen && !colorPickerOpen
+        && !mainMouse.movingSelection
     readonly property bool bottomBarNear: hasSelection && selIntersectsScreen && (clipY2 > root.height - 96)
+
+    function snapMonitorCoord(localVal, limit) {
+        if (localVal <= 1.0) return 0;
+        if (localVal >= limit - 1.5) return limit;
+        return Math.round(localVal);
+    }
 
     layerVisible: true
     anchorTop: true
@@ -195,6 +214,8 @@ LayerWindow {
     layer: "overlay"
     keyboardFocus: isPrimaryCapture ? "exclusive" : "ondemand"
     scope: "expressive-capture"
+    stickyCorners: capWin.stickyCornersEnabled
+    stickyCornerMargin: capWin.stickyCornerMarginPx
 
     function contrastColor(hex) {
         const c = Qt.color(hex || "#000000");
@@ -578,6 +599,26 @@ LayerWindow {
                     capWin.cycleColorFormat();
                     event.accepted = true;
                 }
+            } else if (!capWin.textInputActive && capWin.ready && capWin.hasSelection && (capWin.mode === "screenshot" || capWin.mode === "record") && capWin.session) {
+                const step = (event.modifiers & Qt.ShiftModifier) ? 10 : 1;
+                const resizeMode = (event.modifiers & Qt.AltModifier) !== 0;
+                if (event.key === Qt.Key_Left) {
+                    if (resizeMode) capWin.session.selW = Math.max(2, capWin.selW - step);
+                    else capWin.session.selX = Math.max(0, capWin.selX - step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Right) {
+                    if (resizeMode) capWin.session.selW = Math.min(capWin.virtualW - capWin.selX, capWin.selW + step);
+                    else capWin.session.selX = Math.min(capWin.virtualW - capWin.selW, capWin.selX + step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Up) {
+                    if (resizeMode) capWin.session.selH = Math.max(2, capWin.selH - step);
+                    else capWin.session.selY = Math.max(0, capWin.selY - step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Down) {
+                    if (resizeMode) capWin.session.selH = Math.min(capWin.virtualH - capWin.selY, capWin.selH + step);
+                    else capWin.session.selY = Math.min(capWin.virtualH - capWin.selH, capWin.selY + step);
+                    event.accepted = true;
+                }
             }
         }
 
@@ -742,16 +783,21 @@ LayerWindow {
             property real lastMouseX: 0
             property real lastMouseY: 0
 
-            onExited: capWin.hoveredWindow = null
+            onExited: {
+                capWin.hoveredWindow = null;
+                capWin.hasPointerPos = false;
+            }
 
             onEntered: {
                 if (capWin.session && capWin.targetScreenName.length > 0) {
                     capWin.session.activeScreenName = capWin.targetScreenName;
                 }
                 root.forceActiveFocus();
-                if (capWin.showLoupe && (mouseX > 0 || mouseY > 0)) {
-                    capWin.hasPointerPos = true;
-                    capWin.updateLoupe(mouseX, mouseY);
+                capWin.hasPointerPos = true;
+                capWin.hoverX = capWin.snapMonitorCoord(mouseX, root.width);
+                capWin.hoverY = capWin.snapMonitorCoord(mouseY, root.height);
+                if (capWin.showLoupe && capWin.mode !== "record") {
+                    capWin.updateLoupe(Math.min(Math.max(0, root.width - 1), capWin.hoverX), Math.min(Math.max(0, root.height - 1), capWin.hoverY));
                 }
             }
 
@@ -764,10 +810,12 @@ LayerWindow {
 
             onPressed: mouse => {
                 if (!capWin.session) return;
-                const gx = mouse.x + capWin.offX;
-                const gy = mouse.y + capWin.offY;
-                capWin.hoverX = mouse.x;
-                capWin.hoverY = mouse.y;
+                const sx = capWin.snapMonitorCoord(mouse.x, root.width);
+                const sy = capWin.snapMonitorCoord(mouse.y, root.height);
+                const gx = sx + capWin.offX;
+                const gy = sy + capWin.offY;
+                capWin.hoverX = Math.min(Math.max(0, root.width - 1), sx);
+                capWin.hoverY = Math.min(Math.max(0, root.height - 1), sy);
                 lastMouseX = gx;
                 lastMouseY = gy;
                 if (capWin.colorPickerOpen) capWin.colorPickerOpen = false;
@@ -868,17 +916,22 @@ LayerWindow {
 
             onPositionChanged: mouse => {
                 if (!capWin.session) return;
-                const gx = Math.max(0, Math.min(capWin.virtualW, mouse.x + capWin.offX));
-                const gy = Math.max(0, Math.min(capWin.virtualH, mouse.y + capWin.offY));
-                capWin.hoverX = mouse.x;
-                capWin.hoverY = mouse.y;
-                if (capWin.showLoupe) {
-                    capWin.hasPointerPos = true;
-                    capWin.updateLoupe(mouse.x, mouse.y);
+                const sx = capWin.snapMonitorCoord(mouse.x, root.width);
+                const sy = capWin.snapMonitorCoord(mouse.y, root.height);
+                const gx = Math.max(0, Math.min(capWin.virtualW, sx + capWin.offX));
+                const gy = Math.max(0, Math.min(capWin.virtualH, sy + capWin.offY));
+                capWin.hasPointerPos = true;
+                capWin.hoverX = Math.min(Math.max(0, root.width - 1), sx);
+                capWin.hoverY = Math.min(Math.max(0, root.height - 1), sy);
+                if (capWin.mode === "colorpicker" || capWin.activeTool === "eyedrop") {
+                    capWin.updateLoupe(capWin.hoverX, capWin.hoverY);
                     return;
                 }
+                if (capWin.showLoupe && capWin.mode !== "record") {
+                    capWin.updateLoupe(capWin.hoverX, capWin.hoverY);
+                }
                 if (!pressed) {
-                    capWin.updateHoveredWindow(mouse.x, mouse.y);
+                    capWin.updateHoveredWindow(sx, sy);
                     lastMouseX = gx;
                     lastMouseY = gy;
                     return;
@@ -1036,12 +1089,65 @@ LayerWindow {
             }
         }
 
-        // Teardrop 9×9 Pixel Loupe (Color Picker & Screenshot Eyedropper)
+        // ShareX-style full-screen crosshair guides + coordinate badge
+        Item {
+            id: crosshairLayer
+            anchors.fill: parent
+            visible: capWin.showCrosshair
+            z: 5
+
+            readonly property real cx: Math.max(0, Math.min(parent.width - 1, Math.round(capWin.hoverX)))
+            readonly property real cy: Math.max(0, Math.min(parent.height - 1, Math.round(capWin.hoverY)))
+
+            // Horizontal contrast halo + line
+            Rectangle { x: 0; y: crosshairLayer.cy - 1; width: parent.width; height: 3; color: Qt.rgba(0, 0, 0, 0.35) }
+            Rectangle { x: 0; y: crosshairLayer.cy; width: parent.width; height: 1; color: Qt.rgba(1, 1, 1, 0.82) }
+            // Vertical contrast halo + line
+            Rectangle { x: crosshairLayer.cx - 1; y: 0; width: 3; height: parent.height; color: Qt.rgba(0, 0, 0, 0.35) }
+            Rectangle { x: crosshairLayer.cx; y: 0; width: 1; height: parent.height; color: Qt.rgba(1, 1, 1, 0.82) }
+
+            // Compact cursor coordinate pill when loupe isn't already showing coords
+            Rectangle {
+                visible: !teardropLoupe.shouldShow
+                x: Math.min(parent.width - width - 10, crosshairLayer.cx + 14)
+                y: crosshairLayer.cy + 14 + height > parent.height - 10
+                    ? (crosshairLayer.cy - height - 14)
+                    : (crosshairLayer.cy + 14)
+                height: 20
+                width: coordTxt.implicitWidth + 12
+                radius: 6
+                color: Qt.rgba(0.06, 0.07, 0.1, 0.82)
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.18)
+
+                Text {
+                    id: coordTxt
+                    anchors.centerIn: parent
+                    text: capWin.selecting
+                        ? (Math.round(capWin.selW) + " × " + Math.round(capWin.selH))
+                        : (Math.round(capWin.hoverX + capWin.offX) + ", " + Math.round(capWin.hoverY + capWin.offY))
+                    color: "#FFFFFF"
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    font.weight: Font.Medium
+                }
+            }
+        }
+
+        // Teardrop 9×9 Pixel Loupe (Color Picker, Eyedropper & Screenshot Precision Select)
         TeardropLoupe {
             id: teardropLoupe
             shot: capWin
-            suppressed: capWin.mode === "colorpicker" && colorPickerDock.dockHovered
-            displayText: capWin.mode === "colorpicker" ? capWin.currentFormatted() : capWin.pickedHex
+            z: 6
+            suppressed: (capWin.mode === "colorpicker" && colorPickerDock.dockHovered)
+                || (capWin.mode === "screenshot" && capWin.activeTool === "select" && (annoToolbar.hovered || bottomBar.hovered || false))
+            displayText: capWin.mode === "colorpicker"
+                ? capWin.currentFormatted()
+                : (capWin.activeTool === "eyedrop"
+                    ? capWin.pickedHex
+                    : (capWin.selecting
+                        ? (Math.round(capWin.selW) + "×" + Math.round(capWin.selH))
+                        : (Math.round(capWin.hoverX + capWin.offX) + ", " + Math.round(capWin.hoverY + capWin.offY))))
         }
 
         // Bottom floating Color Picker dock (HEX / RGB / HSL + recent swatches + hints)

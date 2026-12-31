@@ -30,6 +30,10 @@ ColumnLayout {
     readonly property bool windowSnap: cfg.screenshotWindowSnap !== undefined ? Boolean(cfg.screenshotWindowSnap) : true
     readonly property int delaySec: Number(cfg.screenshotDelaySec || 0)
     readonly property string moveKey: String(cfg.screenshotMoveKey || "shift")
+    readonly property bool stickyCorners: cfg.screenshotStickyCorners !== undefined ? Boolean(cfg.screenshotStickyCorners) : true
+    readonly property int stickyCornerMargin: cfg.screenshotStickyCornerMargin !== undefined ? Number(cfg.screenshotStickyCornerMargin) : 8
+    readonly property bool showCrosshair: cfg.screenshotShowCrosshair !== undefined ? Boolean(cfg.screenshotShowCrosshair) : true
+    readonly property bool showLoupe: cfg.screenshotShowLoupe !== undefined ? Boolean(cfg.screenshotShowLoupe) : true
 
     component TogglePill: Rectangle {
         id: tp
@@ -239,6 +243,66 @@ ColumnLayout {
                     onClicked: Core.dispatch("config.set", { screenshotMoveKey: root.moveKey === "ctrl" ? "shift" : "ctrl" })
                 }
             }
+        }
+    }
+
+    // Capture guides & sticky monitor corners
+    SettingCard {
+        Text { text: "Capture guides & corners"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold }
+
+        RowLayout {
+            Layout.fillWidth: true
+            ColumnLayout {
+                spacing: 1
+                Text { text: "Sticky monitor corners"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                Text { text: "Stop the cursor inside monitor corners when bordering another display"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            Item { Layout.fillWidth: true }
+            TogglePill { checked: root.stickyCorners; onToggled: Core.dispatch("config.set", { screenshotStickyCorners: !root.stickyCorners }) }
+        }
+
+        ColumnLayout {
+            visible: root.stickyCorners
+            Layout.fillWidth: true
+            spacing: 4
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "Corner margin"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium }
+                Item { Layout.fillWidth: true }
+                Text { text: root.stickyCornerMargin + " px"; color: Theme.primary; font.family: Theme.fontMono; font.pixelSize: 11; font.weight: Font.DemiBold }
+            }
+            M3ESlider {
+                Layout.fillWidth: true
+                from: 4; to: 24; stepSize: 1
+                value: root.stickyCornerMargin
+                onMoved: Core.dispatch("config.set", { screenshotStickyCornerMargin: Math.round(value) })
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            ColumnLayout {
+                spacing: 1
+                Text { text: "Full-screen crosshair"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                Text { text: "Show ShareX-style alignment lines while selecting a region"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            Item { Layout.fillWidth: true }
+            TogglePill { checked: root.showCrosshair; onToggled: Core.dispatch("config.set", { screenshotShowCrosshair: !root.showCrosshair }) }
+        }
+
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.alpha(Theme.outlineVariant, 0.3) }
+
+        RowLayout {
+            Layout.fillWidth: true
+            ColumnLayout {
+                spacing: 1
+                Text { text: "Pixel magnifier loupe"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                Text { text: "Show zoomed pixel grid and coordinates during screenshot selection"; color: Theme.fgSurfaceVariant; font.family: Theme.fontSans; font.pixelSize: 11 }
+            }
+            Item { Layout.fillWidth: true }
+            TogglePill { checked: root.showLoupe; onToggled: Core.dispatch("config.set", { screenshotShowLoupe: !root.showLoupe }) }
         }
     }
 

@@ -12,9 +12,86 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+
+#ifdef EXPD_HAVE_POINTER_CONSTRAINTS
+#include <qpa/qplatformwindow_p.h>
+#include <wayland-client.h>
+#include "pointer-constraints-unstable-v1-client-protocol.h"
+#endif
 
 namespace {
 QPointer<ShellBridge> s_pointerBridge;
+
+#ifdef EXPD_HAVE_POINTER_CONSTRAINTS
+struct PointerConstraintsState {
+    wl_display *display = nullptr;
+    zwp_pointer_constraints_v1 *constraints = nullptr;
+    bool probed = false;
+};
+
+PointerConstraintsState s_pcState;
+
+void onRegistryGlobal(
+    void *data,
+    wl_registry *registry,
+    uint32_t name,
+    const char *interface,
+    uint32_t version
+)
+{
+    auto *st = static_cast<PointerConstraintsState *>(data);
+    if (std::strcmp(interface, zwp_pointer_constraints_v1_interface.name) == 0 && !st->constraints) {
+        st->constraints = static_cast<zwp_pointer_constraints_v1 *>(
+            wl_registry_bind(registry, name, &zwp_pointer_constraints_v1_interface, std::min(version, 1u))
+        );
+    }
+}
+
+void onRegistryGlobalRemove(void *, wl_registry *, uint32_t) {}
+
+const wl_registry_listener s_registryListener = {
+    onRegistryGlobal,
+    onRegistryGlobalRemove,
+};
+
+PointerConstraintsState *ensurePointerConstraints()
+{
+    auto *wlApp = qApp ? qApp->nativeInterface<QNativeInterface::QWaylandApplication>() : nullptr;
+    if (!wlApp) return nullptr;
+    wl_display *disp = wlApp->display();
+    if (!disp) return nullptr;
+    if (s_pcState.probed && s_pcState.display == disp) {
+        return s_pcState.constraints ? &s_pcState : nullptr;
+    }
+    s_pcState.display = disp;
+    s_pcState.probed = true;
+    s_pcState.constraints = nullptr;
+    wl_registry *reg = wl_display_get_registry(disp);
+    if (reg) {
+        wl_registry_add_listener(reg, &s_registryListener, &s_pcState);
+        wl_display_roundtrip(disp);
+        wl_registry_destroy(reg);
+    }
+    return s_pcState.constraints ? &s_pcState : nullptr;
+}
+
+void onPointerConfined(void *, zwp_confined_pointer_v1 *) {}
+
+void onPointerUnconfined(void *data, zwp_confined_pointer_v1 *confined)
+{
+    if (confined) {
+        zwp_confined_pointer_v1_destroy(confined);
+    }
+    auto **slot = static_cast<void **>(data);
+    if (slot) *slot = nullptr;
+}
+
+const zwp_confined_pointer_v1_listener s_confinedListener = {
+    onPointerConfined,
+    onPointerUnconfined,
+};
+#endif
 }
 
 void LayerWindow::setPointerBridge(ShellBridge *bridge)
@@ -46,6 +123,7 @@ LayerWindow::LayerWindow(QWindow *parent)
 
 LayerWindow::~LayerWindow()
 {
+    releaseStickyConfinement();
     if (s_pointerBridge) {
         s_pointerBridge->noteLayerDestroyed(this);
     }
@@ -165,6 +243,9 @@ void LayerWindow::setLayerVisible(bool v)
 {
     if (m_layerVisible == v) return;
     m_layerVisible = v;
+    if (!v) {
+        releaseStickyConfinement();
+    }
     if (m_complete) {
         if (v) {
             applyLayerShell();
@@ -192,10 +273,12 @@ bool LayerWindow::event(QEvent *ev)
         break;
     case QEvent::Enter:
         if (auto *enterEv = static_cast<QEnterEvent *>(ev)) {
+            m_pointerInside = true;
             m_lastPointerPos = enterEv->position();
             m_hasLastPointerPos = true;
             m_lastPointerDelta = QPointF(0.0, 0.0);
             m_lastMoveTimer.invalidate();
+            updateStickyCornerConfinement(m_lastPointerPos);
             if (s_pointerBridge) {
                 s_pointerBridge->noteLayerPointerEnter(this, resolvedScreenName());
             }
@@ -203,6 +286,7 @@ bool LayerWindow::event(QEvent *ev)
         break;
     case QEvent::MouseMove:
         if (auto *mouseEv = static_cast<QMouseEvent *>(ev)) {
+            m_pointerInside = true;
             const QPointF pos = mouseEv->position();
             double movedPx = 0.0;
             if (m_hasLastPointerPos) {
@@ -215,6 +299,7 @@ bool LayerWindow::event(QEvent *ev)
             }
             m_lastPointerPos = pos;
             m_hasLastPointerPos = true;
+            updateStickyCornerConfinement(pos);
             if (s_pointerBridge) {
                 s_pointerBridge->noteLayerPointerMotion(this, resolvedScreenName(), movedPx);
             }
@@ -236,6 +321,8 @@ bool LayerWindow::event(QEvent *ev)
         }
         break;
     case QEvent::Leave: {
+        m_pointerInside = false;
+        releaseStickyConfinement();
         const QString predicted = isVisible() ? adjacentScreenForExit() : QString();
         m_hasLastPointerPos = false;
         m_lastPointerDelta = QPointF(0.0, 0.0);
@@ -246,6 +333,8 @@ bool LayerWindow::event(QEvent *ev)
         break;
     }
     case QEvent::Hide:
+        m_pointerInside = false;
+        releaseStickyConfinement();
         m_hasLastPointerPos = false;
         m_lastPointerDelta = QPointF(0.0, 0.0);
         m_lastMoveTimer.invalidate();
@@ -542,4 +631,139 @@ void LayerWindow::setMaskRects(const QVariantList &v)
     m_maskRects = v;
     if (m_complete && m_maskEnabled) applyMask();
     emit maskChanged();
+}
+
+void LayerWindow::setStickyCorners(bool v)
+{
+    if (m_stickyCorners == v) return;
+    m_stickyCorners = v;
+    if (!v) {
+        releaseStickyConfinement();
+    } else if (m_pointerInside && m_hasLastPointerPos) {
+        updateStickyCornerConfinement(m_lastPointerPos);
+    }
+    emit stickyCornersChanged();
+}
+
+void LayerWindow::setStickyCornerMargin(int v)
+{
+    const int clamped = std::clamp(v, 2, 32);
+    if (m_stickyCornerMargin == clamped) return;
+    m_stickyCornerMargin = clamped;
+    if (m_stickyCorners && m_pointerInside && m_hasLastPointerPos) {
+        updateStickyCornerConfinement(m_lastPointerPos);
+    }
+    emit stickyCornersChanged();
+}
+
+void LayerWindow::releaseStickyConfinement()
+{
+#ifdef EXPD_HAVE_POINTER_CONSTRAINTS
+    if (m_confinedPointer) {
+        zwp_confined_pointer_v1_destroy(static_cast<zwp_confined_pointer_v1 *>(m_confinedPointer));
+        m_confinedPointer = nullptr;
+        if (s_pcState.display) {
+            wl_display_flush(s_pcState.display);
+        }
+    }
+#endif
+}
+
+void LayerWindow::updateStickyCornerConfinement(const QPointF &pos)
+{
+#ifdef EXPD_HAVE_POINTER_CONSTRAINTS
+    if (!m_stickyCorners || !isVisible() || !m_pointerInside) {
+        releaseStickyConfinement();
+        return;
+    }
+    const auto screens = QGuiApplication::screens();
+    if (screens.size() <= 1) {
+        releaseStickyConfinement();
+        return;
+    }
+    QScreen *cur = resolvedScreen();
+    if (!cur) {
+        releaseStickyConfinement();
+        return;
+    }
+    const QRect curGeo = cur->geometry();
+    const double w = static_cast<double>(width());
+    const double h = static_cast<double>(height());
+    if (w <= 0.0 || h <= 0.0 || !curGeo.isValid()) {
+        releaseStickyConfinement();
+        return;
+    }
+
+    auto hasOtherScreenAt = [&](const QPoint &pt) -> bool {
+        for (QScreen *other : screens) {
+            if (other && other != cur && other->geometry().contains(pt)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const double m = static_cast<double>(m_stickyCornerMargin);
+    const double approach = std::max(m * 6.0, 48.0);
+    const double x = pos.x();
+    const double y = pos.y();
+
+    bool shouldConfine = false;
+    // Shared vertical edges: confine only inside the tiny corner band (y <= m or y >= h-1-m)
+    if (x <= approach) {
+        if (y <= m && hasOtherScreenAt(QPoint(curGeo.x() - 2, curGeo.y() + 1))) {
+            shouldConfine = true;
+        } else if (y >= (h - 1.0 - m) && hasOtherScreenAt(QPoint(curGeo.x() - 2, curGeo.y() + curGeo.height() - 2))) {
+            shouldConfine = true;
+        }
+    }
+    if (!shouldConfine && x >= (w - 1.0 - approach)) {
+        if (y <= m && hasOtherScreenAt(QPoint(curGeo.x() + curGeo.width() + 2, curGeo.y() + 1))) {
+            shouldConfine = true;
+        } else if (y >= (h - 1.0 - m) && hasOtherScreenAt(QPoint(curGeo.x() + curGeo.width() + 2, curGeo.y() + curGeo.height() - 2))) {
+            shouldConfine = true;
+        }
+    }
+    // Shared horizontal edges: confine only inside the tiny corner band (x <= m or x >= w-1-m)
+    if (!shouldConfine && y <= approach) {
+        if (x <= m && hasOtherScreenAt(QPoint(curGeo.x() + 1, curGeo.y() - 2))) {
+            shouldConfine = true;
+        } else if (x >= (w - 1.0 - m) && hasOtherScreenAt(QPoint(curGeo.x() + curGeo.width() - 2, curGeo.y() - 2))) {
+            shouldConfine = true;
+        }
+    }
+    if (!shouldConfine && y >= (h - 1.0 - approach)) {
+        if (x <= m && hasOtherScreenAt(QPoint(curGeo.x() + 1, curGeo.y() + curGeo.height() + 2))) {
+            shouldConfine = true;
+        } else if (x >= (w - 1.0 - m) && hasOtherScreenAt(QPoint(curGeo.x() + curGeo.width() - 2, curGeo.y() + curGeo.height() + 2))) {
+            shouldConfine = true;
+        }
+    }
+
+    if (shouldConfine && !m_confinedPointer) {
+        auto *pc = ensurePointerConstraints();
+        auto *wlApp = qApp ? qApp->nativeInterface<QNativeInterface::QWaylandApplication>() : nullptr;
+        auto *wlWin = nativeInterface<QNativeInterface::Private::QWaylandWindow>();
+        if (!pc || !wlApp || !wlWin) return;
+        wl_surface *surface = wlWin->surface();
+        wl_pointer *pointer = wlApp->pointer();
+        if (!surface || !pointer) return;
+        auto *confined = zwp_pointer_constraints_v1_confine_pointer(
+            pc->constraints,
+            surface,
+            pointer,
+            nullptr,
+            ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT
+        );
+        if (confined) {
+            m_confinedPointer = confined;
+            zwp_confined_pointer_v1_add_listener(confined, &s_confinedListener, &m_confinedPointer);
+            wl_display_flush(pc->display);
+        }
+    } else if (!shouldConfine && m_confinedPointer) {
+        releaseStickyConfinement();
+    }
+#else
+    Q_UNUSED(pos);
+#endif
 }

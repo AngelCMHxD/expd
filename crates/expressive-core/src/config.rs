@@ -258,6 +258,10 @@ pub struct ScreenshotsConfig {
     /// `"hex"`, `"rgb"`, or `"hsl"`
     pub color_picker_format: String,
     pub recent_colors: Vec<String>,
+    pub sticky_corners: bool,
+    pub sticky_corner_margin: u32,
+    pub show_crosshair: bool,
+    pub show_loupe: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -667,6 +671,10 @@ impl Default for ScreenshotsConfig {
             move_key: "shift".to_string(),
             color_picker_format: "hex".to_string(),
             recent_colors: Vec::new(),
+            sticky_corners: true,
+            sticky_corner_margin: 8,
+            show_crosshair: true,
+            show_loupe: true,
         }
     }
 }

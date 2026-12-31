@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(expd VERSION 2.1.0 LANGUAGES CXX)
+project(expd VERSION 2.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,6 +10,40 @@ find_package(LayerShellQt REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PIPEWIRE REQUIRED libpipewire-0.3)
 pkg_check_modules(PULSE REQUIRED libpulse)
+pkg_check_modules(WAYLAND_CLIENT REQUIRED wayland-client)
+pkg_check_modules(WAYLAND_PROTOCOLS wayland-protocols)
+find_program(WAYLAND_SCANNER wayland-scanner)
+
+set(POINTER_CONSTRAINTS_SOURCES "")
+set(EXPD_HAVE_POINTER_CONSTRAINTS 0)
+if(WAYLAND_SCANNER)
+    set(WP_PKGDATADIR "")
+    if(WAYLAND_PROTOCOLS_FOUND)
+        execute_process(
+            COMMAND pkg-config --variable=pkgdatadir wayland-protocols
+            OUTPUT_VARIABLE WP_PKGDATADIR
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+        )
+    endif()
+    if(NOT WP_PKGDATADIR)
+        set(WP_PKGDATADIR "/usr/share/wayland-protocols")
+    endif()
+    set(POINTER_CONSTRAINTS_XML "${WP_PKGDATADIR}/unstable/pointer-constraints/pointer-constraints-unstable-v1.xml")
+    if(EXISTS "${POINTER_CONSTRAINTS_XML}")
+        set(PC_HDR "${CMAKE_CURRENT_BINARY_DIR}/pointer-constraints-unstable-v1-client-protocol.h")
+        set(PC_SRC "${CMAKE_CURRENT_BINARY_DIR}/pointer-constraints-unstable-v1-client-protocol.c")
+        add_custom_command(
+            OUTPUT "${PC_HDR}" "${PC_SRC}"
+            COMMAND "${WAYLAND_SCANNER}" client-header "${POINTER_CONSTRAINTS_XML}" "${PC_HDR}"
+            COMMAND "${WAYLAND_SCANNER}" private-code "${POINTER_CONSTRAINTS_XML}" "${PC_SRC}"
+            DEPENDS "${POINTER_CONSTRAINTS_XML}"
+            COMMENT "Generating Wayland pointer-constraints-unstable-v1 client protocol"
+        )
+        set(POINTER_CONSTRAINTS_SOURCES "${PC_HDR}" "${PC_SRC}")
+        set(EXPD_HAVE_POINTER_CONSTRAINTS 1)
+    endif()
+endif()
+
 option(EXPD_ENABLE_FFMPEG "Enable optional FFmpeg video wallpaper support" ON)
 if(EXPD_ENABLE_FFMPEG)
     pkg_check_modules(FFMPEG IMPORTED_TARGET libavformat libavcodec libswscale libavutil)
@@ -38,6 +72,7 @@ add_executable(expd
     host/VideoDecode.cpp
     host/WallpaperSurface.h
     host/WallpaperSurface.cpp
+    ${POINTER_CONSTRAINTS_SOURCES}
 )
 
 add_dependencies(expd expressive_ffi_build)
@@ -45,7 +80,12 @@ add_dependencies(expd expressive_ffi_build)
 target_include_directories(expd PRIVATE
     "${CMAKE_SOURCE_DIR}/crates/expressive-ffi/include"
     "${CMAKE_SOURCE_DIR}/host"
+    "${CMAKE_CURRENT_BINARY_DIR}"
 )
+
+if(EXPD_HAVE_POINTER_CONSTRAINTS)
+    target_compile_definitions(expd PRIVATE EXPD_HAVE_POINTER_CONSTRAINTS=1)
+endif()
 
 if(FFMPEG_FOUND)
     target_compile_definitions(expd PRIVATE EXPD_HAVE_FFMPEG=1)
@@ -62,6 +102,7 @@ target_link_libraries(expd PRIVATE
     "${RUST_FFI_LIB}"
     ${PIPEWIRE_LIBRARIES}
     ${PULSE_LIBRARIES}
+    ${WAYLAND_CLIENT_LIBRARIES}
     $<$<BOOL:${FFMPEG_FOUND}>:PkgConfig::FFMPEG>
     pam
     xkbcommon
