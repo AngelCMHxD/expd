@@ -55,7 +55,7 @@ ClippingRect {
         const key = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
         const list = (cal && cal.events) ? cal.events : [];
         const out = [];
-        for (let i = 0; i < list.length && out.length < 3; i++) {
+        for (let i = 0; i < list.length; i++) {
             if (list[i].date === key) out.push(list[i]);
         }
         return out;

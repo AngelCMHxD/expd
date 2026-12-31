@@ -19,6 +19,8 @@ pub struct CalendarEvent {
     #[serde(default)]
     pub time: String,
     #[serde(default)]
+    pub end_time: String,
+    #[serde(default)]
     pub all_day: bool,
     #[serde(default)]
     pub calendar: String,
@@ -26,6 +28,12 @@ pub struct CalendarEvent {
     pub color: String,
     #[serde(default)]
     pub location: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub html_link: String,
+    #[serde(default)]
+    pub meet_link: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -119,6 +127,77 @@ fn normalize_hhmm(raw: &str, fallback: &str) -> String {
         return format!("{h:02}:{m:02}");
     }
     fallback.to_string()
+}
+
+pub fn build_event_url(url: &str, fallback_date: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return trimmed.to_string();
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(fallback_date.trim(), "%Y-%m-%d") {
+        return format!(
+            "https://calendar.google.com/calendar/r/day/{}/{}/{}",
+            d.format("%Y"),
+            d.format("%-m"),
+            d.format("%-d")
+        );
+    }
+    "https://calendar.google.com/calendar/r".to_string()
+}
+
+pub fn open_event_url(url: &str, fallback_date: &str) {
+    let target = build_event_url(url, fallback_date);
+    let _ = std::process::Command::new("xdg-open")
+        .arg(&target)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+pub fn clean_html_description(raw: &str) -> String {
+    let mut s = raw
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    for tag in ["<br>", "<br/>", "<br />", "<BR>", "<BR/>", "<BR />", "</p>", "</P>", "</div>", "</DIV>", "</li>", "</LI>"] {
+        s = s.replace(tag, "\n");
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'");
+    let mut lines = Vec::new();
+    let mut prev_blank = true;
+    for line in decoded.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            if !prev_blank {
+                lines.push("");
+                prev_blank = true;
+            }
+        } else {
+            lines.push(t);
+            prev_blank = false;
+        }
+    }
+    while lines.last() == Some(&"") {
+        lines.pop();
+    }
+    lines.join("\n")
 }
 
 pub fn open_google_calendar_create(ev: &NewCalendarEvent) {
@@ -349,15 +428,43 @@ fn load_cached() -> CalendarState {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
+                    let end_time = ev
+                        .get("end_time")
+                        .or_else(|| ev.get("endTime"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let description = clean_html_description(
+                        ev.get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(""),
+                    );
+                    let html_link = ev
+                        .get("html_link")
+                        .or_else(|| ev.get("htmlLink"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let meet_link = ev
+                        .get("meet_link")
+                        .or_else(|| ev.get("meetLink"))
+                        .or_else(|| ev.get("hangoutLink"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
                     events.push(CalendarEvent {
                         id: String::new(),
                         summary,
                         date: date_key.clone(),
                         time: if all_day { "All day".into() } else { time },
+                        end_time,
                         all_day,
                         calendar,
                         color,
                         location,
+                        description,
+                        html_link,
+                        meet_link,
                     });
                 }
             }
@@ -402,6 +509,30 @@ fn load_cached() -> CalendarState {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            let end_time = ev
+                .get("end_time")
+                .or_else(|| ev.get("endTime"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let description = clean_html_description(
+                ev.get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+            );
+            let html_link = ev
+                .get("html_link")
+                .or_else(|| ev.get("htmlLink"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let meet_link = ev
+                .get("meet_link")
+                .or_else(|| ev.get("meetLink"))
+                .or_else(|| ev.get("hangoutLink"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if !date.is_empty() {
                 events.push(CalendarEvent {
                     id: ev
@@ -412,10 +543,14 @@ fn load_cached() -> CalendarState {
                     summary,
                     date,
                     time,
+                    end_time,
                     all_day,
                     calendar,
                     color,
                     location,
+                    description,
+                    html_link,
+                    meet_link,
                 });
             }
         }
@@ -635,6 +770,59 @@ async fn fetch_goa_calendar() -> anyhow::Result<Option<CalendarState>> {
                         } else {
                             continue;
                         };
+                    let end_time = if all_day {
+                        String::new()
+                    } else if let Some(dt) = ev
+                        .get("end")
+                        .and_then(|s| s.get("dateTime"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if let Ok(parsed) = DateTime::parse_from_rfc3339(dt) {
+                            parsed.with_timezone(&Local).format("%H:%M").to_string()
+                        } else {
+                            dt.get(11..16).unwrap_or("").to_string()
+                        }
+                    } else {
+                        String::new()
+                    };
+                    let description = clean_html_description(
+                        ev.get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(""),
+                    );
+                    let html_link = ev
+                        .get("htmlLink")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let meet_link = ev
+                        .get("hangoutLink")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            ev.get("conferenceData")
+                                .and_then(|c| c.get("entryPoints"))
+                                .and_then(|ep| ep.as_array())
+                                .and_then(|arr| {
+                                    arr.iter().find_map(|p| {
+                                        if p.get("entryPointType").and_then(|v| v.as_str())
+                                            == Some("video")
+                                        {
+                                            p.get("uri")
+                                                .and_then(|v| v.as_str())
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                                .map(str::to_string)
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                })
+                        })
+                        .unwrap_or_default();
                     let location = ev
                         .get("location")
                         .and_then(|v| v.as_str())
@@ -655,10 +843,14 @@ async fn fetch_goa_calendar() -> anyhow::Result<Option<CalendarState>> {
                             .to_string(),
                         date,
                         time,
+                        end_time,
                         all_day,
                         calendar: cal_name.clone(),
                         color: cal_color.clone(),
                         location,
+                        description,
+                        html_link,
+                        meet_link,
                     });
                 }
             }
@@ -682,4 +874,34 @@ async fn fetch_goa_calendar() -> anyhow::Result<Option<CalendarState>> {
     }
 
     Ok(Some(state))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_html_description_strips_tags_and_decodes_entities() {
+        let raw = "<p>Sync with <b>team</b> &amp; review&nbsp;roadmap</p><br/><p>Line 2 &lt;ok&gt; &#39;hi&#39;</p>\n\n";
+        assert_eq!(
+            clean_html_description(raw),
+            "Sync with team & review roadmap\n\nLine 2 <ok> 'hi'"
+        );
+    }
+
+    #[test]
+    fn build_event_url_prefers_http_and_falls_back_to_day() {
+        assert_eq!(
+            build_event_url("https://calendar.google.com/calendar/event?eid=abc", "2026-12-31"),
+            "https://calendar.google.com/calendar/event?eid=abc"
+        );
+        assert_eq!(
+            build_event_url("javascript:alert(1)", "2026-04-07"),
+            "https://calendar.google.com/calendar/r/day/2026/4/7"
+        );
+        assert_eq!(
+            build_event_url("", "invalid"),
+            "https://calendar.google.com/calendar/r"
+        );
+    }
 }

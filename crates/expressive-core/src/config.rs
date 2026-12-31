@@ -176,6 +176,8 @@ pub struct BarConfig {
     /// `"short"`, `"numeric"`, `"iso"`, `"weekday"`, or `"custom"`
     pub clock_date_format: String,
     pub clock_strftime: String,
+    /// Action for Google Calendar events: `"button"`, `"link"`, or `"none"`.
+    pub calendar_event_action: String,
     // Workspaces
     pub ws_hide_empty: bool,
     pub ws_show_scratchpads: bool,
@@ -606,6 +608,7 @@ impl Default for BarConfig {
             clock_show_date: true,
             clock_date_format: "short".to_string(),
             clock_strftime: String::new(),
+            calendar_event_action: "button".to_string(),
             ws_hide_empty: false,
             ws_show_scratchpads: true,
             ws_scroll_switch: true,

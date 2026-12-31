@@ -1180,6 +1180,31 @@ ColumnLayout {
                 onPicked: id => Core.dispatch("config.set", { clockDateFormat: id })
                 onResetRequested: Core.dispatch("config.set", { clockDateFormat: "short" })
             }
+            BarChoiceRow {
+                label: "Calendar event action"
+                current: String(root.cfg.calendarEventAction || "button")
+                isModified: current !== "button"
+                options: [
+                    { id: "button", label: "Button" },
+                    { id: "link", label: "Hyperlink" },
+                    { id: "none", label: "None" }
+                ]
+                onPicked: id => Core.dispatch("config.set", { calendarEventAction: id })
+                onResetRequested: Core.dispatch("config.set", { calendarEventAction: "button" })
+            }
+            Text {
+                text: {
+                    const m = String(root.cfg.calendarEventAction || "button");
+                    if (m === "link") return "Clicking a Google Calendar event opens it in your browser (chevron expands inline details).";
+                    if (m === "none") return "Hide external links; clicking an event expands inline details.";
+                    return "Clicking an event expands inline details; the 󰏌 button opens it in Google Calendar.";
+                }
+                color: Theme.fgSurfaceVariant
+                font.family: Theme.fontSans
+                font.pixelSize: 10
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
             ColumnLayout {
                 visible: String(root.cfg.clockDateFormat || "short") === "custom"
                 Layout.fillWidth: true

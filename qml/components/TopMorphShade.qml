@@ -462,6 +462,7 @@ LayerWindow {
                     opacity: shadeWin.shadeOpacity("calendar")
                     transform: Translate { x: shadeWin.shadeSlideX("calendar", contentHost.width) }
                     active: shadeWin.activeShade === "calendar"
+                    onRequestClose: shadeWin.requestClose()
                 }
 
                 MediaShadeContent {

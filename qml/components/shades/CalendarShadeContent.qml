@@ -1,9 +1,11 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import "../../theme"
 
 Item {
     id: root
+    signal requestClose()
     property bool active: false
     readonly property real preferredHeight: calCol.implicitHeight + 32
 
@@ -53,11 +55,44 @@ Item {
 
     readonly property bool calConnected: Boolean(Core.calendar && Core.calendar.connected)
     readonly property bool calSyncing: Boolean(Core.calendar && Core.calendar.syncing)
+    readonly property string eventActionMode: String((Core.config && Core.config.calendarEventAction) || "button")
+    property string expandedEventKey: ""
+    property bool evListHovered: false
 
     property bool composerOpen: false
     property bool composerAllDay: true
 
     readonly property string selectedDateKey: dateKey(viewYear, viewMonth, effectiveDay > 0 ? effectiveDay : 1)
+
+    function eventKey(ev, idx) {
+        if (!ev) return String(idx);
+        return String(ev.id || "") + "|" + String(ev.date || "") + "|" + String(ev.time || "") + "|" + String(ev.summary || "") + "|" + idx;
+    }
+
+    function eventTimeLabel(ev) {
+        if (!ev) return "";
+        if (ev.all_day) return "All day";
+        const t = String(ev.time || "");
+        const et = String(ev.end_time || "");
+        return (t && et) ? (t + " – " + et) : t;
+    }
+
+    function openGoogleEvent(ev) {
+        Core.dispatch("calendar.openEvent", {
+            url: (ev && ev.html_link) ? String(ev.html_link) : "",
+            date: (ev && ev.date) ? String(ev.date) : root.selectedDateKey
+        });
+        root.requestClose();
+    }
+
+    function openMeetLink(ev) {
+        if (!ev || !ev.meet_link) return;
+        Core.dispatch("calendar.openEvent", {
+            url: String(ev.meet_link),
+            date: (ev && ev.date) ? String(ev.date) : root.selectedDateKey
+        });
+        root.requestClose();
+    }
 
     function openComposer() {
         if (!calConnected) {
@@ -163,6 +198,7 @@ Item {
             Core.dispatch("calendar.refresh");
         } else {
             composerOpen = false;
+            expandedEventKey = "";
         }
     }
 
@@ -174,6 +210,7 @@ Item {
         if (m < 0) { m = 11; y -= 1; }
         else if (m > 11) { m = 0; y += 1; }
         selectedDay = -1;
+        expandedEventKey = "";
         viewYear = y;
         viewMonth = m;
         monthSlideAnim.restart();
@@ -186,6 +223,7 @@ Item {
         slideDir = nowVal >= curVal ? 1 : -1;
         daySlideDir = slideDir;
         selectedDay = -1;
+        expandedEventKey = "";
         viewYear = currentYear;
         viewMonth = currentMonth;
         monthSlideAnim.restart();
@@ -198,10 +236,12 @@ Item {
         const target = next > 0 ? next : (isViewingCurrentMonth ? currentDay : -1);
         daySlideDir = (prev > 0 && target > 0 && target !== prev) ? (target > prev ? 1 : -1) : 1;
         selectedDay = next;
+        expandedEventKey = "";
         agendaSlideAnim.restart();
     }
 
     WheelHandler {
+        enabled: !(root.evListHovered && evListFlick.contentHeight > evListFlick.height + 1)
         onWheel: event => {
             if (event.angleDelta.y > 0) root.stepMonth(-1);
             else if (event.angleDelta.y < 0) root.stepMonth(1);
@@ -871,54 +911,304 @@ Item {
                     font.pixelSize: 11
                 }
 
-                ColumnLayout {
+                Flickable {
+                    id: evListFlick
                     visible: root.activeDayEvents.length > 0
                     Layout.fillWidth: true
-                    spacing: 5
+                    Layout.preferredHeight: Math.min(260, evListCol.implicitHeight)
+                    contentWidth: width
+                    contentHeight: evListCol.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    readonly property bool needsScroll: contentHeight > height + 1
 
-                    Repeater {
-                        model: root.activeDayEvents.slice(0, 5)
-                        delegate: Rectangle {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: evCol.implicitHeight + 12
-                            radius: 12
-                            color: Theme.surfaceContainerHigh
+                    HoverHandler {
+                        onHoveredChanged: root.evListHovered = hovered
+                    }
 
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.margins: 8
-                                spacing: 8
+                    ScrollBar.vertical: ScrollBar {
+                        policy: evListFlick.needsScroll ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                        width: 4
+                    }
 
-                                Rectangle {
-                                    Layout.preferredWidth: 3
-                                    Layout.fillHeight: true
-                                    radius: 2
-                                    color: modelData.color || Theme.primary
+                    ColumnLayout {
+                        id: evListCol
+                        width: evListFlick.width - (evListFlick.needsScroll ? 6 : 0)
+                        spacing: 5
+
+                        Repeater {
+                            model: root.activeDayEvents
+                            delegate: Rectangle {
+                                id: evCard
+                                required property var modelData
+                                required property int index
+                                readonly property string eKey: root.eventKey(modelData, index)
+                                readonly property bool expanded: root.expandedEventKey === eKey
+                                readonly property bool isLinkMode: root.eventActionMode === "link"
+                                readonly property bool isButtonMode: root.eventActionMode === "button"
+                                readonly property bool hasDetails: Boolean(
+                                    (modelData.end_time && !modelData.all_day)
+                                    || modelData.calendar
+                                    || modelData.location
+                                    || modelData.description
+                                    || modelData.meet_link
+                                )
+                                readonly property string timeText: root.eventTimeLabel(modelData)
+
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: evBody.implicitHeight + 14
+                                radius: 12
+                                color: evCardHover.containsMouse
+                                    ? Theme.surfaceContainerHighest
+                                    : Theme.surfaceContainerHigh
+                                border.width: expanded ? 1 : 0
+                                border.color: Theme.alpha(Theme.primary, 0.35)
+                                clip: true
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                Behavior on Layout.preferredHeight { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+
+                                MouseArea {
+                                    id: evCardHover
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        Core.playSound("tileClick", 0);
+                                        if (evCard.isLinkMode) {
+                                            root.openGoogleEvent(evCard.modelData);
+                                        } else {
+                                            root.expandedEventKey = evCard.expanded ? "" : evCard.eKey;
+                                        }
+                                    }
                                 }
 
                                 ColumnLayout {
-                                    id: evCol
-                                    Layout.fillWidth: true
-                                    spacing: 1
+                                    id: evBody
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 8
+                                    spacing: 6
 
-                                    Text {
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        elide: Text.ElideRight
-                                        text: modelData.summary || ""
-                                        color: Theme.fgSurface
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 11
-                                        font.weight: Font.DemiBold
+                                        spacing: 8
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 3
+                                            Layout.fillHeight: true
+                                            Layout.minimumHeight: 26
+                                            radius: 2
+                                            color: evCard.modelData.color || Theme.primary
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                                text: evCard.modelData.summary || ""
+                                                color: (evCard.isLinkMode && evCardHover.containsMouse) ? Theme.primary : Theme.fgSurface
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 11
+                                                font.weight: Font.DemiBold
+                                                font.underline: evCard.isLinkMode && evCardHover.containsMouse
+                                            }
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                                text: evCard.timeText + (evCard.modelData.location ? (" · " + evCard.modelData.location) : "")
+                                                color: Theme.fgSurfaceVariant
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 10
+                                            }
+                                        }
+
+                                        // In button mode: open in Google Calendar icon button
+                                        Rectangle {
+                                            visible: evCard.isButtonMode
+                                            Layout.preferredWidth: 24
+                                            Layout.preferredHeight: 24
+                                            radius: 12
+                                            color: openBtnM.containsMouse ? Theme.primaryContainer : "transparent"
+                                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: "󰏌"
+                                                color: openBtnM.containsMouse ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: 12
+                                            }
+
+                                            MouseArea {
+                                                id: openBtnM
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    Core.playSound("tileClick", 0);
+                                                    root.openGoogleEvent(evCard.modelData);
+                                                }
+                                            }
+                                        }
+
+                                        // In link mode: expand inline details chevron button
+                                        Rectangle {
+                                            visible: evCard.isLinkMode && evCard.hasDetails
+                                            Layout.preferredWidth: 24
+                                            Layout.preferredHeight: 24
+                                            radius: 12
+                                            color: expBtnM.containsMouse ? Theme.alpha(Theme.fgSurface, 0.12) : "transparent"
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: evCard.expanded ? "󰅃" : "󰅀"
+                                                color: Theme.fgSurfaceVariant
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: 13
+                                            }
+
+                                            MouseArea {
+                                                id: expBtnM
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    Core.playSound("tileClick", 0);
+                                                    root.expandedEventKey = evCard.expanded ? "" : evCard.eKey;
+                                                }
+                                            }
+                                        }
                                     }
 
-                                    Text {
+                                    // Expanded inline details
+                                    ColumnLayout {
+                                        visible: evCard.expanded
                                         Layout.fillWidth: true
-                                        elide: Text.ElideRight
-                                        text: (modelData.all_day ? "All day" : (modelData.time || "")) + (modelData.location ? (" · " + modelData.location) : "")
-                                        color: Theme.fgSurfaceVariant
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 10
+                                        Layout.leftMargin: 11
+                                        spacing: 5
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 1
+                                            color: Theme.alpha(Theme.outlineVariant, 0.28)
+                                        }
+
+                                        RowLayout {
+                                            visible: evCard.timeText.length > 0 || Boolean(evCard.modelData.calendar)
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Text {
+                                                visible: evCard.timeText.length > 0
+                                                text: evCard.timeText
+                                                color: Theme.fgSurface
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: 9
+                                                font.weight: Font.Medium
+                                            }
+
+                                            Item { Layout.fillWidth: true }
+
+                                            Rectangle {
+                                                visible: Boolean(evCard.modelData.calendar)
+                                                Layout.preferredHeight: 16
+                                                Layout.preferredWidth: Math.min(130, calBadgeRow.implicitWidth + 10)
+                                                radius: 8
+                                                color: Theme.alpha(evCard.modelData.color || Theme.primary, 0.16)
+
+                                                RowLayout {
+                                                    id: calBadgeRow
+                                                    anchors.centerIn: parent
+                                                    spacing: 4
+                                                    Rectangle {
+                                                        width: 5; height: 5; radius: 2.5
+                                                        color: evCard.modelData.color || Theme.primary
+                                                    }
+                                                    Text {
+                                                        text: String(evCard.modelData.calendar || "")
+                                                        color: Theme.fgSurface
+                                                        font.family: Theme.fontSans
+                                                        font.pixelSize: 9
+                                                        elide: Text.ElideRight
+                                                        Layout.maximumWidth: 108
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            visible: Boolean(evCard.modelData.location)
+                                            Layout.fillWidth: true
+                                            spacing: 5
+                                            Text {
+                                                text: "󰍎"
+                                                color: Theme.fgSurfaceVariant
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: 10
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: String(evCard.modelData.location || "")
+                                                color: Theme.fgSurfaceVariant
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 10
+                                                wrapMode: Text.Wrap
+                                                maximumLineCount: 2
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+
+                                        Text {
+                                            visible: Boolean(evCard.modelData.description)
+                                            Layout.fillWidth: true
+                                            text: String(evCard.modelData.description || "")
+                                            color: Theme.alpha(Theme.fgSurface, 0.85)
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 10
+                                            wrapMode: Text.Wrap
+                                            maximumLineCount: 6
+                                            elide: Text.ElideRight
+                                        }
+
+                                        RowLayout {
+                                            visible: Boolean(evCard.modelData.meet_link) || (evCard.isButtonMode && Boolean(evCard.modelData.html_link))
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Rectangle {
+                                                visible: Boolean(evCard.modelData.meet_link)
+                                                Layout.preferredHeight: 22
+                                                Layout.preferredWidth: meetRow.implicitWidth + 14
+                                                radius: 11
+                                                color: meetM.containsMouse ? Theme.primary : Theme.primaryContainer
+                                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+
+                                                RowLayout {
+                                                    id: meetRow
+                                                    anchors.centerIn: parent
+                                                    spacing: 4
+                                                    Text { text: "󰕧"; color: meetM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer; font.family: Theme.fontMono; font.pixelSize: 11 }
+                                                    Text { text: "Join meeting"; color: meetM.containsMouse ? Theme.fgPrimary : Theme.fgPrimaryContainer; font.family: Theme.fontSans; font.pixelSize: 10; font.weight: Font.DemiBold }
+                                                }
+                                                MouseArea {
+                                                    id: meetM
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        Core.playSound("tileClick", 0);
+                                                        root.openMeetLink(evCard.modelData);
+                                                    }
+                                                }
+                                            }
+
+                                            Item { Layout.fillWidth: true }
+                                        }
                                     }
                                 }
                             }

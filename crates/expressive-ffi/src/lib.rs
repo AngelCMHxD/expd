@@ -191,6 +191,7 @@ fn config_json(c: &ShellConfig) -> Value {
         "clockShowDate": c.bar.clock_show_date,
         "clockDateFormat": c.bar.clock_date_format,
         "clockStrftime": c.bar.clock_strftime,
+        "calendarEventAction": c.bar.calendar_event_action,
         "wsHideEmpty": c.bar.ws_hide_empty,
         "wsShowScratchpads": c.bar.ws_show_scratchpads,
         "wsScrollSwitch": c.bar.ws_scroll_switch,
@@ -2549,6 +2550,19 @@ fn es_core_dispatch_inner(
                 );
             }
         }
+        "calendar.openEvent" => {
+            let url = payload
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let date = payload
+                .get("date")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            expressive_core::calendar::open_event_url(url, date);
+        }
         "calendar.openCreate" => {
             let summary = payload
                 .get("summary")
@@ -3358,6 +3372,11 @@ fn es_core_dispatch_inner(
                 if let Some(v) = payload.get("clockStrftime").and_then(Value::as_str) {
                     let s: String = v.chars().take(128).collect();
                     c.bar.clock_strftime = s;
+                }
+                if let Some(v) = payload.get("calendarEventAction").and_then(Value::as_str)
+                    && matches!(v, "button" | "link" | "none")
+                {
+                    c.bar.calendar_event_action = v.to_string();
                 }
                 if let Some(v) = payload.get("wsHideEmpty").and_then(Value::as_bool) {
                     c.bar.ws_hide_empty = v;
