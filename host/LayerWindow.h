@@ -112,6 +112,7 @@ signals:
     void targetScreenNameChanged();
     void maskChanged();
     void stickyCornersChanged();
+    void graphicsContextFailed(const QString &message);
 
 protected:
     bool event(QEvent *ev) override;
@@ -122,6 +123,7 @@ private:
     void applyMask();
     void updateStickyCornerConfinement(const QPointF &pos);
     void releaseStickyConfinement();
+    void handleSceneGraphError(QQuickWindow::SceneGraphError error, const QString &message);
     QScreen *resolvedScreen() const;
     QString resolvedScreenName() const;
     QString adjacentScreenForExit() const;
@@ -157,4 +159,5 @@ private:
     int m_stickyCornerMargin = 8;
     bool m_pointerInside = false;
     void *m_confinedPointer = nullptr;
+    bool m_graphicsFailed = false;
 };

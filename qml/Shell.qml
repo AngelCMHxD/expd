@@ -100,6 +100,35 @@ QtObject {
     property var emojiWin: null
     property var lockWins: []
 
+    property Timer lockRetryTimer: Timer {
+        interval: 1000
+        repeat: false
+        property int attempts: 0
+        onTriggered: {
+            if (Core.lockState && Core.lockState.locked && shellRoot.lockWins.length === 0) {
+                shellRoot.ensureLockScreens();
+            }
+        }
+    }
+
+    property Timer surfaceRetryTimer: Timer {
+        interval: 1500
+        repeat: false
+        property int attempts: 0
+        onTriggered: {
+            shellRoot.syncTopBar();
+            shellRoot.syncBottomDock("");
+            shellRoot.syncExtraDocks();
+        }
+    }
+
+    function scheduleSurfaceRetry() {
+        if (surfaceRetryTimer.attempts < 5) {
+            surfaceRetryTimer.attempts = surfaceRetryTimer.attempts + 1;
+            surfaceRetryTimer.restart();
+        }
+    }
+
     function ensureLockScreens() {
         if (shellRoot.lockWins && shellRoot.lockWins.length > 0) return;
         shellRoot.closeOverlay();
@@ -141,6 +170,18 @@ QtObject {
                     obj.destroy();
                     if (shellRoot.lockWins.length === 0) {
                         Core.trimHeap();
+                    }
+                });
+                obj.graphicsContextFailed.connect(() => {
+                    const had = (shellRoot.lockWins || []).indexOf(obj) >= 0;
+                    if (had) {
+                        shellRoot.lockWins = (shellRoot.lockWins || []).filter(w => w !== obj);
+                        obj.destroy();
+                        Core.trimHeap();
+                    }
+                    if (Core.lockState && Core.lockState.locked && lockRetryTimer.attempts < 5) {
+                        lockRetryTimer.attempts = lockRetryTimer.attempts + 1;
+                        lockRetryTimer.restart();
                     }
                 });
             }
@@ -220,6 +261,14 @@ QtObject {
                 obj.togglePluginPopup.connect((slotRef, popupUrl, api, anchorX, reloadSeq) => shellRoot.togglePluginPopup(slotRef, popupUrl, api, anchorX, reloadSeq));
                 obj.tooltipRequested.connect((text, anchorX, fromBottom, barH) => shellRoot.showBarTooltip(text, anchorX, fromBottom, barH));
                 obj.tooltipDismissed.connect(immediate => shellRoot.hideBarTooltip(immediate));
+                obj.graphicsContextFailed.connect(() => {
+                    if (shellRoot.topBar === obj) {
+                        shellRoot.topBar = null;
+                        obj.destroy();
+                        Core.trimHeap();
+                        shellRoot.scheduleSurfaceRetry();
+                    }
+                });
                 shellRoot.topBar = obj;
             }
         } else if (!want && shellRoot.topBar) {
@@ -272,6 +321,14 @@ QtObject {
             obj.unpinnedOrderEdited.connect(order => { shellRoot.unpinnedDockOrder = order; });
             obj.tooltipRequested.connect((text, anchorX, dockH, scrName) => shellRoot.showBarTooltip(text, anchorX, true, dockH, scrName));
             obj.tooltipHidden.connect(imm => shellRoot.hideBarTooltip(imm));
+            obj.graphicsContextFailed.connect(() => {
+                if (shellRoot.bottomDock === obj) {
+                    shellRoot.bottomDock = null;
+                    obj.destroy();
+                    Core.trimHeap();
+                    shellRoot.scheduleSurfaceRetry();
+                }
+            });
             shellRoot.bottomDock = obj;
         }
     }
@@ -319,6 +376,15 @@ QtObject {
                 obj.unpinnedOrderEdited.connect(order => { shellRoot.unpinnedDockOrder = order; });
                 obj.tooltipRequested.connect((text, anchorX, dockH, scrName2) => shellRoot.showBarTooltip(text, anchorX, true, dockH, scrName2));
                 obj.tooltipHidden.connect(imm => shellRoot.hideBarTooltip(imm));
+                obj.graphicsContextFailed.connect(() => {
+                    const list = shellRoot.extraDocks || [];
+                    if (list.indexOf(obj) >= 0) {
+                        shellRoot.extraDocks = list.filter(d => d !== obj);
+                        obj.destroy();
+                        Core.trimHeap();
+                        shellRoot.scheduleSurfaceRetry();
+                    }
+                });
                 created.push(obj);
             }
         }
@@ -342,6 +408,7 @@ QtObject {
         target: Core
         function onConfigChanged() {
             const c = Core.config || ({});
+            shellRoot.surfaceRetryTimer.attempts = 0;
             shellRoot.syncTopBar();
             shellRoot.syncBottomDock("");
             shellRoot.syncExtraDocks();
@@ -389,6 +456,7 @@ QtObject {
     property Connections _screensMonitorConn: Connections {
         target: Qt.application
         function onScreensChanged() {
+            shellRoot.surfaceRetryTimer.attempts = 0;
             if (shellRoot.lastPointerScreen.length > 0 && !shellRoot.hasScreenName(shellRoot.lastPointerScreen)) {
                 shellRoot.lastPointerScreen = "";
             }
@@ -545,6 +613,7 @@ QtObject {
             if (obj) {
                 obj.closedDone.connect(() => shellRoot.closeAllCapture());
                 obj.retakeRequested.connect(ms => shellRoot.retakeAllCapture(ms));
+                obj.graphicsContextFailed.connect(() => shellRoot.closeAllCapture());
                 created.push(obj);
             }
         }
@@ -746,6 +815,13 @@ QtObject {
             if (targetScr.length > 0) props.targetScreenName = targetScr;
             const obj = createLazy("components/ShellToolTip.qml", props);
             if (obj) {
+                obj.graphicsContextFailed.connect(() => {
+                    if (shellRoot.barTipWin === obj) {
+                        shellRoot.barTipWin = null;
+                        obj.destroy();
+                        Core.trimHeap();
+                    }
+                });
                 barTipWin = obj;
             }
         }
@@ -847,6 +923,19 @@ QtObject {
                         obj.destroy();
                         Core.trimHeap();
                     });
+                    obj.graphicsContextFailed.connect(() => {
+                        if (shellRoot.shadeWin === obj) {
+                            shellRoot.shadeWin = null;
+                            if (shellRoot.isTopShadeName(shellRoot.activeOverlay)) {
+                                shellRoot.activeOverlay = "";
+                            }
+                            if (shellRoot.activeOverlay === "") {
+                                shellRoot.pluginPopupSpec = null;
+                            }
+                            obj.destroy();
+                            Core.trimHeap();
+                        }
+                    });
                     shadeWin = obj;
                 }
             } else {
@@ -900,6 +989,20 @@ QtObject {
                         }
                         Core.trimHeap();
                     });
+                    obj.graphicsContextFailed.connect(() => {
+                        const isCurrent = (shellRoot.bottomWin === obj);
+                        if (isCurrent) {
+                            shellRoot.bottomWin = null;
+                            if (shellRoot.isBottomOverlayName(shellRoot.activeOverlay)) {
+                                shellRoot.activeOverlay = "";
+                            }
+                            obj.destroy();
+                            if (!shellRoot.bottomWin && !Boolean(Core.config && Core.config.dockAllMonitors)) {
+                                shellRoot.syncBottomDock("");
+                            }
+                            Core.trimHeap();
+                        }
+                    });
                     bottomWin = obj;
                 }
             } else {
@@ -927,6 +1030,13 @@ QtObject {
                     if (shellRoot.osdWin === obj) shellRoot.osdWin = null;
                     obj.destroy();
                     Core.trimHeap();
+                });
+                obj.graphicsContextFailed.connect(() => {
+                    if (shellRoot.osdWin === obj) {
+                        shellRoot.osdWin = null;
+                        obj.destroy();
+                        Core.trimHeap();
+                    }
                 });
                 osdWin = obj;
             }
@@ -998,6 +1108,13 @@ QtObject {
                     if (shellRoot.menuWin === obj) shellRoot.menuWin = null;
                     obj.destroy();
                     Core.trimHeap();
+                });
+                obj.graphicsContextFailed.connect(() => {
+                    if (shellRoot.menuWin === obj) {
+                        shellRoot.menuWin = null;
+                        obj.destroy();
+                        Core.trimHeap();
+                    }
                 });
                 menuWin = obj;
             }
@@ -1095,6 +1212,13 @@ QtObject {
                 obj.destroy();
                 Core.trimHeap();
             });
+            obj.graphicsContextFailed.connect(() => {
+                if (shellRoot.clipWin === obj) {
+                    shellRoot.clipWin = null;
+                    obj.destroy();
+                    Core.trimHeap();
+                }
+            });
             clipWin = obj;
         }
     }
@@ -1114,6 +1238,13 @@ QtObject {
                 if (shellRoot.emojiWin === obj) shellRoot.emojiWin = null;
                 obj.destroy();
                 Core.trimHeap();
+            });
+            obj.graphicsContextFailed.connect(() => {
+                if (shellRoot.emojiWin === obj) {
+                    shellRoot.emojiWin = null;
+                    obj.destroy();
+                    Core.trimHeap();
+                }
             });
             emojiWin = obj;
         }
@@ -1240,6 +1371,13 @@ QtObject {
                             obj.destroy();
                             Core.trimHeap();
                         });
+                        obj.graphicsContextFailed.connect(() => {
+                            if (shellRoot.toastWin === obj) {
+                                shellRoot.toastWin = null;
+                                obj.destroy();
+                                Core.trimHeap();
+                            }
+                        });
                         shellRoot.toastWin = obj;
                     }
                 }
@@ -1276,7 +1414,17 @@ QtObject {
                 if (rec.output && String(rec.output).length > 0) {
                     props.targetScreenName = String(rec.output);
                 }
-                shellRoot.recPillWin = shellRoot.createLazy("components/RecordingPill.qml", props);
+                const recObj = shellRoot.createLazy("components/RecordingPill.qml", props);
+                if (recObj) {
+                    recObj.graphicsContextFailed.connect(() => {
+                        if (shellRoot.recPillWin === recObj) {
+                            shellRoot.recPillWin = null;
+                            recObj.destroy();
+                            Core.trimHeap();
+                        }
+                    });
+                    shellRoot.recPillWin = recObj;
+                }
             } else if (!active && shellRoot.recPillWin) {
                 const old = shellRoot.recPillWin;
                 shellRoot.recPillWin = null;
@@ -1295,6 +1443,14 @@ QtObject {
                         obj.destroy();
                         Core.trimHeap();
                     });
+                    obj.graphicsContextFailed.connect(() => {
+                        if (shellRoot.polkitWin === obj) {
+                            shellRoot.polkitWin = null;
+                            Core.dispatch("polkit.cancel", {});
+                            obj.destroy();
+                            Core.trimHeap();
+                        }
+                    });
                     shellRoot.polkitWin = obj;
                 }
             }
@@ -1303,7 +1459,11 @@ QtObject {
         function onLockStateChanged() {
             const locked = Boolean(Core.lockState && Core.lockState.locked);
             if (locked) {
+                shellRoot.lockRetryTimer.attempts = 0;
                 shellRoot.ensureLockScreens();
+            } else {
+                shellRoot.lockRetryTimer.stop();
+                shellRoot.lockRetryTimer.attempts = 0;
             }
         }
 

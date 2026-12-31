@@ -26,9 +26,22 @@ Window {
     color: Theme.surface
     visible: true
 
+    property bool _closedEmitted: false
+
+    function emitClosedOnce() {
+        if (_closedEmitted) return;
+        _closedEmitted = true;
+        win.closedDone();
+    }
+
     onClosing: close => {
         close.accepted = false;
-        win.closedDone();
+        win.emitClosedOnce();
+    }
+
+    onSceneGraphError: (error, message) => {
+        console.warn("SettingsWindow: scene graph error (" + error + "):", message);
+        Qt.callLater(() => win.emitClosedOnce());
     }
 
     Component.onCompleted: Qt.callLater(() => {
@@ -640,7 +653,7 @@ Window {
                 compositorTab.clearSearch();
                 return;
             }
-            win.closedDone();
+            win.emitClosedOnce();
         }
 
         RowLayout {

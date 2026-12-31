@@ -5,6 +5,7 @@
 #include <QEnterEvent>
 #include <QEvent>
 #include <QGuiApplication>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPlatformSurfaceEvent>
 #include <QPointer>
@@ -104,8 +105,11 @@ LayerWindow::LayerWindow(QWindow *parent)
 {
     setColor(Qt::transparent);
     setFlags(Qt::FramelessWindowHint);
+    setProperty("_expdSceneGraphGuarded", true);
     // Attach LayerShellQt integration BEFORE any platform surface or QML visible binding runs!
     LayerShellQt::Window::get(this);
+
+    connect(this, &QQuickWindow::sceneGraphError, this, &LayerWindow::handleSceneGraphError);
 
     connect(this, &QWindow::heightChanged, this, [this]() {
         if (m_complete) {
@@ -234,13 +238,14 @@ void LayerWindow::componentComplete()
     m_complete = true;
     applyLayerShell();
     applyMask();
-    if (m_layerVisible) {
+    if (m_layerVisible && !m_graphicsFailed) {
         setVisible(true);
     }
 }
 
 void LayerWindow::setLayerVisible(bool v)
 {
+    if (v && m_graphicsFailed) return;
     if (m_layerVisible == v) return;
     m_layerVisible = v;
     if (!v) {
@@ -654,6 +659,45 @@ void LayerWindow::setStickyCornerMargin(int v)
         updateStickyCornerConfinement(m_lastPointerPos);
     }
     emit stickyCornersChanged();
+}
+
+void LayerWindow::handleSceneGraphError(QQuickWindow::SceneGraphError error, const QString &message)
+{
+    if (m_graphicsFailed) {
+        return;
+    }
+    m_graphicsFailed = true;
+    releaseStickyConfinement();
+
+    const QString scr = resolvedScreenName();
+    qWarning(
+        "LayerWindow[%s on %s]: scene graph error (%d): %s — hiding and tearing down surface",
+        m_scope.toUtf8().constData(),
+        scr.isEmpty() ? "<default>" : scr.toUtf8().constData(),
+        static_cast<int>(error),
+        message.toUtf8().constData()
+    );
+
+    QMetaObject::invokeMethod(
+        this,
+        [this, message]() {
+            if (m_keyboardFocus != QLatin1String("none")) {
+                m_keyboardFocus = QStringLiteral("none");
+                if (auto *lsw = LayerShellQt::Window::get(this)) {
+                    lsw->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+                }
+                emit layoutPropsChanged();
+            }
+            setFlag(Qt::WindowTransparentForInput, true);
+            if (m_layerVisible) {
+                m_layerVisible = false;
+                emit layerVisibleChanged();
+            }
+            setVisible(false);
+            emit graphicsContextFailed(message);
+        },
+        Qt::QueuedConnection
+    );
 }
 
 void LayerWindow::releaseStickyConfinement()

@@ -279,6 +279,7 @@ QtObject {
             DesktopWidgetEditor {
                 active: true
                 onDoneRequested: root.editing = false
+                onGraphicsContextFailed: root.editing = false
             }
         }
     }
