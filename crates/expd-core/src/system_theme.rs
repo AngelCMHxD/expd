@@ -586,6 +586,141 @@ pub fn sync_cursor_theme(theme: &str, size: u32) {
     );
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeEntry {
+    pub id: String,
+    pub name: String,
+    pub comment: String,
+}
+
+/// Standard Freedesktop icon & cursor search directories (ported from `host/ShellBridge.cpp`).
+pub fn icon_theme_search_dirs() -> Vec<PathBuf> {
+    let home = home_dir();
+    vec![
+        home.join(".local/share/icons"),
+        home.join(".icons"),
+        PathBuf::from("/usr/local/share/icons"),
+        PathBuf::from("/usr/share/icons"),
+        PathBuf::from("/var/lib/flatpak/exports/share/icons"),
+    ]
+}
+
+fn parse_icon_theme_header(index_path: &Path) -> Option<(String, String, bool)> {
+    let content = std::fs::read_to_string(index_path).ok()?;
+    let mut in_header = false;
+    let mut display_name = String::new();
+    let mut comment = String::new();
+    let mut has_directories = false;
+
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            if in_header {
+                break;
+            }
+            in_header = line == "[Icon Theme]";
+            continue;
+        }
+        if !in_header {
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("Name=")
+            && display_name.is_empty()
+        {
+            display_name = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("Comment=")
+            && comment.is_empty()
+        {
+            comment = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("Directories=")
+            && !v.trim().is_empty()
+        {
+            has_directories = true;
+        }
+    }
+    Some((display_name, comment, has_directories))
+}
+
+/// Scan installed Freedesktop icon themes (skips cursor-only themes and `default`).
+pub fn available_icon_themes() -> Vec<ThemeEntry> {
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut out = Vec::new();
+    for base in icon_theme_search_dirs() {
+        let Ok(rd) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(id) = entry.file_name().to_str().map(String::from) else {
+                continue;
+            };
+            if id == "default" || seen.contains(&id) {
+                continue;
+            }
+            let Some((name, comment, has_dirs)) = parse_icon_theme_header(&path.join("index.theme"))
+            else {
+                continue;
+            };
+            if !has_dirs {
+                continue;
+            }
+            seen.insert(id.clone());
+            out.push(ThemeEntry {
+                name: if name.is_empty() { id.clone() } else { name },
+                id,
+                comment,
+            });
+        }
+    }
+    out.sort_by(|a, b| match (a.id == "hicolor", b.id == "hicolor") {
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    });
+    out
+}
+
+/// Scan installed Xcursor themes across user and system icon directories.
+pub fn available_cursor_themes() -> Vec<ThemeEntry> {
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut out = Vec::new();
+    for base in icon_theme_search_dirs() {
+        let Ok(rd) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_dir() || !path.join("cursors").is_dir() {
+                continue;
+            }
+            let Some(id) = entry.file_name().to_str().map(String::from) else {
+                continue;
+            };
+            if id == "default" || seen.contains(&id) {
+                continue;
+            }
+            let (name, comment) = parse_icon_theme_header(&path.join("index.theme"))
+                .map(|(n, c, _)| (n, c))
+                .unwrap_or_default();
+            seen.insert(id.clone());
+            out.push(ThemeEntry {
+                name: if name.is_empty() { id.clone() } else { name },
+                id,
+                comment,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
