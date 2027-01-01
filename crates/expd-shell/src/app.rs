@@ -221,8 +221,8 @@ impl ShellApp {
             audio,
             audio_seen: false,
             spectrum,
+            backlight_seen: backlight.available,
             backlight,
-            backlight_seen: false,
             media,
             network,
             bluetooth,
@@ -886,20 +886,14 @@ impl ShellApp {
                     }
                     return Task::none();
                 }
-                let frac = |b: &BacklightState| {
-                    if b.max_brightness > 0 {
-                        b.brightness as f64 / b.max_brightness as f64
-                    } else {
-                        0.0
-                    }
-                };
-                let cur_f = frac(&self.backlight);
+                let cur_f = self.backlight.brightness.clamp(0.0, 1.0);
+                let prev_f = prev.brightness.clamp(0.0, 1.0);
                 if prev.available
                     && self.backlight.available
                     && self.shade.active != Some(ShadeKind::QuickSettings)
-                    && (cur_f - frac(&prev)).abs() >= 0.015
+                    && (cur_f - prev_f).abs() >= 0.004
                 {
-                    let val = cur_f.clamp(0.0, 1.0) as f32;
+                    let val = cur_f as f32;
                     return self.trigger_osd(OsdPayload {
                         icon: IconName::Brightness,
                         label: format!("{}%", (val * 100.0).round() as i32),

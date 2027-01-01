@@ -381,8 +381,7 @@ fn view_main<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
     let mut sliders_col = column![].spacing(10).width(Length::Fill);
 
     if ctx.backlight.available && ctx.backlight.max_brightness > 0 {
-        let br_val = (ctx.backlight.brightness as f32 / ctx.backlight.max_brightness as f32)
-            .clamp(0.0, 1.0);
+        let br_val = (ctx.backlight.brightness as f32).clamp(0.0, 1.0);
         sliders_col = sliders_col.push(
             row![
                 a17_slider(

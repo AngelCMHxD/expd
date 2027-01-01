@@ -79,7 +79,7 @@ pub fn spawn_backlight(rt: &tokio::runtime::Handle) -> BacklightHandle {
 
         let sys_conn = Connection::system().await.ok();
         let mut last = initial;
-        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        let mut tick = tokio::time::interval(Duration::from_millis(80));
 
         loop {
             tokio::select! {
