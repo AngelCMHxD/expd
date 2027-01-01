@@ -1329,15 +1329,11 @@ impl ShellApp {
                         Task::none()
                     }
                     CalendarShadeMessage::JumpToday => {
-                        self.shade.calendar.reset_to_today();
+                        self.shade.calendar.jump_to_today();
                         Task::none()
                     }
                     CalendarShadeMessage::SelectDay(d) => {
-                        if self.shade.calendar.selected_day == Some(d) {
-                            self.shade.calendar.selected_day = None;
-                        } else {
-                            self.shade.calendar.selected_day = Some(d);
-                        }
+                        self.shade.calendar.select_day(d, today);
                         Task::none()
                     }
                     CalendarShadeMessage::Refresh => {

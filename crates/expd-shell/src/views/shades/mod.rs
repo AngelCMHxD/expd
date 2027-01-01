@@ -364,6 +364,7 @@ impl TopShadeState {
                     || self.slide_started_at.is_some()
                     || (self.rendered == Some(ShadeKind::Media)
                         && self.media.is_animating(media_playing))
+                    || (self.rendered == Some(ShadeKind::Calendar) && self.calendar.is_animating())
             }
         }
     }
@@ -391,6 +392,10 @@ impl TopShadeState {
                     self.open_spring.step(dt, scale);
                     if self.rendered == Some(ShadeKind::Media) {
                         self.media.tick(now, dt, media, scale);
+                    }
+                    if self.rendered == Some(ShadeKind::Calendar) {
+                        self.calendar
+                            .tick(now, dt, chrono::Local::now().date_naive(), scale);
                     }
                 }
                 if let Some(t0) = self.fade_in_at {
