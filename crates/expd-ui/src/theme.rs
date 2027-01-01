@@ -178,31 +178,35 @@ impl ExpdColors {
         }
     }
 
+    pub fn on_error(&self) -> Color {
+        Color::from_rgb8(0x69, 0x00, 0x05)
+    }
+
     pub fn glass_surface(&self) -> Color {
         with_alpha(
             self.surface_container,
-            if self.dark_mode { 0.84 } else { 0.88 },
+            if self.dark_mode { 0.62 } else { 0.74 },
         )
     }
 
     pub fn glass_surface_soft(&self) -> Color {
         with_alpha(
             self.surface_container_high,
-            if self.dark_mode { 0.56 } else { 0.68 },
+            if self.dark_mode { 0.42 } else { 0.56 },
         )
     }
 
     pub fn glass_surface_high(&self) -> Color {
         with_alpha(
             self.surface_container_high,
-            if self.dark_mode { 0.88 } else { 0.92 },
+            if self.dark_mode { 0.74 } else { 0.82 },
         )
     }
 
     pub fn glass_border(&self) -> Color {
         with_alpha(
             self.outline_variant,
-            if self.dark_mode { 0.55 } else { 0.45 },
+            if self.dark_mode { 0.50 } else { 0.42 },
         )
     }
 

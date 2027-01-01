@@ -1,12 +1,13 @@
-//! QuickSettings M3 Expressive tiles (`wide_tile` & `split_tile`).
+//! QuickSettings M3 Expressive tiles (`wide_tile`, `split_tile`, `compact_tile`)
+//! matching `v2.1.0` `WideTile.qml` & `SplitTile.qml` visual anatomy.
 
 use crate::icons::{IconName, vector_icon};
 use crate::theme::{ExpdTheme, with_alpha};
 use crate::{UiInteractionEvent, emit_ui_interaction};
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{button, column, container, mouse_area, row, text};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
-/// Simple M3 Expressive QuickSettings toggle tile (`WideTile`).
+/// Exact `v2.1.0` `WideTile` (`h=58`, `r: 18` active / `29` inactive, `primary/on_primary` active).
 pub fn wide_tile<'a, Message: Clone + 'a>(
     icon: IconName,
     title: impl Into<String>,
@@ -17,40 +18,59 @@ pub fn wide_tile<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     let c = theme.colors;
     let bg = if active {
-        c.primary_container
+        c.primary
     } else {
         c.surface_container_high
     };
-    let fg = if active {
-        c.on_primary_container
+    let bg_hover = if active {
+        with_alpha(c.primary, 0.92)
     } else {
-        c.on_surface
+        c.surface_container_highest
     };
+    let fg = if active { c.on_primary } else { c.on_surface };
     let sub_fg = if active {
-        with_alpha(c.on_primary_container, 0.78)
+        with_alpha(c.on_primary, 0.78)
     } else {
         c.on_surface_variant
     };
-    let radius = if active { 22.0 } else { 18.0 };
+    let radius = if active { 18.0 } else { 29.0 };
 
     let sub = subtitle.into();
-    let mut text_col = column![text(title.into()).size(theme.typo.body).color(fg)].spacing(1);
+    let mut text_col = column![
+        text(title.into())
+            .size(12.0)
+            .font(theme.font_sans_semibold)
+            .color(fg)
+            .wrapping(text::Wrapping::None)
+    ]
+    .spacing(0);
     if !sub.is_empty() {
-        text_col = text_col.push(text(sub).size(theme.typo.caption).color(sub_fg));
+        text_col = text_col.push(
+            text(sub)
+                .size(10.0)
+                .font(theme.font_sans)
+                .color(sub_fg)
+                .wrapping(text::Wrapping::None),
+        );
     }
 
     button(
-        row![vector_icon(icon, 19.0, fg), text_col]
-            .spacing(10)
+        row![vector_icon(icon, 18.0, fg), text_col]
+            .spacing(11)
             .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .height(Length::Fixed(58.0))
-    .padding([10.0, 14.0])
+    .padding(iced::Padding {
+        top: 8.0,
+        right: 14.0,
+        bottom: 8.0,
+        left: 16.0,
+    })
     .style(move |_, status| {
         let fill = match status {
-            button::Status::Hovered => with_alpha(bg, 0.88),
-            button::Status::Pressed => with_alpha(bg, 0.76),
+            button::Status::Hovered => bg_hover,
+            button::Status::Pressed => with_alpha(bg_hover, 0.85),
             _ => bg,
         };
         button::Style {
@@ -64,14 +84,14 @@ pub fn wide_tile<'a, Message: Clone + 'a>(
         }
     })
     .on_press_with(move || {
-        emit_ui_interaction(UiInteractionEvent::TileClick);
+        emit_ui_interaction(UiInteractionEvent::Toggle(!active));
         on_toggle.clone()
     })
     .into()
 }
 
-/// M3 Expressive Split QuickSettings tile (`SplitTile`):
-/// left half toggles, right chevron opens expandable subpage (`render_qs_menu` / Wi-Fi / BT / Audio / Night Light).
+/// Exact `v2.1.0` `SplitTile` (`h=62`, `r: 20` active / `31` inactive, `primary_container` active):
+/// left `44×44` icon circle/squircle toggles feature; right body + chevron opens subpage.
 pub fn split_tile<'a, Message: Clone + 'a>(
     icon: IconName,
     title: impl Into<String>,
@@ -97,68 +117,87 @@ pub fn split_tile<'a, Message: Clone + 'a>(
     } else {
         c.on_surface_variant
     };
-    let div_col = with_alpha(fg, 0.16);
-    let radius = if active { 22.0 } else { 18.0 };
+    let chev_fg = if active {
+        with_alpha(c.on_primary_container, 0.72)
+    } else {
+        c.on_surface_variant
+    };
+    let tile_radius = if active { 20.0 } else { 31.0 };
+    let icon_radius = if active { 12.0 } else { 22.0 };
+    let icon_bg = if active {
+        with_alpha(c.primary, 0.24)
+    } else {
+        c.surface_container_highest
+    };
+    let icon_bg_hover = if active { c.primary } else { c.outline_variant };
+    let icon_fg_hover = if active { c.on_primary } else { c.on_surface };
 
-    let sub = subtitle.into();
-    let mut text_col = column![text(title.into()).size(theme.typo.body).color(fg)].spacing(1);
-    if !sub.is_empty() {
-        text_col = text_col.push(text(sub).size(theme.typo.caption).color(sub_fg));
-    }
-
-    let left_btn = button(
-        row![vector_icon(icon, 19.0, fg), text_col]
-            .spacing(10)
-            .align_y(Alignment::Center),
+    let icon_btn = button(
+        container(vector_icon(icon, 19.0, fg))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
     )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .padding([10.0, 12.0])
+    .width(Length::Fixed(44.0))
+    .height(Length::Fixed(44.0))
+    .padding(0)
     .style(move |_, status| {
-        let fill = match status {
-            button::Status::Hovered => with_alpha(fg, 0.08),
-            button::Status::Pressed => with_alpha(fg, 0.14),
-            _ => Color::TRANSPARENT,
-        };
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(Background::Color(fill)),
-            text_color: fg,
+            background: Some(Background::Color(if hovered {
+                icon_bg_hover
+            } else {
+                icon_bg
+            })),
+            text_color: if hovered { icon_fg_hover } else { fg },
             border: Border {
-                radius: iced::border::Radius {
-                    top_left: radius,
-                    bottom_left: radius,
-                    top_right: 0.0,
-                    bottom_right: 0.0,
-                },
+                radius: icon_radius.into(),
                 ..Default::default()
             },
             ..Default::default()
         }
     })
     .on_press_with(move || {
-        emit_ui_interaction(UiInteractionEvent::TileClick);
+        emit_ui_interaction(UiInteractionEvent::Toggle(!active));
         on_toggle.clone()
     });
 
-    let divider = container(iced::widget::Space::new().width(1.0).height(24.0))
-        .center_y(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(div_col)),
-            ..Default::default()
-        });
+    let sub = subtitle.into();
+    let mut text_col = column![
+        text(title.into())
+            .size(12.0)
+            .font(theme.font_sans_semibold)
+            .color(fg)
+            .wrapping(text::Wrapping::None)
+    ]
+    .spacing(1)
+    .width(Length::Fill);
+    if !sub.is_empty() {
+        text_col = text_col.push(
+            text(sub)
+                .size(10.0)
+                .font(theme.font_sans)
+                .color(sub_fg)
+                .wrapping(text::Wrapping::None),
+        );
+    }
 
-    let right_btn = button(
-        container(vector_icon(IconName::ChevronRight, 16.0, fg))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
+    let menu_btn = button(
+        row![text_col, vector_icon(IconName::ChevronRight, 13.0, chev_fg)]
+            .spacing(6)
+            .align_y(Alignment::Center),
     )
-    .width(Length::Fixed(36.0))
+    .width(Length::Fill)
     .height(Length::Fill)
-    .padding(0)
+    .padding(iced::Padding {
+        top: 6.0,
+        right: 12.0,
+        bottom: 6.0,
+        left: 8.0,
+    })
     .style(move |_, status| {
         let fill = match status {
-            button::Status::Hovered => with_alpha(fg, 0.08),
-            button::Status::Pressed => with_alpha(fg, 0.14),
+            button::Status::Hovered => with_alpha(fg, 0.06),
+            button::Status::Pressed => with_alpha(fg, 0.12),
             _ => Color::TRANSPARENT,
         };
         button::Style {
@@ -168,8 +207,8 @@ pub fn split_tile<'a, Message: Clone + 'a>(
                 radius: iced::border::Radius {
                     top_left: 0.0,
                     bottom_left: 0.0,
-                    top_right: radius,
-                    bottom_right: radius,
+                    top_right: tile_radius,
+                    bottom_right: tile_radius,
                 },
                 ..Default::default()
             },
@@ -177,20 +216,90 @@ pub fn split_tile<'a, Message: Clone + 'a>(
         }
     })
     .on_press_with(move || {
-        emit_ui_interaction(UiInteractionEvent::PanelOpen);
+        emit_ui_interaction(UiInteractionEvent::TileClick);
         on_menu.clone()
     });
 
-    container(row![left_btn, divider, right_btn].align_y(Alignment::Center))
-        .width(Length::Fill)
-        .height(Length::Fixed(58.0))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(bg)),
+    container(
+        row![
+            container(icon_btn).padding(iced::Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 9.0,
+            }),
+            menu_btn,
+        ]
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(62.0))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(bg)),
+        border: Border {
+            radius: tile_radius.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+/// Compact `1×1` QuickSettings tile (`h=58`, `r: 18` active / `29` inactive):
+/// left-click toggles, optional right-click opens subpage.
+pub fn compact_tile<'a, Message: Clone + 'a>(
+    icon: IconName,
+    active: bool,
+    theme: &ExpdTheme,
+    on_toggle: Message,
+    on_menu: Option<Message>,
+) -> Element<'a, Message> {
+    let c = theme.colors;
+    let bg = if active {
+        c.primary
+    } else {
+        c.surface_container_high
+    };
+    let bg_hover = if active {
+        with_alpha(c.primary, 0.92)
+    } else {
+        c.surface_container_highest
+    };
+    let fg = if active { c.on_primary } else { c.on_surface };
+    let radius = if active { 18.0 } else { 29.0 };
+
+    let btn = button(
+        container(vector_icon(icon, 19.0, fg))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(58.0))
+    .padding(0)
+    .style(move |_, status| {
+        let fill = match status {
+            button::Status::Hovered => bg_hover,
+            button::Status::Pressed => with_alpha(bg_hover, 0.85),
+            _ => bg,
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: fg,
             border: Border {
                 radius: radius.into(),
                 ..Default::default()
             },
             ..Default::default()
-        })
-        .into()
+        }
+    })
+    .on_press_with(move || {
+        emit_ui_interaction(UiInteractionEvent::Toggle(!active));
+        on_toggle.clone()
+    });
+
+    if let Some(menu_msg) = on_menu {
+        mouse_area(btn).on_right_press(menu_msg).into()
+    } else {
+        btn.into()
+    }
 }

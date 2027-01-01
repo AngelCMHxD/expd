@@ -3,6 +3,7 @@
 pub mod button;
 pub mod chart;
 pub mod marquee;
+pub mod media;
 pub mod slider;
 pub mod surface;
 pub mod switch;
@@ -11,7 +12,8 @@ pub mod tile;
 pub use button::{ButtonVariant, m3_button, m3_icon_button, segmented_chips};
 pub use chart::{BarChartItem, bar_chart, sparkline};
 pub use marquee::MarqueeText;
-pub use slider::{a17_slider, m3e_slider};
+pub use media::{SparklePoint, SparkleRipple, SparkleWave, SquigglySeekBar, sparkle_ripple, squiggly_seek_bar};
+pub use slider::{A17Slider, a17_slider, m3e_slider};
 pub use surface::{SurfaceTone, badge, pill, section_header, surface_card};
 pub use switch::m3_switch;
-pub use tile::{split_tile, wide_tile};
+pub use tile::{compact_tile, split_tile, wide_tile};
