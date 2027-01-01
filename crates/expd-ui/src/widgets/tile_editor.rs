@@ -28,7 +28,7 @@ const GRID_PAD: f32 = 10.0;
 const GRID_GAP: f32 = 8.0;
 const ROW_H: f32 = 58.0;
 const DRAG_THRESHOLD_PX: f32 = 7.0;
-const SWAP_COOLDOWN: Duration = Duration::from_millis(120);
+const SWAP_COOLDOWN: Duration = Duration::from_millis(35);
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(320);
 
 /// Snappy spatial spring matching QML `Motion.spatialSpring` with `damping: 0.72`.
@@ -108,6 +108,12 @@ struct TileEditorState {
     last_click: Option<(String, Instant)>,
     last_swap: Option<Instant>,
     last_frame: Option<Instant>,
+    // Drop-target slot hint while dragging a tile
+    drop_x: Spring,
+    drop_y: Spring,
+    drop_w: Spring,
+    drop_op: Spring,
+    drop_active: bool,
     // Cached geometry from last layout for hit-testing
     inner_w: f32,
     col_w: f32,
@@ -128,6 +134,11 @@ impl Default for TileEditorState {
             last_click: None,
             last_swap: None,
             last_frame: None,
+            drop_x: Spring::new(0.0, REFLOW_SPRING),
+            drop_y: Spring::new(0.0, REFLOW_SPRING),
+            drop_w: Spring::new(74.0, REFLOW_SPRING),
+            drop_op: Spring::new_normalized(0.0, EFFECTS_FAST),
+            drop_active: false,
             inner_w: 320.0,
             col_w: 74.0,
             slots: Vec::new(),
@@ -139,6 +150,10 @@ impl TileEditorState {
     fn is_animating(&self) -> bool {
         !self.box_h.is_settled()
             || !self.handle_h.is_settled()
+            || !self.drop_x.is_settled()
+            || !self.drop_y.is_settled()
+            || !self.drop_w.is_settled()
+            || !self.drop_op.is_settled()
             || self.anims.values().any(TileAnim::is_moving)
     }
 
@@ -264,34 +279,83 @@ impl<'a, Message: Clone + 'a> TileEditorGrid<'a, Message> {
         Some((sel.to_string(), idx, hr))
     }
 
-    fn find_target_index(&self, state: &TileEditorState, p: Point, ignore_id: &str) -> usize {
-        for (i, item) in self.items.iter().enumerate() {
-            if item.id == ignore_id || i >= state.slots.len() {
-                continue;
-            }
-            let slot = state.slots[i];
-            if p.x >= slot.target_x + 4.0
-                && p.x <= slot.target_x + slot.target_w - 4.0
-                && p.y >= slot.target_y + 4.0
-                && p.y <= slot.target_y + ROW_H - 4.0
-            {
-                return i;
-            }
-        }
-        // Also allow dragging into empty space at the end of the last row
-        if let Some(last_slot) = state.slots.last() {
-            let last_end_x = last_slot.target_x + last_slot.target_w;
-            if p.y >= last_slot.target_y + 4.0
-                && p.y <= last_slot.target_y + ROW_H - 4.0
-                && p.x > last_end_x + 4.0
-            {
-                return self.items.len().saturating_sub(1);
-            }
-        }
-        self.items
+    /// Evaluate every possible insertion index `0..=others.len()` by simulating the 4-column
+    /// greedy row packer (which is invariant with respect to `cur_idx` during a drag, making
+    /// ping-pong oscillation between `1×1` and `2×1` tiles mathematically impossible!).
+    fn find_target_index(
+        &self,
+        state: &TileEditorState,
+        drag_center: Point,
+        drag_id: &str,
+        cur_idx: usize,
+    ) -> usize {
+        let Some(drag_item) = self.items.iter().find(|it| it.id == drag_id) else {
+            return cur_idx;
+        };
+        let drag_span = drag_item.span.clamp(1, 2);
+        let other_spans: Vec<u8> = self
+            .items
             .iter()
-            .position(|it| it.id == ignore_id)
-            .unwrap_or(0)
+            .filter(|it| it.id != drag_id)
+            .map(|it| it.span.clamp(1, 2))
+            .collect();
+
+        let col_w = state.col_w;
+        let mut best_k = cur_idx.min(other_spans.len());
+        let mut best_score = f32::MAX;
+
+        for k in 0..=other_spans.len() {
+            // Simulate greedy 4-column packing with `drag_span` inserted at index `k`.
+            let mut col = 0u8;
+            let mut row = 0u8;
+            let mut drag_slot = (0u8, 0u8);
+            let mut wasted_before = 0u32;
+
+            for i in 0..=other_spans.len() {
+                let sp = if i == k {
+                    drag_span
+                } else if i < k {
+                    other_spans[i]
+                } else {
+                    other_spans[i - 1]
+                };
+                if col + sp > COLS {
+                    if i <= k {
+                        wasted_before += (COLS - col) as u32;
+                    }
+                    row += 1;
+                    col = 0;
+                }
+                if i == k {
+                    drag_slot = (col, row);
+                }
+                col += sp;
+            }
+            let total_rows = row + 1;
+
+            let sx = drag_slot.0 as f32 * (col_w + GRID_GAP);
+            let sy = drag_slot.1 as f32 * (ROW_H + GRID_GAP);
+            let sw = drag_span as f32 * col_w + (drag_span as f32 - 1.0) * GRID_GAP;
+            let cx = sx + sw * 0.5;
+            let cy = sy + ROW_H * 0.5;
+
+            let dx = drag_center.x - cx;
+            let dy = (drag_center.y - cy) * 1.15;
+            let mut score = dx.hypot(dy);
+            // Tiny tie-breaker favoring tighter row packing (no unnecessary gaps/extra rows)
+            score += wasted_before as f32 * 0.5 + total_rows as f32 * 0.1;
+            // Small hysteresis bonus for staying in the current slot to prevent jitter on exact midpoints
+            if k == cur_idx {
+                score -= 6.0;
+            }
+
+            if score < best_score {
+                best_score = score;
+                best_k = k;
+            }
+        }
+
+        best_k
     }
 
     fn draw_tile(
@@ -532,6 +596,34 @@ impl<'a, Message: Clone + 'a> Widget<Message, iced::Theme, iced::Renderer>
         state.col_w = col_w;
         state.slots = slots;
 
+        // Sync gliding drop-target slot hint while dragging
+        if let Some(drag_id) = state.dragged_id().map(str::to_string)
+            && let Some(di) = self.items.iter().position(|it| it.id == drag_id)
+            && di < state.slots.len()
+        {
+            let slot = state.slots[di];
+            if !state.drop_active {
+                state.drop_x.snap(slot.target_x);
+                state.drop_y.snap(slot.target_y);
+                state.drop_w.snap(slot.target_w);
+                state.drop_active = true;
+            } else {
+                if (state.drop_x.target() - slot.target_x).abs() > 0.25 {
+                    state.drop_x.set_target(slot.target_x);
+                }
+                if (state.drop_y.target() - slot.target_y).abs() > 0.25 {
+                    state.drop_y.set_target(slot.target_y);
+                }
+                if (state.drop_w.target() - slot.target_w).abs() > 0.25 {
+                    state.drop_w.set_target(slot.target_w);
+                }
+            }
+            state.drop_op.set_target(1.0);
+        } else {
+            state.drop_active = false;
+            state.drop_op.set_target(0.0);
+        }
+
         let mut child_nodes = Vec::with_capacity(self.children.len());
         for (i, item) in self.items.iter().enumerate() {
             let slot = state.slots[i];
@@ -654,13 +746,20 @@ impl<'a, Message: Clone + 'a> Widget<Message, iced::Theme, iced::Renderer>
                                 .is_none_or(|t| now.saturating_duration_since(t) > SWAP_COOLDOWN);
                             if cooled {
                                 let id = pt.id.clone();
-                                let cur_idx = self.items.iter().position(|it| it.id == id);
-                                let target_idx = self.find_target_index(state, p, &id);
-                                if let Some(ci) = cur_idx
-                                    && target_idx != ci
+                                if let Some(ci) = self.items.iter().position(|it| it.id == id)
+                                    && ci < state.slots.len()
                                 {
-                                    reorder_req = Some((id, target_idx));
-                                    state.last_swap = Some(now);
+                                    let slot = state.slots[ci];
+                                    let drag_center = Point::new(
+                                        (p.x - pt.grab_offset.x) + slot.target_w * 0.5,
+                                        (p.y - pt.grab_offset.y) + ROW_H * 0.5,
+                                    );
+                                    let target_idx =
+                                        self.find_target_index(state, drag_center, &id, ci);
+                                    if target_idx != ci {
+                                        reorder_req = Some((id, target_idx));
+                                        state.last_swap = Some(now);
+                                    }
                                 }
                             }
                         }
@@ -868,6 +967,10 @@ impl<'a, Message: Clone + 'a> Widget<Message, iced::Theme, iced::Renderer>
                     if state.handle_h.step(dt, ms) {
                         any_moving = true;
                     }
+                    any_moving |= state.drop_x.step(dt, ms);
+                    any_moving |= state.drop_y.step(dt, ms);
+                    any_moving |= state.drop_w.step(dt, ms);
+                    any_moving |= state.drop_op.step(dt, ms);
                     for anim in state.anims.values_mut() {
                         if anim.x.step(dt, ms) {
                             layout_dirty = true;
@@ -974,6 +1077,31 @@ impl<'a, Message: Clone + 'a> Widget<Message, iced::Theme, iced::Renderer>
 
         let dragged = state.dragged_id();
         let selected = self.selected_id.as_deref();
+
+        // Pass 0: gliding destination slot hint while dragging a tile
+        let drop_op = state.drop_op.value().clamp(0.0, 1.0);
+        if drop_op > 0.01 {
+            let hint_rect = Rectangle::new(
+                Point::new(
+                    bounds.x + GRID_PAD + state.drop_x.value() + 1.0,
+                    bounds.y + GRID_PAD + state.drop_y.value() + 1.0,
+                ),
+                Size::new((state.drop_w.value() - 2.0).max(8.0), ROW_H - 2.0),
+            );
+            renderer.fill_quad(
+                Quad {
+                    bounds: hint_rect,
+                    border: Border {
+                        color: with_alpha(c.primary, 0.55 * drop_op),
+                        width: 1.5,
+                        radius: ((ROW_H - 2.0) * 0.5).into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: true,
+                },
+                Background::Color(with_alpha(c.primary, 0.14 * drop_op)),
+            );
+        }
 
         // Pass 1: unselected, non-dragging tiles
         for (i, item) in self.items.iter().enumerate() {
