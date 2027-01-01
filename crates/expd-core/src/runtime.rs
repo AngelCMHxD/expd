@@ -187,6 +187,11 @@ pub enum CoreCommand {
     TrayInvokeMenuItem { service: String, menu_path: String, id: i32 },
     CalendarRefresh,
     CalendarCreateEvent(NewCalendarEvent),
+    CalendarOpenCreate(NewCalendarEvent),
+    SaveQsLayout {
+        tiles: Vec<String>,
+        spans: HashMap<String, u8>,
+    },
 
     // Theme & Night Light & Wallpaper
     ToggleDarkMode,
@@ -756,6 +761,15 @@ impl CoreRuntime {
             } => self.tray.invoke_menu_item(service, menu_path, id),
             CoreCommand::CalendarRefresh => self.calendar.refresh_now(),
             CoreCommand::CalendarCreateEvent(ev) => self.calendar.create_event(&self.rt, ev),
+            CoreCommand::CalendarOpenCreate(ev) => {
+                crate::calendar::open_google_calendar_create(&ev);
+            }
+            CoreCommand::SaveQsLayout { tiles, spans } => {
+                self.mutate_config(|c| {
+                    c.bar.qs_tiles = tiles;
+                    c.bar.qs_tile_spans = spans;
+                });
+            }
 
             CoreCommand::ToggleDarkMode => {
                 let next = !self.dark_mode.load(Ordering::Relaxed);
