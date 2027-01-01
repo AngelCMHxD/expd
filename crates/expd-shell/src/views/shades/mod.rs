@@ -135,6 +135,7 @@ pub struct TopShadeState {
     pub surface_id: Option<window::Id>,
     pub active: Option<ShadeKind>,
     pub rendered: Option<ShadeKind>,
+    pub outgoing: Option<ShadeKind>,
     pub output_key: Option<u32>,
     pub media_volume_anchor_x: Option<f32>,
 
@@ -147,10 +148,10 @@ pub struct TopShadeState {
     pub open_spring: Spring,
     pub opacity: f32,
     pub close_t: f32,
-    // Cross-shade horizontal slide (`210ms OutCubic`)
+    // Cross-shade dual horizontal morph slide (`210ms OutCubic`, `0.0 -> 1.0`)
     slide_started_at: Option<Instant>,
-    slide_dir: f32,
-    pub slide_x: f32,
+    pub slide_dir: f32,
+    pub morph_slide_t: f32,
     exclusive_kb: bool,
 
     // Per-shade sub-states
@@ -166,6 +167,7 @@ impl Default for TopShadeState {
             surface_id: None,
             active: None,
             rendered: None,
+            outgoing: None,
             output_key: None,
             media_volume_anchor_x: None,
             phase: ShadeAnimPhase::Hidden,
@@ -178,7 +180,7 @@ impl Default for TopShadeState {
             close_t: 0.0,
             slide_started_at: None,
             slide_dir: 1.0,
-            slide_x: 0.0,
+            morph_slide_t: 1.0,
             exclusive_kb: false,
             qs: QsShadeState::default(),
             media: MediaShadeState::default(),
@@ -264,9 +266,14 @@ impl TopShadeState {
         if kind != ShadeKind::Media {
             self.media.player_menu_open = false;
         }
+        let was_mapped = self.surface_id.is_some();
         if kind == ShadeKind::QuickSettings {
             let page = qs_page.unwrap_or(QsPage::Main);
-            self.qs.page = page;
+            if was_mapped && prev_rendered == Some(ShadeKind::QuickSettings) {
+                self.qs.navigate(page);
+            } else {
+                self.qs.reset_page(page);
+            }
             self.qs.wifi_pw_target = None;
             self.qs.hotspot_form_open = false;
             if page == QsPage::Edit {
@@ -274,7 +281,6 @@ impl TopShadeState {
             }
         }
 
-        let was_mapped = self.surface_id.is_some();
         self.active = Some(kind);
         self.rendered = Some(kind);
         emit_ui_interaction(UiInteractionEvent::PanelOpen);
@@ -289,8 +295,15 @@ impl TopShadeState {
                 } else {
                     -1.0
                 };
+                self.outgoing = Some(prev);
                 self.slide_started_at = Some(now);
-                self.slide_x = self.slide_dir * 28.0;
+                self.morph_slide_t = 0.0;
+            } else if prev_rendered == Some(kind) {
+                // Same shade — keep any existing animation intact
+            } else {
+                self.outgoing = None;
+                self.slide_started_at = None;
+                self.morph_slide_t = 1.0;
             }
             if self.phase == ShadeAnimPhase::Closing || self.phase == ShadeAnimPhase::Hidden {
                 self.phase = ShadeAnimPhase::Open;
@@ -301,8 +314,9 @@ impl TopShadeState {
         } else {
             self.open_spring.snap(0.0);
             self.opacity = 0.0;
+            self.outgoing = None;
             self.slide_started_at = None;
-            self.slide_x = 0.0;
+            self.morph_slide_t = 1.0;
             self.phase = ShadeAnimPhase::AwaitingConfigure;
             self.awaiting_surface_map = true;
             self.surface_opened_at = Some(now);
@@ -365,6 +379,7 @@ impl TopShadeState {
                     || (self.rendered == Some(ShadeKind::Media)
                         && self.media.is_animating(media_playing))
                     || (self.rendered == Some(ShadeKind::Calendar) && self.calendar.is_animating())
+                    || (self.rendered == Some(ShadeKind::QuickSettings) && self.qs.is_animating())
             }
         }
     }
@@ -397,6 +412,9 @@ impl TopShadeState {
                         self.calendar
                             .tick(now, dt, chrono::Local::now().date_naive(), scale);
                     }
+                    if self.rendered == Some(ShadeKind::QuickSettings) {
+                        self.qs.tick(now, scale);
+                    }
                 }
                 if let Some(t0) = self.fade_in_at {
                     let el_ms = now.saturating_duration_since(t0).as_secs_f32() * 1000.0;
@@ -408,12 +426,18 @@ impl TopShadeState {
                 }
                 if let Some(t0) = self.slide_started_at {
                     let el_ms = now.saturating_duration_since(t0).as_secs_f32() * 1000.0;
-                    let raw = (el_ms / SLIDE_SWITCH_MS).clamp(0.0, 1.0);
+                    let dur = if scale.reduce_motion {
+                        1.0
+                    } else {
+                        (SLIDE_SWITCH_MS / scale.speed.clamp(0.25, 4.0)).max(1.0)
+                    };
+                    let raw = (el_ms / dur).clamp(0.0, 1.0);
                     let eased = 1.0 - (1.0 - raw).powi(3);
-                    self.slide_x = self.slide_dir * 28.0 * (1.0 - eased);
+                    self.morph_slide_t = eased;
                     if raw >= 1.0 {
                         self.slide_started_at = None;
-                        self.slide_x = 0.0;
+                        self.outgoing = None;
+                        self.morph_slide_t = 1.0;
                     }
                 }
             }
@@ -433,6 +457,9 @@ impl TopShadeState {
                     self.phase = ShadeAnimPhase::Hidden;
                     self.close_started_at = None;
                     self.rendered = None;
+                    self.outgoing = None;
+                    self.slide_started_at = None;
+                    self.morph_slide_t = 1.0;
                     self.exclusive_kb = false;
                     self.opacity = 0.0;
                     self.close_t = 0.0;
@@ -469,20 +496,14 @@ pub struct TopShadeContext<'a> {
     pub motion_scale: MotionScale,
 }
 
-pub fn view<'a>(ctx: &TopShadeContext<'a>) -> Element<'a, ShadeMessage> {
-    let Some(kind) = ctx.state.rendered else {
-        return iced::widget::Space::new()
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    };
-
-    let fade_p = ctx.state.opacity.clamp(0.0, 1.0);
-    let faded_theme = ctx.theme.with_opacity(fade_p);
+fn build_shade_body<'a>(
+    kind: ShadeKind,
+    ctx: &TopShadeContext<'a>,
+    opacity: f32,
+) -> Element<'a, ShadeMessage> {
+    let faded_theme = ctx.theme.with_opacity(opacity.clamp(0.0, 1.0));
     let theme_ref = &faded_theme;
-    let is_media = kind == ShadeKind::Media;
-
-    let inner: Element<'a, ShadeMessage> = match kind {
+    match kind {
         ShadeKind::Keyboard => keyboard::view(ctx.compositor, theme_ref).map(ShadeMessage::Keyboard),
         ShadeKind::Calendar => calendar::view(
             &ctx.state.calendar,
@@ -497,7 +518,7 @@ pub fn view<'a>(ctx: &TopShadeContext<'a>) -> Element<'a, ShadeMessage> {
             ctx.media,
             ctx.icon_cache,
             theme_ref,
-            fade_p,
+            opacity.clamp(0.0, 1.0),
         )
         .map(ShadeMessage::Media),
         ShadeKind::MediaVolume => {
@@ -528,6 +549,38 @@ pub fn view<'a>(ctx: &TopShadeContext<'a>) -> Element<'a, ShadeMessage> {
             };
             quick_settings::view(&qs_ctx).map(ShadeMessage::Qs)
         }
+    }
+}
+
+pub fn view<'a>(ctx: &TopShadeContext<'a>) -> Element<'a, ShadeMessage> {
+    let Some(kind) = ctx.state.rendered else {
+        return iced::widget::Space::new()
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    };
+
+    let fade_p = ctx.state.opacity.clamp(0.0, 1.0);
+    let is_media = kind == ShadeKind::Media;
+    let in_morph = ctx.state.slide_started_at.is_some()
+        && ctx.state.outgoing.is_some_and(|o| o != kind)
+        && ctx.state.morph_slide_t < 1.0;
+
+    let inner: Element<'a, ShadeMessage> = if in_morph {
+        let t = ctx.state.morph_slide_t.clamp(0.0, 1.0);
+        let out_kind = ctx.state.outgoing.unwrap();
+        let in_op = fade_p * (0.35 + 0.65 * t);
+        let out_op = fade_p * (1.0 - 0.75 * t);
+        let incoming = build_shade_body(kind, ctx, in_op);
+        let outgoing = build_shade_body(out_kind, ctx, out_op);
+        Element::new(ShadeSlideStack {
+            outgoing,
+            incoming,
+            slide_t: t,
+            slide_dir: ctx.state.slide_dir,
+        })
+    } else {
+        build_shade_body(kind, ctx, fade_p)
     };
 
     let pad = if is_media {
@@ -596,6 +649,147 @@ pub fn view<'a>(ctx: &TopShadeContext<'a>) -> Element<'a, ShadeMessage> {
         fade_p,
         motion_scale: ctx.motion_scale,
     })
+}
+
+// ───────────────────── Cross-Shade Dual Horizontal Slide Stack ─────────────────────
+
+struct ShadeSlideStack<'a> {
+    outgoing: Element<'a, ShadeMessage>,
+    incoming: Element<'a, ShadeMessage>,
+    slide_t: f32,
+    slide_dir: f32,
+}
+
+impl<'a> Widget<ShadeMessage, iced::Theme, iced::Renderer> for ShadeSlideStack<'a> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.outgoing), Tree::new(&self.incoming)]
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(&mut [&mut self.outgoing, &mut self.incoming]);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.incoming.as_widget().size()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &Limits) -> Node {
+        let out_n = self
+            .outgoing
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits);
+        let in_n = self
+            .incoming
+            .as_widget_mut()
+            .layout(&mut tree.children[1], renderer, limits);
+        // Size strictly to incoming so MorphBox springs smoothly to the target shade's height!
+        Node::with_children(in_n.size(), vec![out_n, in_n])
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, ShadeMessage>,
+        viewport: &Rectangle,
+    ) {
+        if let Some(in_l) = layout.children().nth(1) {
+            self.incoming.as_widget_mut().update(
+                &mut tree.children[1],
+                event,
+                in_l,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        if let Some(in_l) = layout.children().nth(1) {
+            self.incoming.as_widget().mouse_interaction(
+                &tree.children[1],
+                in_l,
+                cursor,
+                viewport,
+                renderer,
+            )
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        if let Some(in_l) = layout.children().nth(1) {
+            self.incoming
+                .as_widget_mut()
+                .operate(&mut tree.children[1], in_l, renderer, operation);
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+
+        let mut ch = layout.children();
+        let out_l = ch.next().unwrap();
+        let in_l = ch.next().unwrap();
+        let w = layout.bounds().width.max(1.0);
+        let out_dx = -self.slide_dir * self.slide_t * w;
+        let in_dx = self.slide_dir * (1.0 - self.slide_t) * w;
+
+        // MorphBox already clips strictly to the animated card bounds, so both outgoing
+        // and incoming shades can use the full animated height without premature clipping.
+        renderer.with_transformation(Transformation::translate(out_dx, 0.0), |renderer| {
+            self.outgoing.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                out_l,
+                cursor,
+                viewport,
+            );
+        });
+        renderer.with_transformation(Transformation::translate(in_dx, 0.0), |renderer| {
+            self.incoming.as_widget().draw(
+                &tree.children[1],
+                renderer,
+                theme,
+                style,
+                in_l,
+                cursor,
+                viewport,
+            );
+        });
+    }
 }
 
 // ───────────────────── Custom ShadeHost Positioning & Glide Widget ─────────────────────

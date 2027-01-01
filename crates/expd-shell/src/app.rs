@@ -1260,7 +1260,7 @@ impl ShellApp {
                         if self.shade.qs.page == QsPage::Bluetooth {
                             self.stop_bt_discovery_if_needed();
                         }
-                        self.shade.qs.page = QsPage::Main;
+                        self.shade.qs.navigate(QsPage::Main);
                         let act = self.shade.sync_keyboard_mode();
                         return self.apply_shade_action(act);
                     }
@@ -1546,7 +1546,7 @@ impl ShellApp {
                     if self.shade.qs.page == QsPage::Bluetooth && page != QsPage::Bluetooth {
                         self.stop_bt_discovery_if_needed();
                     }
-                    self.shade.qs.page = page;
+                    self.shade.qs.navigate(page);
                     self.shade.qs.wifi_pw_target = None;
                     self.shade.qs.hotspot_form_open = false;
                     if page == QsPage::Edit {
@@ -1559,7 +1559,7 @@ impl ShellApp {
                     if self.shade.qs.page == QsPage::Bluetooth {
                         self.stop_bt_discovery_if_needed();
                     }
-                    self.shade.qs.page = QsPage::Main;
+                    self.shade.qs.navigate(QsPage::Main);
                     self.shade.qs.wifi_pw_target = None;
                     self.shade.qs.hotspot_form_open = false;
                     let act = self.shade.sync_keyboard_mode();

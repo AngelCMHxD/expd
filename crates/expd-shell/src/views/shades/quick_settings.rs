@@ -16,14 +16,23 @@ use expd_core::power_profiles::PowerProfileState;
 use expd_core::runtime::MemoryStats;
 use expd_core::upower::BatteryState;
 use expd_ui::icons::{IconName, vector_icon};
+use expd_ui::motion::MotionScale;
 use expd_ui::theme::{ExpdTheme, with_alpha};
 use expd_ui::widgets::{
     TileEditorItem, a17_slider, available_tile_button, compact_tile, m3_switch, smooth_pill_button,
     split_tile, tile_editor_grid, wide_tile,
 };
+use iced::advanced::layout::{Layout, Limits, Node};
+use iced::advanced::renderer;
+use iced::advanced::widget::{Operation, Tree, Widget};
+use iced::advanced::{Clipboard, Shell};
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
-use iced::{Alignment, Background, Border, Element, Length};
+use iced::{Alignment, Background, Border, Element, Event, Length, Rectangle, Size, Transformation, mouse};
 use std::collections::HashMap;
+use std::time::Instant;
+
+const QS_PAGE_SLIDE_MS: f32 = 210.0;
+const QS_PAGE_FADE_MS: f32 = 170.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QsPage {
@@ -124,9 +133,14 @@ struct EditSnapshot {
     selected: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct QsShadeState {
     pub page: QsPage,
+    // Subpage horizontal slide + fade (`210ms OutCubic`, `±28px -> 0`, `170ms OutQuad`)
+    page_slide_at: Option<Instant>,
+    page_slide_dir: f32,
+    pub page_slide_x: f32,
+    pub page_opacity: f32,
     // Wi-Fi password prompt
     pub wifi_pw_target: Option<(String, String)>, // (ap_path, ssid)
     pub wifi_pw_input: String,
@@ -144,7 +158,80 @@ pub struct QsShadeState {
     edit_undo: Vec<EditSnapshot>,
 }
 
+impl Default for QsShadeState {
+    fn default() -> Self {
+        Self {
+            page: QsPage::Main,
+            page_slide_at: None,
+            page_slide_dir: 1.0,
+            page_slide_x: 0.0,
+            page_opacity: 1.0,
+            wifi_pw_target: None,
+            wifi_pw_input: String::new(),
+            hotspot_form_open: false,
+            hotspot_ssid_input: String::new(),
+            hotspot_pass_input: String::new(),
+            hotspot_pass_revealed: false,
+            profiles_expanded: false,
+            edit_tiles: Vec::new(),
+            edit_spans: HashMap::new(),
+            edit_selected: None,
+            edit_undo: Vec::new(),
+        }
+    }
+}
+
 impl QsShadeState {
+    pub fn reset_page(&mut self, page: QsPage) {
+        self.page = page;
+        self.page_slide_at = None;
+        self.page_slide_x = 0.0;
+        self.page_opacity = 1.0;
+    }
+
+    pub fn navigate(&mut self, next: QsPage) {
+        if self.page == next {
+            return;
+        }
+        let dir = if next == QsPage::Main { -1.0 } else { 1.0 };
+        self.page = next;
+        self.page_slide_dir = dir;
+        self.page_slide_at = Some(Instant::now());
+        self.page_slide_x = dir * 28.0;
+        self.page_opacity = 0.0;
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.page_slide_at.is_some()
+    }
+
+    pub fn tick(&mut self, now: Instant, scale: MotionScale) {
+        if let Some(t0) = self.page_slide_at {
+            let ms = now.saturating_duration_since(t0).as_secs_f32() * 1000.0;
+            let s_dur = if scale.reduce_motion {
+                1.0
+            } else {
+                (QS_PAGE_SLIDE_MS / scale.speed.clamp(0.25, 4.0)).max(1.0)
+            };
+            let f_dur = if scale.reduce_motion {
+                1.0
+            } else {
+                (QS_PAGE_FADE_MS / scale.speed.clamp(0.25, 4.0)).max(1.0)
+            };
+            let s_raw = (ms / s_dur).clamp(0.0, 1.0);
+            let f_raw = (ms / f_dur).clamp(0.0, 1.0);
+            let s_eased = 1.0 - (1.0 - s_raw).powi(3);
+            let f_eased = 1.0 - (1.0 - f_raw) * (1.0 - f_raw);
+            self.page_slide_x = self.page_slide_dir * 28.0 * (1.0 - s_eased);
+            self.page_opacity = f_eased;
+            if s_raw >= 1.0 && f_raw >= 1.0 {
+                self.page_slide_at = None;
+                self.page_slide_x = 0.0;
+                self.page_opacity = 1.0;
+            }
+        }
+    }
+
     pub fn has_text_input(&self) -> bool {
         self.page == QsPage::Wifi && (self.wifi_pw_target.is_some() || self.hotspot_form_open)
     }
@@ -284,13 +371,163 @@ fn tile_meta(id: &str) -> Option<TileMeta> {
 }
 
 pub fn view<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
-    match ctx.state.page {
-        QsPage::Main => view_main(ctx),
-        QsPage::Wifi => view_wifi(ctx),
-        QsPage::Bluetooth => view_bluetooth(ctx),
-        QsPage::Audio => view_audio(ctx),
-        QsPage::NightLight => view_nightlight(ctx),
-        QsPage::Edit => view_edit_tiles(ctx),
+    let op = ctx.state.page_opacity.clamp(0.0, 1.0);
+    let faded;
+    let eff_ctx = if op < 0.995 {
+        faded = ctx.theme.with_opacity(op);
+        QsContext {
+            state: ctx.state,
+            cfg: ctx.cfg,
+            audio: ctx.audio,
+            backlight: ctx.backlight,
+            network: ctx.network,
+            bluetooth: ctx.bluetooth,
+            power: ctx.power,
+            battery: ctx.battery,
+            dnd: ctx.dnd,
+            memory: ctx.memory,
+            theme: &faded,
+        }
+    } else {
+        QsContext {
+            state: ctx.state,
+            cfg: ctx.cfg,
+            audio: ctx.audio,
+            backlight: ctx.backlight,
+            network: ctx.network,
+            bluetooth: ctx.bluetooth,
+            power: ctx.power,
+            battery: ctx.battery,
+            dnd: ctx.dnd,
+            memory: ctx.memory,
+            theme: ctx.theme,
+        }
+    };
+
+    let inner = match eff_ctx.state.page {
+        QsPage::Main => view_main(&eff_ctx),
+        QsPage::Wifi => view_wifi(&eff_ctx),
+        QsPage::Bluetooth => view_bluetooth(&eff_ctx),
+        QsPage::Audio => view_audio(&eff_ctx),
+        QsPage::NightLight => view_nightlight(&eff_ctx),
+        QsPage::Edit => view_edit_tiles(&eff_ctx),
+    };
+
+    if eff_ctx.state.page_slide_x.abs() > 0.15 {
+        Element::new(QsSlideClip {
+            child: inner,
+            dx: eff_ctx.state.page_slide_x,
+        })
+    } else {
+        inner
+    }
+}
+
+struct QsSlideClip<'a, Message> {
+    child: Element<'a, Message>,
+    dx: f32,
+}
+
+impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for QsSlideClip<'a, Message> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.child)]
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.child.as_widget().size()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &Limits) -> Node {
+        let node = self
+            .child
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits);
+        Node::with_children(node.size(), vec![node])
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.child.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout.children().next().unwrap(),
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.child.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout.children().next().unwrap(),
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.child.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout.children().next().unwrap(),
+            renderer,
+            operation,
+        );
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+
+        let ch_l = layout.children().next().unwrap();
+        renderer.with_transformation(Transformation::translate(self.dx, 0.0), |renderer| {
+            self.child.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                ch_l,
+                cursor,
+                viewport,
+            );
+        });
     }
 }
 
