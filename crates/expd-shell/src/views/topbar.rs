@@ -1146,6 +1146,128 @@ impl<Message> canvas::Program<Message> for SpectrumBgProgram {
     }
 }
 
+/// Renders a background layer (spectrum visualizer) strictly at the exact measured size of the
+/// foreground content so the visualizer NEVER expands the media pill beyond its natural text width.
+struct MediaPillBackdrop<'a, Message> {
+    background: Element<'a, Message>,
+    foreground: Element<'a, Message>,
+}
+
+impl<'a, Message> iced::advanced::Widget<Message, Theme, Renderer>
+    for MediaPillBackdrop<'a, Message>
+{
+    fn size(&self) -> Size<Length> {
+        self.foreground.as_widget().size()
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![
+            iced::advanced::widget::Tree::new(&self.background),
+            iced::advanced::widget::Tree::new(&self.foreground),
+        ]
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(&mut [&mut self.background, &mut self.foreground]);
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        let fg_node =
+            self.foreground
+                .as_widget_mut()
+                .layout(&mut tree.children[1], renderer, limits);
+        let sz = fg_node.size();
+        let bg_limits = iced::advanced::layout::Limits::new(sz, sz);
+        let bg_node =
+            self.background
+                .as_widget_mut()
+                .layout(&mut tree.children[0], renderer, &bg_limits);
+        iced::advanced::layout::Node::with_children(sz, vec![bg_node, fg_node])
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let mut children = layout.children();
+        let _bg_layout = children.next().unwrap();
+        let fg_layout = children.next().unwrap();
+        self.foreground.as_widget_mut().update(
+            &mut tree.children[1],
+            event,
+            fg_layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let fg_layout = layout.children().nth(1).unwrap();
+        self.foreground.as_widget().mouse_interaction(
+            &tree.children[1],
+            fg_layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let mut children = layout.children();
+        let bg_layout = children.next().unwrap();
+        let fg_layout = children.next().unwrap();
+        self.background.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            bg_layout,
+            cursor,
+            viewport,
+        );
+        self.foreground.as_widget().draw(
+            &tree.children[1],
+            renderer,
+            theme,
+            style,
+            fg_layout,
+            cursor,
+            viewport,
+        );
+    }
+}
+
 fn render_media<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>> {
     let bar = &ctx.cfg.bar;
     let has_media = !ctx.media.bus_name.is_empty() && !ctx.media.title.is_empty();
@@ -1157,6 +1279,7 @@ fn render_media<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage
     let media_open =
         ctx.active_shade == Some("media") || ctx.active_shade == Some("mediaVolume");
     let active_play_shift = bar.media_dynamic_color && ctx.media.is_playing;
+    let is_bright = media_open || active_play_shift;
     let pill_alpha = (bar.pill_opacity as f32).clamp(0.15, 1.0);
     let mut st = resolve_pill_style("media", "filled", media_open, 0.0, bar, ctx.theme);
     if !media_open {
@@ -1175,8 +1298,10 @@ fn render_media<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage
             );
             st.fg = if active_play_shift {
                 c.on_primary_container
-            } else {
+            } else if has_media {
                 c.on_surface
+            } else {
+                c.on_surface_variant
             };
             st.border = if active_play_shift {
                 with_alpha(c.primary, 0.35)
@@ -1196,7 +1321,8 @@ fn render_media<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage
         ctx.media.title.clone()
     };
 
-    // Exact v2 behavior: show player AppIcon normally, morph to Play/Pause on hover!
+    // Exact v2 `TopBarMediaPill.qml`: 18×18 left slot shows 15×15 player AppIcon (or album art
+    // fallback) at rest, and morphs into a solid circular Play/Pause button on hover!
     let show_play_btn = has_media && bar.media_show_play_controls && ctx.media_hovered;
     let leading: Element<'a, TopBarMessage> = if show_play_btn {
         let play_icon = if ctx.media.is_playing {
@@ -1204,12 +1330,30 @@ fn render_media<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage
         } else {
             IconName::Play
         };
+        let circle_bg = if is_bright {
+            if media_open { c.on_primary } else { c.primary }
+        } else {
+            c.on_surface
+        };
+        let circle_fg = if is_bright {
+            if media_open { c.primary } else { c.on_primary }
+        } else {
+            c.surface_container_low
+        };
         mouse_area(
-            container(vector_icon(play_icon, 13.0, fg))
+            container(vector_icon(play_icon, 10.5, circle_fg))
                 .width(Length::Fixed(18.0))
                 .height(Length::Fixed(18.0))
                 .center_x(Length::Fixed(18.0))
-                .center_y(Length::Fixed(18.0)),
+                .center_y(Length::Fixed(18.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(circle_bg)),
+                    border: Border {
+                        radius: 9.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
         )
         .on_press(TopBarMessage::MediaTogglePlay)
         .interaction(mouse::Interaction::Pointer)
@@ -1224,7 +1368,32 @@ fn render_media<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage
             .apps
             .icon_for_app_id(de)
             .unwrap_or_else(|| de.to_string());
-        container(render_small_app_icon(&icon_key, de, 16.0, fg, ctx.icon_cache))
+        let icon_el: Element<'a, TopBarMessage> = match ctx.icon_cache.borrow_mut().resolve(&icon_key)
+        {
+            ResolvedIcon::Svg(h) => svg(h)
+                .width(Length::Fixed(15.0))
+                .height(Length::Fixed(15.0))
+                .into(),
+            ResolvedIcon::Raster(h) => image(h)
+                .width(Length::Fixed(15.0))
+                .height(Length::Fixed(15.0))
+                .into(),
+            ResolvedIcon::Missing => {
+                if !ctx.media.local_art_path.is_empty()
+                    && std::path::Path::new(&ctx.media.local_art_path).is_file()
+                {
+                    image(image::Handle::from_path(&ctx.media.local_art_path))
+                        .width(Length::Fixed(16.0))
+                        .height(Length::Fixed(16.0))
+                        .content_fit(iced::ContentFit::Cover)
+                        .border_radius(8.0)
+                        .into()
+                } else {
+                    vector_icon(IconName::Music, 12.0, fg).into()
+                }
+            }
+        };
+        container(icon_el)
             .width(Length::Fixed(18.0))
             .height(Length::Fixed(18.0))
             .center_x(Length::Fixed(18.0))
@@ -1236,15 +1405,26 @@ fn render_media<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage
         leading,
         MarqueeText::new(
             text(label)
-                .size(11.5)
-                .font(ctx.theme.font_sans_medium)
+                .size(11.0)
+                .font(ctx.theme.font_sans_semibold)
                 .color(fg),
-            (max_w - 36.0).max(48.0),
+            (max_w - 38.0).max(48.0),
             ctx.media_hovered,
-        ),
+        )
+        .fade_color(st.bg),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
+
+    let fg_box = container(content_row)
+        .height(Length::Fixed(24.0))
+        .padding(iced::Padding {
+            top: 0.0,
+            bottom: 0.0,
+            left: 4.0,
+            right: 10.0,
+        })
+        .center_y(Length::Fixed(24.0));
 
     let viz_op = ctx.anim.media_viz_opacity.value().clamp(0.0, 1.0);
     let inner: Element<'a, TopBarMessage> = if viz_op > 0.01 {
@@ -1253,35 +1433,18 @@ fn render_media<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage
         } else {
             with_alpha(c.primary, 0.28 * viz_op)
         };
-        stack![
-            Canvas::new(SpectrumBgProgram {
+        Element::new(MediaPillBackdrop {
+            background: Canvas::new(SpectrumBgProgram {
                 bands: *ctx.spectrum,
                 color: bar_col,
             })
             .width(Length::Fill)
-            .height(Length::Fixed(24.0)),
-            container(content_row)
-                .height(Length::Fixed(24.0))
-                .padding(iced::Padding {
-                    top: 0.0,
-                    bottom: 0.0,
-                    left: 4.0,
-                    right: 10.0,
-                })
-                .center_y(Length::Fixed(24.0)),
-        ]
-        .into()
+            .height(Length::Fill)
+            .into(),
+            foreground: fg_box.into(),
+        })
     } else {
-        container(content_row)
-            .height(Length::Fixed(24.0))
-            .padding(iced::Padding {
-                top: 0.0,
-                bottom: 0.0,
-                left: 4.0,
-                right: 10.0,
-            })
-            .center_y(Length::Fixed(24.0))
-            .into()
+        fg_box.into()
     };
 
     let pill_box = container(inner)
