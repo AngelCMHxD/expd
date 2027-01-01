@@ -11,7 +11,7 @@ use crate::platform::{
 };
 use crate::views::osd::{OsdPayload, OsdState};
 use crate::views::toasts::{ToastMessage, ToastsState};
-use crate::views::tooltip::TooltipState;
+use crate::views::tooltip::{TooltipState, TooltipSurfaceAction};
 use crate::views::topbar::{self, TopBarAnimState, TopBarContext, TopBarMessage};
 use crate::views::wallpaper::{DecodedWallpaper, WallpaperController, decode_wallpaper_blocking};
 use expd_core::audio::AudioState;
@@ -44,6 +44,7 @@ use tracing::info;
 pub enum Message {
     // Platform & clock
     OutputEvent(PlatformOutputEvent),
+    WindowOpened(window::Id),
     FrameTick(Instant),
     ClockTick,
     OverlayTimerTick,
@@ -77,6 +78,7 @@ pub enum Message {
 #[derive(Debug, Clone)]
 struct OutputSurfaces {
     name: String,
+    handle: crate::platform::wayland::OutputHandle,
     topbar_id: window::Id,
     wallpaper_id: Option<window::Id>,
 }
@@ -259,10 +261,62 @@ impl ShellApp {
             || self.topbar_anim.is_animating()
             || self.osd.is_animating()
             || self.toasts.is_animating()
+            || self.tooltip.is_animating()
             || (!self.core.side_by_side
                 && self
                     .wallpaper
                     .is_animating(self.wallpaper_state.animate, self.is_wallpaper_paused()))
+    }
+
+    fn apply_tooltip_action(&mut self, action: TooltipSurfaceAction) -> Task<Message> {
+        match action {
+            TooltipSurfaceAction::None => Task::none(),
+            TooltipSurfaceAction::Close(id) => PlatformSurface::close_layer(id),
+            TooltipSurfaceAction::Open {
+                output_key,
+                from_bottom,
+            } => {
+                let id = window::Id::unique();
+                self.tooltip.surface_id = Some(id);
+                let floating = self.cfg.bar.bg_style == "floating";
+                let bar_h = self.cfg.bar.height.clamp(26, 64) as i32 + if floating { 8 } else { 0 };
+                let sbs_extra = if self.core.side_by_side && from_bottom {
+                    8
+                } else {
+                    0
+                };
+                let output = output_key
+                    .and_then(|k| self.outputs.get(&k))
+                    .map(|o| OutputTarget::Output(o.handle.clone()))
+                    .unwrap_or(OutputTarget::Active);
+                PlatformSurface::open_layer(LayerSurfaceSpec {
+                    id,
+                    namespace: "expd-tooltip".into(),
+                    layer: SurfaceLayer::Overlay,
+                    output,
+                    anchors: EdgeAnchors {
+                        top: !from_bottom,
+                        bottom: from_bottom,
+                        left: true,
+                        right: true,
+                    },
+                    size: Some((None, Some(52))),
+                    exclusive_zone: -1,
+                    margins: SurfaceMargins {
+                        top: if from_bottom { 0 } else { bar_h + 4 },
+                        right: 0,
+                        bottom: if from_bottom {
+                            bar_h + 4 + sbs_extra
+                        } else {
+                            0
+                        },
+                        left: 0,
+                    },
+                    keyboard: KeyboardFocus::None,
+                    input_zones: Some(Vec::new()),
+                })
+            }
+        }
     }
 
     fn trigger_osd(&mut self, payload: OsdPayload) -> Task<Message> {
@@ -355,7 +409,7 @@ impl ShellApp {
                         let wp_id = window::Id::unique();
                         tasks.push(open_wallpaper_task(
                             wp_id,
-                            OutputTarget::Output(handle),
+                            OutputTarget::Output(handle.clone()),
                         ));
                         Some(wp_id)
                     } else {
@@ -366,6 +420,7 @@ impl ShellApp {
                         key,
                         OutputSurfaces {
                             name,
+                            handle,
                             topbar_id: bar_id,
                             wallpaper_id,
                         },
@@ -389,6 +444,13 @@ impl ShellApp {
                     Task::none()
                 }
             },
+
+            Message::WindowOpened(id) => {
+                if self.tooltip.surface_id == Some(id) {
+                    self.tooltip.on_surface_opened();
+                }
+                Task::none()
+            }
 
             Message::FrameTick(now) => {
                 let dt = self
@@ -415,6 +477,8 @@ impl ShellApp {
                 if let Some(closed_toasts) = self.toasts.tick(now, dt, scale) {
                     tasks.push(PlatformSurface::close_layer(closed_toasts));
                 }
+                let tip_act = self.tooltip.tick(now, dt, scale);
+                tasks.push(self.apply_tooltip_action(tip_act));
                 if !self.has_active_animations() {
                     self.last_frame_at = None;
                 }
@@ -431,6 +495,8 @@ impl ShellApp {
                 if let Some(closed_toasts) = self.toasts.tick(now, 0.0, scale) {
                     tasks.push(PlatformSurface::close_layer(closed_toasts));
                 }
+                let tip_act = self.tooltip.tick(now, 0.0, scale);
+                tasks.push(self.apply_tooltip_action(tip_act));
                 Task::batch(tasks)
             }
 
@@ -695,9 +761,7 @@ impl ShellApp {
                 }
                 TopBarMessage::CloseOverlays => {
                     self.active_shade = None;
-                    if let Some(tip_id) = self.tooltip.hide() {
-                        return PlatformSurface::close_layer(tip_id);
-                    }
+                    self.tooltip.hide(true);
                     Task::none()
                 }
                 TopBarMessage::FocusWorkspace { index, output } => {
@@ -758,6 +822,7 @@ impl ShellApp {
                     service,
                     object_path,
                 } => {
+                    self.tooltip.hide(true);
                     self.core.dispatch(CoreCommand::TrayActivate {
                         service,
                         object_path,
@@ -765,6 +830,7 @@ impl ShellApp {
                     Task::none()
                 }
                 TopBarMessage::TrayMenu { service, menu_path } => {
+                    self.tooltip.hide(true);
                     self.core
                         .dispatch(CoreCommand::TrayFetchMenu { service, menu_path });
                     Task::none()
@@ -773,46 +839,23 @@ impl ShellApp {
                     self.topbar_anim.set_hovered_pill(pill);
                     Task::none()
                 }
-                TopBarMessage::TrayHover(entry) => {
-                    match entry {
-                        Some((key, label)) => {
-                            self.topbar_anim.set_hovered_tray(Some(key));
-                            if self.tooltip.show(label) {
-                                let id = window::Id::unique();
-                                self.tooltip.surface_id = Some(id);
-                                let bar_h = self.cfg.bar.height as i32;
-                                let bottom_bar =
-                                    self.core.side_by_side || self.cfg.bar.position == "bottom";
-                                return PlatformSurface::open_layer(LayerSurfaceSpec {
-                                    id,
-                                    namespace: "expd-tooltip".into(),
-                                    layer: SurfaceLayer::Overlay,
-                                    output: OutputTarget::Active,
-                                    anchors: EdgeAnchors {
-                                        top: !bottom_bar,
-                                        bottom: bottom_bar,
-                                        left: false,
-                                        right: true,
-                                    },
-                                    size: Some((Some(240), Some(32))),
-                                    exclusive_zone: -1,
-                                    margins: SurfaceMargins {
-                                        top: if bottom_bar { 0 } else { bar_h + 6 },
-                                        right: 24,
-                                        bottom: if bottom_bar { bar_h + 6 } else { 0 },
-                                        left: 0,
-                                    },
-                                    keyboard: KeyboardFocus::None,
-                                    input_zones: Some(Vec::new()),
-                                });
-                            }
-                        }
-                        None => {
-                            self.topbar_anim.set_hovered_tray(None);
-                            if let Some(tip_id) = self.tooltip.hide() {
-                                return PlatformSurface::close_layer(tip_id);
-                            }
-                        }
+                TopBarMessage::TrayEnter {
+                    key,
+                    label,
+                    anchor_x,
+                    output_key,
+                } => {
+                    self.topbar_anim.set_hovered_tray(Some(key));
+                    let bottom_bar = self.core.side_by_side || self.cfg.bar.position == "bottom";
+                    self.tooltip.show(label, anchor_x, bottom_bar, output_key);
+                    Task::none()
+                }
+                TopBarMessage::TrayExit(key) => {
+                    // Only clear if this exiting icon is still the active hovered tray icon
+                    // (prevents right-to-left Enter(B)+Exit(A) order from killing B's tooltip).
+                    if self.topbar_anim.hovered_tray.as_deref() == Some(key.as_str()) {
+                        self.topbar_anim.set_hovered_tray(None);
+                        self.tooltip.hide(false);
                     }
                     Task::none()
                 }
@@ -883,28 +926,34 @@ impl ShellApp {
             return self.toasts.view(ui_theme).map(Message::Toast);
         }
         if self.tooltip.surface_id == Some(id) {
-            return self.tooltip.view(ui_theme);
+            return self.tooltip.view(ui_theme, self.motion_scale());
         }
 
         // Check per-output surfaces
-        for out in self.outputs.values() {
+        for (&key, out) in &self.outputs {
             if out.wallpaper_id == Some(id) {
                 return self.wallpaper.view(ui_theme.colors.surface);
             }
             if out.topbar_id == id {
-                return self.view_topbar(&out.name, ui_theme);
+                return self.view_topbar(Some(key), &out.name, ui_theme);
             }
         }
 
         if self.fallback_topbar_id == Some(id) {
-            return self.view_topbar("", ui_theme);
+            return self.view_topbar(None, "", ui_theme);
         }
 
         container(iced::widget::Space::new()).into()
     }
 
-    fn view_topbar<'a>(&'a self, output_name: &'a str, ui_theme: &'a ExpdTheme) -> Element<'a, Message> {
+    fn view_topbar<'a>(
+        &'a self,
+        output_key: Option<u32>,
+        output_name: &'a str,
+        ui_theme: &'a ExpdTheme,
+    ) -> Element<'a, Message> {
         let ctx = TopBarContext {
+            output_key,
             output_name,
             cfg: &self.cfg,
             theme: ui_theme,
@@ -952,16 +1001,22 @@ impl ShellApp {
             Subscription::run_with(CoreSub(15, Arc::clone(c)), memory_stream),
             Subscription::run_with(CoreSub(16, Arc::clone(c)), signal_stream),
             Subscription::run_with(self.cfg.bar.clock_show_seconds, clock_stream),
+            window::open_events().map(Message::WindowOpened),
         ];
 
-        // Wake overlay timer ONLY while an OSD or toast deadline is pending.
-        if self.osd.hide_deadline().is_some() || self.toasts.next_deadline().is_some() {
-            subs.push(iced::time::every(Duration::from_millis(120)).map(|_| Message::OverlayTimerTick));
+        // Wake overlay timer ONLY while an OSD, toast, or tooltip deadline is pending.
+        if self.osd.hide_deadline().is_some()
+            || self.toasts.next_deadline().is_some()
+            || self.tooltip.has_pending_timer()
+        {
+            subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::OverlayTimerTick));
         }
 
-        // Frame subscription ONLY while springs, theme morph, or animated wallpaper are active (0% idle CPU!).
+        // Frame driver ONLY while springs, theme morph, or animated wallpaper are active (0% idle CPU!).
+        // Using an 8ms timer avoids the `window::frames()` registration race on Wayland layer surfaces
+        // where the first redraw fires before the subscription attaches and animations stall.
         if self.has_active_animations() {
-            subs.push(window::frames().map(|(_id, now)| Message::FrameTick(now)));
+            subs.push(iced::time::every(Duration::from_millis(8)).map(Message::FrameTick));
         }
 
         Subscription::batch(subs)

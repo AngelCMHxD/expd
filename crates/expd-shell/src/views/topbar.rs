@@ -21,6 +21,7 @@ use expd_core::upower::BatteryState;
 use expd_ui::icons::{AppIconCache, IconName, ResolvedIcon, vector_icon};
 use expd_ui::motion::{EFFECTS_FAST, MotionScale, SPATIAL_DEFAULT, SPATIAL_FAST, Spring};
 use expd_ui::theme::{ExpdTheme, with_alpha};
+use expd_ui::transform::AnchorHover;
 use expd_ui::widgets::MarqueeText;
 use iced::gradient::Linear;
 use iced::widget::canvas::{self, Canvas, Geometry, Path};
@@ -45,7 +46,13 @@ pub enum TopBarMessage {
     TrayActivate { service: String, object_path: String },
     TrayMenu { service: String, menu_path: String },
     PillHover(Option<String>),
-    TrayHover(Option<(String, String)>),
+    TrayEnter {
+        key: String,
+        label: String,
+        anchor_x: f32,
+        output_key: Option<u32>,
+    },
+    TrayExit(String),
 }
 
 /// Live spring animation state for `TopBar` elements (0% idle CPU when settled).
@@ -59,6 +66,12 @@ pub struct TopBarAnimState {
     ws_width: HashMap<String, Spring>,
     /// Per-workspace smooth pill height in pixels (`6`/`8` dot -> `22`).
     ws_height: HashMap<String, Spring>,
+    /// Smooth outer workspace-container edge padding (`2.0` when edge pill active <-> `9.0`).
+    ws_pad_left: Spring,
+    ws_pad_right: Spring,
+    /// Per-scratchpad smooth morph (`0.0` hidden icon <-> `1.0` visible pill) & width in pixels.
+    sp_morph: HashMap<String, Spring>,
+    sp_width: HashMap<String, Spring>,
     /// Gliding focus halo X position (in window slot units) per active workspace.
     focus_halo_x: HashMap<String, Spring>,
     /// Smooth hover opacity (`0.0..1.0`) per TopBar pill module.
@@ -78,6 +91,10 @@ impl Default for TopBarAnimState {
             ws_morph: HashMap::new(),
             ws_width: HashMap::new(),
             ws_height: HashMap::new(),
+            ws_pad_left: Spring::new(9.0, SPATIAL_DEFAULT),
+            ws_pad_right: Spring::new(9.0, SPATIAL_DEFAULT),
+            sp_morph: HashMap::new(),
+            sp_width: HashMap::new(),
             focus_halo_x: HashMap::new(),
             pill_hover: HashMap::new(),
             tray_hover: HashMap::new(),
@@ -187,18 +204,22 @@ impl TopBarAnimState {
             let target_w = if is_active { active_w } else { dot_sz };
             let target_h = if is_active { 22.0 } else { dot_sz };
 
+            let init_t = if snap_initial { target_t } else { 0.0 };
+            let init_w = if snap_initial { target_w } else { dot_sz };
+            let init_h = if snap_initial { target_h } else { dot_sz };
+
             let entry = self
                 .ws_morph
                 .entry(ws.id.clone())
-                .or_insert_with(|| Spring::new_normalized(target_t, SPATIAL_DEFAULT));
+                .or_insert_with(|| Spring::new_normalized(init_t, SPATIAL_DEFAULT));
             let w_entry = self
                 .ws_width
                 .entry(ws.id.clone())
-                .or_insert_with(|| Spring::new(target_w, SPATIAL_DEFAULT));
+                .or_insert_with(|| Spring::new(init_w, SPATIAL_DEFAULT));
             let h_entry = self
                 .ws_height
                 .entry(ws.id.clone())
-                .or_insert_with(|| Spring::new(target_h, SPATIAL_DEFAULT));
+                .or_insert_with(|| Spring::new(init_h, SPATIAL_DEFAULT));
             if snap_initial {
                 entry.snap(target_t);
                 w_entry.snap(target_w);
@@ -228,15 +249,67 @@ impl TopBarAnimState {
         self.ws_width.retain(|k, _| live_ids.contains(k));
         self.ws_height.retain(|k, _| live_ids.contains(k));
         self.focus_halo_x.retain(|k, _| live_ids.contains(k));
+
+        // Sync scratchpad pill morph & pixel-width springs (exact v2.1.0 TopBarCenterPill parity).
+        let pads = compositor.scratchpads();
+        let mut live_pads = std::collections::HashSet::with_capacity(pads.len());
+        for sp in &pads {
+            live_pads.insert(sp.name.clone());
+            let target_t = if sp.visible { 1.0 } else { 0.0 };
+            let expanded_w = scratchpad_expanded_width(&sp.name);
+            let target_w = if sp.visible { expanded_w } else { 22.0 };
+            let init_t = if snap_initial { target_t } else { 0.0 };
+            let init_w = if snap_initial { target_w } else { 22.0 };
+
+            let m_entry = self
+                .sp_morph
+                .entry(sp.name.clone())
+                .or_insert_with(|| Spring::new_normalized(init_t, EFFECTS_FAST));
+            let w_entry = self
+                .sp_width
+                .entry(sp.name.clone())
+                .or_insert_with(|| Spring::new(init_w, SPATIAL_DEFAULT));
+            if snap_initial {
+                m_entry.snap(target_t);
+                w_entry.snap(target_w);
+            } else {
+                m_entry.set_target(target_t);
+                w_entry.set_target(target_w);
+            }
+        }
+        self.sp_morph.retain(|k, _| live_pads.contains(k));
+        self.sp_width.retain(|k, _| live_pads.contains(k));
+
+        // Sync workspace container left/right edge padding springs (`2px` vs `9px`).
+        let mut sorted_ws: Vec<_> = compositor.workspaces.iter().collect();
+        sorted_ws.sort_by_key(|w| w.index);
+        let first_active = sorted_ws.first().is_some_and(|w| w.active || w.focused);
+        let last_edge_active = pads
+            .last()
+            .map(|s| s.visible)
+            .unwrap_or_else(|| sorted_ws.last().is_some_and(|w| w.active || w.focused));
+        let target_pl = if first_active { 2.0 } else { 9.0 };
+        let target_pr = if last_edge_active { 2.0 } else { 9.0 };
+        if snap_initial {
+            self.ws_pad_left.snap(target_pl);
+            self.ws_pad_right.snap(target_pr);
+        } else {
+            self.ws_pad_left.set_target(target_pl);
+            self.ws_pad_right.set_target(target_pr);
+        }
     }
 
     pub fn is_animating(&self) -> bool {
         !self.bat_fill.is_settled()
             || !self.bat_bolt.is_settled()
             || !self.media_viz_opacity.is_settled()
+            || !self.ws_pad_left.is_settled()
+            || !self.ws_pad_right.is_settled()
             || self.ws_morph.values().any(|s| !s.is_settled())
             || self.ws_width.values().any(|s| !s.is_settled())
             || self.ws_height.values().any(|s| !s.is_settled())
+            || self.sp_morph.values().any(|s| !s.is_settled())
+            || self.sp_width.values().any(|s| !s.is_settled())
             || self.focus_halo_x.values().any(|s| !s.is_settled())
             || self.pill_hover.values().any(|s| !s.is_settled())
             || self.tray_hover.values().any(|s| !s.is_settled())
@@ -246,6 +319,8 @@ impl TopBarAnimState {
         self.bat_fill.step(dt, scale);
         self.bat_bolt.step(dt, scale);
         self.media_viz_opacity.step(dt, scale);
+        self.ws_pad_left.step(dt, scale);
+        self.ws_pad_right.step(dt, scale);
         for s in self.ws_morph.values_mut() {
             s.step(dt, scale);
         }
@@ -253,6 +328,12 @@ impl TopBarAnimState {
             s.step(dt, scale);
         }
         for s in self.ws_height.values_mut() {
+            s.step(dt, scale);
+        }
+        for s in self.sp_morph.values_mut() {
+            s.step(dt, scale);
+        }
+        for s in self.sp_width.values_mut() {
             s.step(dt, scale);
         }
         for s in self.focus_halo_x.values_mut() {
@@ -293,6 +374,32 @@ impl TopBarAnimState {
         (w, h)
     }
 
+    pub fn sp_anim(&self, name: &str, visible: bool) -> (f32, f32) {
+        let t = self
+            .sp_morph
+            .get(name)
+            .map(|s| s.value().clamp(0.0, 1.0))
+            .unwrap_or(if visible { 1.0 } else { 0.0 });
+        let fallback_w = if visible {
+            scratchpad_expanded_width(name)
+        } else {
+            22.0
+        };
+        let w = self
+            .sp_width
+            .get(name)
+            .map(|s| s.value().max(22.0))
+            .unwrap_or(fallback_w);
+        (t, w)
+    }
+
+    pub fn ws_edge_pads(&self) -> (f32, f32) {
+        (
+            self.ws_pad_left.value().clamp(1.0, 12.0),
+            self.ws_pad_right.value().clamp(1.0, 12.0),
+        )
+    }
+
     pub fn halo_x(&self, ws_id: &str, fallback_idx: usize) -> f32 {
         self.focus_halo_x
             .get(ws_id)
@@ -301,7 +408,25 @@ impl TopBarAnimState {
     }
 }
 
+fn capitalize_name(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+fn scratchpad_expanded_width(name: &str) -> f32 {
+    if name.is_empty() {
+        return 22.0;
+    }
+    // 14px icon + 5px gap + ~6.6px per char (11px DemiBold Poppins) + 14px horizontal padding
+    let text_w = (name.chars().count() as f32) * 6.8 + 4.0;
+    (14.0 + 5.0 + text_w + 14.0).clamp(48.0, 140.0)
+}
+
 pub struct TopBarContext<'a> {
+    pub output_key: Option<u32>,
     pub output_name: &'a str,
     pub cfg: &'a ShellConfig,
     pub theme: &'a ExpdTheme,
@@ -480,17 +605,20 @@ pub fn view<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
     let center = build_section(&bar.top_bar_center);
     let right = build_section(&bar.top_bar_right);
 
-    let bar_row = row![
-        left,
-        Space::new().width(Length::Fill),
-        center,
-        Space::new().width(Length::Fill),
-        right,
+    let bar_row = stack![
+        row![left, Space::new().width(Length::Fill), right]
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([0.0, edge]),
+        container(center)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
     ]
-    .align_y(Alignment::Center)
     .width(Length::Fill)
-    .height(Length::Fill)
-    .padding([0.0, edge]);
+    .height(Length::Fill);
 
     let c = ctx.theme.colors;
     let bg_op = (bar.bg_opacity as f32).clamp(0.0, 1.0);
@@ -702,20 +830,12 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> 
         .collect();
     ws_list.sort_by_key(|w| w.index);
 
-    let first_active = ws_list
-        .first()
-        .is_some_and(|w| w.active || w.focused);
     let pads = if bar.ws_show_scratchpads {
         ctx.compositor.scratchpads()
     } else {
         Vec::new()
     };
-    let last_edge_active = pads
-        .last()
-        .map(|s| s.visible)
-        .unwrap_or_else(|| ws_list.last().is_some_and(|w| w.active || w.focused));
-    let pad_left = if first_active { 2.0 } else { 9.0 };
-    let pad_right = if last_edge_active { 2.0 } else { 9.0 };
+    let (pad_left, pad_right) = ctx.anim.ws_edge_pads();
 
     let mut items = row![].spacing(6).align_y(Alignment::Center);
 
@@ -873,43 +993,51 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> 
         );
         for sp in pads {
             let sp_name = sp.name.clone();
+            let display_name = capitalize_name(&sp.name);
             let icon_key = ctx
                 .apps
                 .icon_for_app_id(&sp.app_id)
                 .unwrap_or_else(|| sp.app_id.clone());
-            let chip_fg = if sp.visible {
-                c.on_primary_container
-            } else {
-                c.on_surface_variant
-            };
-            let chip_bg = if sp.visible {
-                c.primary_container
-            } else {
-                with_alpha(c.surface_container_highest, 0.65)
-            };
+            let (sp_t, sp_w) = ctx.anim.sp_anim(&sp.name, sp.visible);
+            let hover_key = format!("sp:{}", sp.name);
+            let hover_t = ctx.anim.pill_hover_t(&hover_key);
+
+            let chip_fg = expd_ui::theme::lerp_color(
+                c.on_surface_variant,
+                c.on_primary_container,
+                sp_t,
+            );
+            let rest_bg = with_alpha(c.surface_container_highest, 0.75 * hover_t * (1.0 - sp_t));
+            let active_bg = with_alpha(c.primary_container, sp_t);
+            let chip_bg = if sp_t > 0.02 { active_bg } else { rest_bg };
+
             let mut sp_row = row![render_small_app_icon(
                 &icon_key,
                 &sp.app_id,
-                13.0,
+                14.0,
                 chip_fg,
                 ctx.icon_cache
             )]
-            .spacing(4)
+            .spacing(5)
             .align_y(Alignment::Center);
-            if sp.visible {
+
+            if sp_t > 0.05 && !display_name.is_empty() {
                 sp_row = sp_row.push(
-                    text(sp.name.clone())
-                        .size(10.5)
-                        .font(ctx.theme.font_sans_medium)
-                        .color(chip_fg),
+                    text(display_name)
+                        .size(11.0)
+                        .font(ctx.theme.font_sans_semibold)
+                        .color(with_alpha(c.on_primary_container, sp_t)),
                 );
             }
+
             items = items.push(
                 mouse_area(
                     container(sp_row)
-                        .height(Length::Fixed(20.0))
-                        .padding([0.0, if sp.visible { 7.0 } else { 4.0 }])
-                        .center_y(Length::Fixed(20.0))
+                        .width(Length::Fixed(sp_w))
+                        .height(Length::Fixed(22.0))
+                        .clip(true)
+                        .center_x(Length::Fixed(sp_w))
+                        .center_y(Length::Fixed(22.0))
                         .style(move |_| container::Style {
                             background: Some(Background::Color(chip_bg)),
                             border: Border {
@@ -920,6 +1048,8 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> 
                         }),
                 )
                 .on_press(TopBarMessage::ToggleScratchpad(sp_name))
+                .on_enter(TopBarMessage::PillHover(Some(hover_key)))
+                .on_exit(TopBarMessage::PillHover(None))
                 .interaction(mouse::Interaction::Pointer),
             );
         }
@@ -1258,8 +1388,6 @@ fn render_tray<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>
                 service: svc,
                 object_path: obj,
             })
-            .on_enter(TopBarMessage::TrayHover(Some((key_owned, tip))))
-            .on_exit(TopBarMessage::TrayHover(None))
             .interaction(mouse::Interaction::Pointer);
 
         if !menu_path.is_empty() {
@@ -1268,7 +1396,18 @@ fn render_tray<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>
                 menu_path,
             });
         }
-        r = r.push(ma);
+        let output_key = ctx.output_key;
+        let exit_key = key_owned.clone();
+        r = r.push(AnchorHover::new(
+            ma,
+            move |ax| TopBarMessage::TrayEnter {
+                key: key_owned.clone(),
+                label: tip.clone(),
+                anchor_x: ax,
+                output_key,
+            },
+            TopBarMessage::TrayExit(exit_key),
+        ));
     }
 
     if st.is_surface_none {
@@ -1312,41 +1451,98 @@ fn render_keyboard<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMess
     )
 }
 
+/// Exact port of `v2.1.0` `VectorIcon.qml`'s `drawBell` (`16x16`, `viewBox="-8 -8 16 16"`):
+/// - Translucent bell fill + `1.32px` rounded stroke + top knob + bottom clapper arc
+/// - Cutout `<mask>` punching a `3.1px` radius ring for the unread dot at `(4.3, -4.3)` (`r=2.2`)
+/// - Cutout `<mask>` punching a `2.8px` diagonal slash when Do Not Disturb is active
+fn render_bell_svg<'a>(
+    fg: Color,
+    accent: Color,
+    dnd: bool,
+    unread: bool,
+) -> Element<'a, TopBarMessage> {
+    let fg_hex = svg_hex(fg);
+    let acc_hex = svg_hex(accent);
+    let bell_op = if dnd { 0.56 } else { 0.92 } * fg.a;
+    let fill_op = if dnd { 0.14 } else { 0.24 } * fg.a;
+
+    // Exact path from `VectorIcon.qml::drawBell` (`arc(0,-1.35,3.65,PI,0)` + cubic beziers).
+    let bell_path =
+        "M -3.65 -1.35 A 3.65 3.65 0 0 1 3.65 -1.35 C 3.65 1.0 4.35 2.05 5.15 2.95 L -5.15 2.95 C -4.35 2.05 -3.65 1.0 -3.65 -1.35 Z";
+    // Clapper arc: center (0, 3.35), r = 1.45, angles 0.15 rad to PI - 0.15 rad.
+    let clapper_path = "M 1.43 3.57 A 1.45 1.45 0 0 1 -1.43 3.57";
+
+    let (mask_cutout, overlay) = if dnd {
+        (
+            r#"<line x1="-5.2" y1="-4.9" x2="5.2" y2="4.9" stroke="black" stroke-width="2.8" stroke-linecap="round"/>"#
+                .to_string(),
+            format!(
+                r#"<line x1="-5.2" y1="-4.9" x2="5.2" y2="4.9" stroke="{fg}" stroke-opacity="{op:.3}" stroke-width="1.38" stroke-linecap="round"/>"#,
+                fg = fg_hex,
+                op = 0.90 * fg.a,
+            ),
+        )
+    } else if unread {
+        (
+            r#"<circle cx="4.3" cy="-4.3" r="3.1" fill="black"/>"#.to_string(),
+            format!(
+                r#"<circle cx="4.3" cy="-4.3" r="2.2" fill="{acc}" fill-opacity="{op:.3}"/>"#,
+                acc = acc_hex,
+                op = 0.98 * accent.a,
+            ),
+        )
+    } else {
+        (String::new(), String::new())
+    };
+
+    let markup = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 16 16" width="16" height="16"><defs><mask id="bm" maskUnits="userSpaceOnUse" x="-8" y="-8" width="16" height="16"><rect x="-8" y="-8" width="16" height="16" fill="white"/>{cutout}</mask></defs><g mask="url(#bm)"><path d="{bell}" fill="{fg}" fill-opacity="{fop:.3}"/><path d="{bell}" fill="none" stroke="{fg}" stroke-opacity="{bop:.3}" stroke-width="1.32" stroke-linecap="round" stroke-linejoin="round"/><circle cx="0" cy="-5.35" r="0.85" fill="{fg}" fill-opacity="{bop:.3}"/><path d="{clapper}" fill="none" stroke="{fg}" stroke-opacity="{bop:.3}" stroke-width="1.32" stroke-linecap="round"/></g>{overlay}</svg>"#,
+        cutout = mask_cutout,
+        bell = bell_path,
+        clapper = clapper_path,
+        fg = fg_hex,
+        fop = fill_op,
+        bop = bell_op,
+        overlay = overlay,
+    );
+
+    svg(svg::Handle::from_memory(markup.into_bytes()))
+        .width(Length::Fixed(16.0))
+        .height(Length::Fixed(16.0))
+        .into()
+}
+
 fn render_notifications<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>> {
     let bar = &ctx.cfg.bar;
-    if bar.notif_hide_when_empty && ctx.notif_count == 0 && !ctx.dnd {
+    let active = ctx.active_shade == Some("notifications");
+    if bar.notif_hide_when_empty && ctx.notif_count == 0 && !ctx.dnd && !active {
         return None;
     }
-    let active = ctx.active_shade == Some("notifications");
     let hover_t = ctx.anim.pill_hover_t("notifications");
     let st = resolve_pill_style("notifications", "none", active, hover_t, bar, ctx.theme);
     let fg = st.fg;
     let c = ctx.theme.colors;
-    let icon = if ctx.dnd {
-        IconName::BellOff
-    } else {
-        IconName::Bell
-    };
+    let accent = if active { fg } else { c.primary };
+    let unread = bar.notif_show_badge && ctx.notif_count > 0;
+    let radius = st.radius.min(12.0);
 
-    let mut r = row![vector_icon(icon, 15.0, fg)]
-        .spacing(4)
-        .align_y(Alignment::Center);
-    if bar.notif_show_badge && ctx.notif_count > 0 && !ctx.dnd {
-        let dot_col = if active { c.on_primary } else { c.primary };
-        r = r.push(
-            container(Space::new().width(6.0).height(6.0)).style(move |_| container::Style {
-                background: Some(Background::Color(dot_col)),
-                border: Border {
-                    radius: 999.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
-        );
-    }
+    let pill = container(render_bell_svg(fg, accent, ctx.dnd, unread))
+        .width(Length::Fixed(24.0))
+        .height(Length::Fixed(24.0))
+        .center_x(Length::Fixed(24.0))
+        .center_y(Length::Fixed(24.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(st.bg)),
+            border: Border {
+                color: st.border,
+                width: st.border_width,
+                radius: radius.into(),
+            },
+            ..Default::default()
+        });
 
     Some(
-        mouse_area(bar_pill(r, st, 24.0, 6.0))
+        mouse_area(pill)
             .on_press(TopBarMessage::ToggleShade("notifications".into()))
             .on_enter(TopBarMessage::PillHover(Some("notifications".into())))
             .on_exit(TopBarMessage::PillHover(None))
