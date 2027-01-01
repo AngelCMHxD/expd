@@ -263,12 +263,16 @@ pub fn view<'a>(
 
     if !is_cur_month {
         let today_btn = button(
-            text("Today")
-                .size(11.0)
-                .font(theme.font_sans_semibold),
+            container(
+                text("Today")
+                    .size(11.0)
+                    .font(theme.font_sans_semibold),
+            )
+            .height(Length::Fill)
+            .center_y(Length::Fill),
         )
         .height(Length::Fixed(26.0))
-        .padding([4.0, 10.0])
+        .padding([0.0, 10.0])
         .style(move |_, status| {
             let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
@@ -447,10 +451,10 @@ pub fn view<'a>(
 
             let cell_btn = button(
                 container(cell_inner)
-                    .width(Length::Fixed(32.0))
-                    .height(Length::Fixed(32.0))
-                    .center_x(Length::Fixed(32.0))
-                    .center_y(Length::Fixed(32.0)),
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
             )
             .width(Length::Fill)
             .height(Length::Fixed(34.0))

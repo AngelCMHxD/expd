@@ -1940,9 +1940,13 @@ fn view_edit_tiles<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
         && st.edit_tiles.len() > 1
     {
         trailing.push(
-            button(text("Remove").size(11.0).font(ctx.theme.font_sans_semibold))
-                .height(Length::Fixed(30.0))
-                .padding([0.0, 12.0])
+            button(
+                container(text("Remove").size(11.0).font(ctx.theme.font_sans_semibold))
+                    .height(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .height(Length::Fixed(30.0))
+            .padding([0.0, 12.0])
                 .style(move |_, status| {
                     let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
                     button::Style {
@@ -2001,20 +2005,31 @@ fn view_edit_tiles<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
             };
             let inner: Element<'_, QsMessage> = if span <= 1 {
                 container(vector_icon(meta.icon, 18.0, fg))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
                     .center_x(Length::Fill)
                     .center_y(Length::Fill)
                     .into()
             } else {
-                row![
-                    vector_icon(meta.icon, 17.0, fg),
-                    text(meta.label)
-                        .size(11.5)
-                        .font(ctx.theme.font_sans_semibold)
-                        .color(fg)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
+                container(
+                    row![
+                        vector_icon(meta.icon, 17.0, fg),
+                        text(meta.label)
+                            .size(11.5)
+                            .font(ctx.theme.font_sans_semibold)
+                            .color(fg)
+                            .width(Length::Fill)
+                            .wrapping(text::Wrapping::Glyph)
+                            .ellipsize(iced::advanced::text::Ellipsize::End(
+                                iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+                            )),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_y(Length::Fill)
                 .into()
             };
 

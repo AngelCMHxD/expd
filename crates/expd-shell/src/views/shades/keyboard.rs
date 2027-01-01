@@ -142,28 +142,36 @@ pub fn view<'a>(
 
             let code = short_code_for(name);
             let row_btn = button(
-                row![
-                    container(
-                        text(code)
-                            .size(12.0)
-                            .font(theme.font_sans_semibold)
+                container(
+                    row![
+                        container(
+                            text(code)
+                                .size(12.0)
+                                .font(theme.font_sans_semibold)
+                                .color(fg)
+                        )
+                        .width(Length::Fixed(26.0))
+                        .center_x(Length::Fixed(26.0)),
+                        text(name.as_str())
+                            .size(14.0)
+                            .font(if is_active {
+                                theme.font_sans_medium
+                            } else {
+                                theme.font_sans_semibold
+                            })
                             .color(fg)
-                    )
-                    .width(Length::Fixed(26.0))
-                    .center_x(Length::Fixed(26.0)),
-                    text(name.as_str())
-                        .size(14.0)
-                        .font(if is_active {
-                            theme.font_sans_medium
-                        } else {
-                            theme.font_sans_semibold
-                        })
-                        .color(fg)
-                        .wrapping(text::Wrapping::None)
-                        .width(Length::Fill),
-                ]
-                .spacing(14)
-                .align_y(Alignment::Center),
+                            .wrapping(text::Wrapping::Glyph)
+                            .ellipsize(iced::advanced::text::Ellipsize::End(
+                                iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+                            ))
+                            .width(Length::Fill),
+                    ]
+                    .spacing(14)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_y(Length::Fill),
             )
             .width(Length::Fill)
             .height(Length::Fixed(54.0))

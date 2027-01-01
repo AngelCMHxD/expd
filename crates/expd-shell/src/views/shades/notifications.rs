@@ -797,9 +797,13 @@ pub fn view<'a>(
     if !notifications.is_empty() {
         footer = footer.push(
             button(
-                text("Clear all")
-                    .size(12.0)
-                    .font(theme.font_sans_semibold),
+                container(
+                    text("Clear all")
+                        .size(12.0)
+                        .font(theme.font_sans_semibold),
+                )
+                .height(Length::Fill)
+                .center_y(Length::Fill),
             )
             .height(Length::Fixed(34.0))
             .padding([0.0, 14.0])
