@@ -16,4 +16,4 @@ pub use media::{SparklePoint, SparkleRipple, SparkleWave, SquigglySeekBar, spark
 pub use slider::{A17Slider, a17_slider, m3e_slider};
 pub use surface::{SurfaceTone, badge, pill, section_header, surface_card};
 pub use switch::m3_switch;
-pub use tile::{compact_tile, split_tile, wide_tile};
+pub use tile::{compact_tile, smooth_pill_button, split_tile, wide_tile};

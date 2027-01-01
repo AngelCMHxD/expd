@@ -213,6 +213,36 @@ impl ExpdColors {
     pub fn focus_ring(&self) -> Color {
         self.primary
     }
+
+    /// Multiplies every palette color's alpha by `opacity` (`0.0..=1.0`) for smooth surface fades.
+    pub fn with_opacity(self, opacity: f32) -> Self {
+        let a = opacity.clamp(0.0, 1.0);
+        if a >= 0.999 {
+            return self;
+        }
+        let m = |c: Color| with_alpha(c, c.a * a);
+        Self {
+            dark_mode: self.dark_mode,
+            primary: m(self.primary),
+            on_primary: m(self.on_primary),
+            primary_container: m(self.primary_container),
+            on_primary_container: m(self.on_primary_container),
+            secondary: m(self.secondary),
+            secondary_container: m(self.secondary_container),
+            on_secondary_container: m(self.on_secondary_container),
+            tertiary: m(self.tertiary),
+            surface: m(self.surface),
+            surface_container_low: m(self.surface_container_low),
+            surface_container: m(self.surface_container),
+            surface_container_high: m(self.surface_container_high),
+            surface_container_highest: m(self.surface_container_highest),
+            on_surface: m(self.on_surface),
+            on_surface_variant: m(self.on_surface_variant),
+            outline: m(self.outline),
+            outline_variant: m(self.outline_variant),
+            error: m(self.error),
+        }
+    }
 }
 
 /// Complete theme object passed into `expd-ui` widgets and `iced` style closures.
@@ -256,6 +286,13 @@ impl ExpdTheme {
             "Poppins",
             "JetBrainsMono Nerd Font",
         )
+    }
+
+    /// Returns a copy of this theme with all color alphas scaled by `opacity` (`0.0..=1.0`).
+    pub fn with_opacity(&self, opacity: f32) -> Self {
+        let mut out = self.clone();
+        out.colors = out.colors.with_opacity(opacity);
+        out
     }
 
     /// Convert to a matching `iced::Theme` for built-in widgets that accept `&iced::Theme`.

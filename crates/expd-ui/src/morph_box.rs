@@ -309,15 +309,20 @@ where
     ) {
         let bounds = layout.bounds();
 
-        renderer.fill_quad(
-            Quad {
-                bounds,
-                border: self.border,
-                shadow: self.shadow,
-                ..Quad::default()
-            },
-            Background::Color(self.background),
-        );
+        if self.background.a > 0.001
+            || (self.border.width > 0.0 && self.border.color.a > 0.001)
+            || self.shadow.color.a > 0.001
+        {
+            renderer.fill_quad(
+                Quad {
+                    bounds,
+                    border: self.border,
+                    shadow: self.shadow,
+                    ..Quad::default()
+                },
+                Background::Color(self.background),
+            );
+        }
 
         let content_layout = layout.children().next().unwrap();
         let clip_rect = bounds.intersection(viewport).unwrap_or(bounds);
