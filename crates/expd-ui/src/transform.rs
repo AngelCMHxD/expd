@@ -159,6 +159,7 @@ pub struct AnchorHover<'a, Message, Theme = iced::Theme, Renderer = iced::Render
     content: Element<'a, Message, Theme, Renderer>,
     on_enter: Box<dyn Fn(f32) -> Message + 'a>,
     on_exit: Option<Message>,
+    on_right_press: Option<Box<dyn Fn(f32) -> Message + 'a>>,
 }
 
 #[derive(Default)]
@@ -176,7 +177,14 @@ impl<'a, Message, Theme, Renderer> AnchorHover<'a, Message, Theme, Renderer> {
             content: content.into(),
             on_enter: Box::new(on_enter),
             on_exit: Some(on_exit),
+            on_right_press: None,
         }
+    }
+
+    /// Optional right-click handler receiving the wrapped widget's exact horizontal center (`bounds.center_x()`).
+    pub fn on_right_press(mut self, handler: impl Fn(f32) -> Message + 'a) -> Self {
+        self.on_right_press = Some(Box::new(handler));
+        self
     }
 }
 
@@ -235,6 +243,17 @@ where
             shell,
             viewport,
         );
+
+        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) = event
+            && let Some(on_right) = &self.on_right_press
+        {
+            let bounds = layout.bounds();
+            if cursor.is_over(bounds) {
+                shell.publish(on_right(bounds.center_x()));
+                shell.capture_event();
+                return;
+            }
+        }
 
         if matches!(
             event,
