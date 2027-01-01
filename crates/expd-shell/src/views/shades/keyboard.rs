@@ -50,7 +50,7 @@ pub fn short_code_for(name: &str) -> String {
 
 pub fn view<'a>(
     compositor: &'a UmbrielState,
-    theme: &'a ExpdTheme,
+    theme: &ExpdTheme,
 ) -> Element<'a, KeyboardShadeMessage> {
     let c = theme.colors;
 

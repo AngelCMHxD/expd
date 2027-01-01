@@ -292,7 +292,7 @@ fn small_icon_circle<'a>(
 
 fn render_expanded_extras<'a>(
     n: &'a NotificationEntry,
-    theme: &'a ExpdTheme,
+    theme: &ExpdTheme,
 ) -> Option<Element<'a, NotificationsShadeMessage>> {
     let c = theme.colors;
     let attach_path = n.attachment_path.strip_prefix("file://").unwrap_or(&n.attachment_path);
@@ -370,7 +370,7 @@ pub fn view<'a>(
     notifications: &'a [NotificationEntry],
     dnd: bool,
     icon_cache: &RefCell<AppIconCache>,
-    theme: &'a ExpdTheme,
+    theme: &ExpdTheme,
 ) -> Element<'a, NotificationsShadeMessage> {
     let c = theme.colors;
     let groups = group_notifications(notifications);

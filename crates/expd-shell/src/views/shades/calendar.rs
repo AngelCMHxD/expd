@@ -228,7 +228,7 @@ pub fn view<'a>(
     calendar: &'a CalendarState,
     now_local: chrono::DateTime<Local>,
     use_24h: bool,
-    theme: &'a ExpdTheme,
+    theme: &ExpdTheme,
 ) -> Element<'a, CalendarShadeMessage> {
     let c = theme.colors;
     let today = now_local.date_naive();
@@ -676,7 +676,7 @@ pub fn view<'a>(
 
 fn view_composer<'a>(
     state: &'a CalendarShadeState,
-    theme: &'a ExpdTheme,
+    theme: &ExpdTheme,
 ) -> Element<'a, CalendarShadeMessage> {
     let c = theme.colors;
     let input_style = move |_t: &iced::Theme, status: text_input::Status| {

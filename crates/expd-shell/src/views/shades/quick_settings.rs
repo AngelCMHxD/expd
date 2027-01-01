@@ -17,7 +17,9 @@ use expd_core::runtime::MemoryStats;
 use expd_core::upower::BatteryState;
 use expd_ui::icons::{IconName, vector_icon};
 use expd_ui::theme::{ExpdTheme, with_alpha};
-use expd_ui::widgets::{a17_slider, compact_tile, m3_switch, split_tile, wide_tile};
+use expd_ui::widgets::{
+    a17_slider, compact_tile, m3_switch, smooth_pill_button, split_tile, wide_tile,
+};
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 use std::collections::HashMap;
@@ -197,7 +199,7 @@ impl QsShadeState {
     }
 }
 
-pub struct QsContext<'a> {
+pub struct QsContext<'a, 't> {
     pub state: &'a QsShadeState,
     pub cfg: &'a ShellConfig,
     pub audio: &'a AudioState,
@@ -208,7 +210,7 @@ pub struct QsContext<'a> {
     pub battery: &'a BatteryState,
     pub dnd: bool,
     pub memory: MemoryStats,
-    pub theme: &'a ExpdTheme,
+    pub theme: &'t ExpdTheme,
 }
 
 struct TileMeta {
@@ -286,7 +288,7 @@ fn tile_meta(id: &str) -> Option<TileMeta> {
     })
 }
 
-pub fn view<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
+pub fn view<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
     match ctx.state.page {
         QsPage::Main => view_main(ctx),
         QsPage::Wifi => view_wifi(ctx),
@@ -305,31 +307,15 @@ fn header_circle<'a>(
     msg: QsMessage,
 ) -> Element<'a, QsMessage> {
     let c = theme.colors;
-    button(
-        container(vector_icon(icon, 15.0, c.on_surface))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
+    smooth_pill_button(
+        vector_icon(icon, 17.0, c.on_surface),
+        Length::Fixed(32.0),
+        32.0,
+        0.0,
+        with_alpha(c.surface_container_highest, 0.0),
+        c.surface_container_highest,
+        msg,
     )
-    .width(Length::Fixed(32.0))
-    .height(Length::Fixed(32.0))
-    .padding(0)
-    .style(move |_, status| {
-        let bg = match status {
-            button::Status::Hovered | button::Status::Pressed => c.surface_container_highest,
-            _ => c.surface_container_high,
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: c.on_surface,
-            border: Border {
-                radius: 16.0.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    })
-    .on_press(msg)
-    .into()
 }
 
 fn slider_side_circle<'a>(
@@ -339,69 +325,51 @@ fn slider_side_circle<'a>(
     msg: QsMessage,
 ) -> Element<'a, QsMessage> {
     let c = theme.colors;
-    let fg = if active { c.on_primary } else { c.on_surface };
-    button(
-        container(vector_icon(icon, 16.0, fg))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
+    let fg = if active {
+        c.on_primary_container
+    } else {
+        c.on_surface
+    };
+    let bg_rest = if active {
+        c.primary_container
+    } else {
+        c.surface_container_high
+    };
+    let bg_hover = if active {
+        expd_ui::theme::lerp_color(c.primary_container, c.on_primary_container, 0.08)
+    } else {
+        c.surface_container_highest
+    };
+    smooth_pill_button(
+        vector_icon(icon, 16.0, fg),
+        Length::Fixed(34.0),
+        34.0,
+        0.0,
+        bg_rest,
+        bg_hover,
+        msg,
     )
-    .width(Length::Fixed(36.0))
-    .height(Length::Fixed(36.0))
-    .padding(0)
-    .style(move |_, status| {
-        let bg = if active {
-            c.primary
-        } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-            c.surface_container_highest
-        } else {
-            c.surface_container_high
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: fg,
-            border: Border {
-                radius: 18.0.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    })
-    .on_press(msg)
-    .into()
 }
 
-fn view_main<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
+fn view_main<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
     let c = ctx.theme.colors;
     let is_dark = ctx.cfg.appearance.dark_mode;
 
-    // 1. Header buttons row
-    let power_btn = button(
-        row![vector_icon(IconName::Power, 15.0, c.on_primary_container)]
-            .align_y(Alignment::Center),
-    )
-    .height(Length::Fixed(32.0))
-    .padding([0.0, 14.0])
-    .style(move |_, status| {
-        let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(Background::Color(if hov {
-                c.primary
-            } else {
-                c.primary_container
-            })),
-            text_color: if hov {
-                c.on_primary
-            } else {
-                c.on_primary_container
-            },
-            border: Border {
-                radius: 16.0.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    })
-    .on_press(QsMessage::OpenPowerSession);
+    // 1. Exact v2.1.0 header row: transparent circles fading smoothly on hover + Power chevron pill
+    let power_btn = smooth_pill_button(
+        row![
+            vector_icon(IconName::Power, 16.0, c.on_surface),
+            vector_icon(IconName::ChevronDown, 11.0, c.on_surface_variant),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+        Length::Shrink,
+        32.0,
+        7.0,
+        with_alpha(c.surface_container_highest, 0.0),
+        c.surface_container_highest,
+        QsMessage::OpenPowerSession,
+    );
 
     let header = row![
         header_circle(IconName::Wallpaper, ctx.theme, QsMessage::OpenWallpapers),
@@ -414,8 +382,8 @@ fn view_main<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
     .spacing(6)
     .align_y(Alignment::Center);
 
-    // 2. Brightness & Volume A17Sliders
-    let mut sliders_col = column![].spacing(8).width(Length::Fill);
+    // 2. Brightness & Volume A17Sliders (with exact v2.1.0 34×34 companion circles)
+    let mut sliders_col = column![].spacing(10).width(Length::Fill);
 
     if ctx.backlight.available && ctx.backlight.max_brightness > 0 {
         let br_val = (ctx.backlight.brightness as f32 / ctx.backlight.max_brightness as f32)
@@ -432,7 +400,7 @@ fn view_main<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
                 ),
                 slider_side_circle(
                     if is_dark { IconName::Moon } else { IconName::Sun },
-                    false,
+                    is_dark,
                     ctx.theme,
                     QsMessage::ToggleDarkMode,
                 ),
@@ -458,26 +426,26 @@ fn view_main<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
             ctx.theme,
             QsMessage::SetVolume,
         ),
-        slider_side_circle(
-            IconName::Sliders,
-            false,
-            ctx.theme,
-            QsMessage::Navigate(QsPage::Audio),
-        ),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
     if !(ctx.backlight.available && ctx.backlight.max_brightness > 0) {
         vol_row = vol_row.push(slider_side_circle(
             if is_dark { IconName::Moon } else { IconName::Sun },
-            false,
+            is_dark,
             ctx.theme,
             QsMessage::ToggleDarkMode,
         ));
     }
+    vol_row = vol_row.push(slider_side_circle(
+        IconName::Sliders,
+        false,
+        ctx.theme,
+        QsMessage::Navigate(QsPage::Audio),
+    ));
     sliders_col = sliders_col.push(vol_row);
 
-    // 3. 4-Column Dynamic Greedy-Packed Tile Grid
+    // 3. 4-Column Dynamic Greedy-Packed Tile Grid (exact v2.1.0 gap=10, rowH=58)
     let raw_tiles: Vec<&str> = if ctx.cfg.bar.qs_tiles.is_empty() {
         vec!["wifi", "bluetooth", "mic", "dnd", "ppd", "audio", "visualizer"]
     } else {
@@ -515,9 +483,9 @@ fn view_main<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
         rows_of_tiles.push(cur_row);
     }
 
-    let mut grid_col = column![].spacing(8).width(Length::Fill);
+    let mut grid_col = column![].spacing(10).width(Length::Fill);
     for tile_row in rows_of_tiles {
-        let mut r = row![].spacing(8).width(Length::Fill);
+        let mut r = row![].spacing(10).width(Length::Fill);
         let mut used = 0u8;
         for (id, span) in tile_row {
             used += span;
@@ -561,12 +529,12 @@ fn view_main<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
     }
 
     column![header, sliders_col, grid_col, footer]
-        .spacing(12)
+        .spacing(11)
         .width(Length::Fill)
         .into()
 }
 
-fn render_qs_tile<'a>(ctx: &QsContext<'a>, id: &str, span: u8) -> Element<'a, QsMessage> {
+fn render_qs_tile<'a>(ctx: &QsContext<'a, '_>, id: &str, span: u8) -> Element<'a, QsMessage> {
     let t = ctx.theme;
     match id {
         "wifi" => {
@@ -721,7 +689,7 @@ fn render_qs_tile<'a>(ctx: &QsContext<'a>, id: &str, span: u8) -> Element<'a, Qs
 
 fn subpage_header<'a>(
     title: &'static str,
-    theme: &'a ExpdTheme,
+    theme: &ExpdTheme,
     trailing: Vec<Element<'a, QsMessage>>,
 ) -> Element<'a, QsMessage> {
     let c = theme.colors;
@@ -767,7 +735,9 @@ fn subpage_header<'a>(
     r.into()
 }
 
-fn input_style(theme: &ExpdTheme) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
+fn input_style(
+    theme: &ExpdTheme,
+) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style + 'static {
     let c = theme.colors;
     move |_t, status| {
         let focused = matches!(status, text_input::Status::Focused { .. });
@@ -788,7 +758,7 @@ fn input_style(theme: &ExpdTheme) -> impl Fn(&iced::Theme, text_input::Status) -
 
 // ───────────────────── Wi-Fi / Ethernet Subpage ─────────────────────
 
-fn view_wifi<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
+fn view_wifi<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
     let c = ctx.theme.colors;
     let net = ctx.network;
     let hotspot_active = net.hotspot_active;
@@ -1222,7 +1192,11 @@ fn view_wifi<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
                                 .size(12.5)
                                 .font(ctx.theme.font_sans_semibold)
                                 .color(fg)
-                                .wrapping(text::Wrapping::None),
+                                .width(Length::Fill)
+                                .wrapping(text::Wrapping::Glyph)
+                                .ellipsize(iced::advanced::text::Ellipsize::End(
+                                    iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+                                )),
                             text(if is_connecting {
                                 "Connecting…"
                             } else if ap.active {
@@ -1292,7 +1266,7 @@ fn view_wifi<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
 
 // ───────────────────── Bluetooth Subpage ─────────────────────
 
-fn view_bluetooth<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
+fn view_bluetooth<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
     let c = ctx.theme.colors;
     let bt = ctx.bluetooth;
 
@@ -1405,7 +1379,11 @@ fn view_bluetooth<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
                             .size(12.5)
                             .font(ctx.theme.font_sans_semibold)
                             .color(fg)
-                            .wrapping(text::Wrapping::None),
+                            .width(Length::Fill)
+                            .wrapping(text::Wrapping::Glyph)
+                            .ellipsize(iced::advanced::text::Ellipsize::End(
+                                iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+                            )),
                             text(status_txt)
                                 .size(10.0)
                                 .color(with_alpha(fg, 0.75)),
@@ -1450,7 +1428,7 @@ fn view_bluetooth<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
 
 // ───────────────────── Audio / Sound & Mixer Subpage ─────────────────────
 
-fn view_audio<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
+fn view_audio<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
     let c = ctx.theme.colors;
     let audio = ctx.audio;
 
@@ -1528,7 +1506,10 @@ fn view_audio<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
                                 ctx.theme.font_sans
                             })
                             .color(fg)
-                            .wrapping(text::Wrapping::None)
+                            .wrapping(text::Wrapping::Glyph)
+                            .ellipsize(iced::advanced::text::Ellipsize::End(
+                                iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+                            ))
                             .width(Length::Fill),
                         if active {
                             Element::from(vector_icon(IconName::Check, 13.0, fg))
@@ -1629,7 +1610,10 @@ fn view_audio<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
                                 ctx.theme.font_sans
                             })
                             .color(fg)
-                            .wrapping(text::Wrapping::None)
+                            .wrapping(text::Wrapping::Glyph)
+                            .ellipsize(iced::advanced::text::Ellipsize::End(
+                                iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+                            ))
                             .width(Length::Fill),
                         if active {
                             Element::from(vector_icon(IconName::Check, 13.0, fg))
@@ -1691,7 +1675,10 @@ fn view_audio<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
                         .size(11.5)
                         .font(ctx.theme.font_sans_medium)
                         .color(c.on_surface)
-                        .wrapping(text::Wrapping::None)
+                        .wrapping(text::Wrapping::Glyph)
+                        .ellipsize(iced::advanced::text::Ellipsize::End(
+                            iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+                        ))
                         .width(Length::Fill),
                         text(if st.muted {
                             "Muted".to_string()
@@ -1800,7 +1787,10 @@ fn view_audio<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
                                 text(prof.description.as_str())
                                     .size(11.0)
                                     .color(fg)
-                                    .wrapping(text::Wrapping::None)
+                                    .wrapping(text::Wrapping::Glyph)
+                                    .ellipsize(iced::advanced::text::Ellipsize::End(
+                                        iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+                                    ))
                                     .width(Length::Fill),
                                 text(format!("{}out/{}in", prof.sinks, prof.sources))
                                     .size(9.5)
@@ -1851,7 +1841,7 @@ fn view_audio<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
 
 // ───────────────────── Night Light Subpage ─────────────────────
 
-fn view_nightlight<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
+fn view_nightlight<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
     let c = ctx.theme.colors;
     let enabled = ctx.cfg.night_light.enabled;
     let temp = ctx.cfg.night_light.temperature_k.clamp(2000, 6500);
@@ -1938,7 +1928,7 @@ fn view_nightlight<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
 
 // ───────────────────── Edit Tiles Subpage ─────────────────────
 
-fn view_edit_tiles<'a>(ctx: &QsContext<'a>) -> Element<'a, QsMessage> {
+fn view_edit_tiles<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
     let c = ctx.theme.colors;
     let st = ctx.state;
 

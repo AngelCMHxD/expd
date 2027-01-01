@@ -25,7 +25,7 @@ use expd_core::runtime::MemoryStats;
 use expd_core::umbriel::UmbrielState;
 use expd_core::upower::BatteryState;
 use expd_ui::icons::AppIconCache;
-use expd_ui::motion::{EFFECTS_FAST, MotionScale, SPATIAL_DEFAULT, SPATIAL_FAST, Spring};
+use expd_ui::motion::{MotionScale, SPATIAL_DEFAULT, Spring, SpringPreset};
 use expd_ui::theme::{ExpdTheme, with_alpha};
 use expd_ui::{MorphBox, UiInteractionEvent, emit_ui_interaction};
 use iced::advanced::layout::{Layout, Limits, Node};
@@ -90,6 +90,7 @@ impl ShadeKind {
 
 #[derive(Debug, Clone)]
 pub enum ShadeMessage {
+    SurfaceConfigured,
     BackdropClicked,
     Calendar(CalendarShadeMessage),
     Media(MediaShadeMessage),
@@ -112,6 +113,24 @@ pub enum ShadeSurfaceAction {
     },
 }
 
+/// Exact `v2.1.0` `TopMorphShade.qml` pop spring (`scale: 0.86 -> 1.0`, `y: -12 -> 0`).
+const SHADE_POP: SpringPreset = SpringPreset {
+    stiffness: 480.0,
+    damping: 23.5,
+};
+const OPEN_FADE_MS: f32 = 110.0;
+const CLOSE_FADE_MS: f32 = 120.0;
+const CLOSE_MOTION_MS: f32 = 130.0;
+const SLIDE_SWITCH_MS: f32 = 210.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShadeAnimPhase {
+    Hidden,
+    AwaitingConfigure,
+    Open,
+    Closing,
+}
+
 pub struct TopShadeState {
     pub surface_id: Option<window::Id>,
     pub active: Option<ShadeKind>,
@@ -119,12 +138,19 @@ pub struct TopShadeState {
     pub output_key: Option<u32>,
     pub media_volume_anchor_x: Option<f32>,
 
-    // Animations
+    // Animations (synced to exact first configured Wayland frame!)
+    phase: ShadeAnimPhase,
     pub awaiting_surface_map: bool,
     surface_opened_at: Option<Instant>,
-    pub open_spring: Spring,
-    pub fade_spring: Spring,
+    fade_in_at: Option<Instant>,
     close_started_at: Option<Instant>,
+    pub open_spring: Spring,
+    pub opacity: f32,
+    pub close_t: f32,
+    // Cross-shade horizontal slide (`210ms OutCubic`)
+    slide_started_at: Option<Instant>,
+    slide_dir: f32,
+    pub slide_x: f32,
     exclusive_kb: bool,
 
     // Per-shade sub-states
@@ -142,11 +168,17 @@ impl Default for TopShadeState {
             rendered: None,
             output_key: None,
             media_volume_anchor_x: None,
+            phase: ShadeAnimPhase::Hidden,
             awaiting_surface_map: false,
             surface_opened_at: None,
-            open_spring: Spring::new_normalized(0.0, SPATIAL_FAST),
-            fade_spring: Spring::new_normalized(0.0, EFFECTS_FAST),
+            fade_in_at: None,
             close_started_at: None,
+            open_spring: Spring::new_normalized(0.0, SHADE_POP),
+            opacity: 0.0,
+            close_t: 0.0,
+            slide_started_at: None,
+            slide_dir: 1.0,
+            slide_x: 0.0,
             exclusive_kb: false,
             qs: QsShadeState::default(),
             media: MediaShadeState::default(),
@@ -157,6 +189,16 @@ impl Default for TopShadeState {
 }
 
 impl TopShadeState {
+    fn shade_order(kind: ShadeKind) -> i32 {
+        match kind {
+            ShadeKind::Calendar => 0,
+            ShadeKind::Media | ShadeKind::MediaVolume => 1,
+            ShadeKind::Keyboard => 2,
+            ShadeKind::Notifications => 3,
+            ShadeKind::QuickSettings => 4,
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.active.is_some()
     }
@@ -209,7 +251,10 @@ impl TopShadeState {
         output_key: Option<u32>,
         cfg: &ShellConfig,
     ) -> ShadeSurfaceAction {
+        let now = Instant::now();
+        let prev_rendered = self.rendered;
         self.close_started_at = None;
+        self.close_t = 0.0;
         self.media_volume_anchor_x = anchor_x;
         self.output_key = output_key;
 
@@ -235,15 +280,33 @@ impl TopShadeState {
         emit_ui_interaction(UiInteractionEvent::PanelOpen);
 
         if was_mapped {
-            self.awaiting_surface_map = false;
-            self.open_spring.set_target(1.0);
-            self.fade_spring.set_target(1.0);
+            if let Some(prev) = prev_rendered
+                && prev != kind
+                && self.phase == ShadeAnimPhase::Open
+            {
+                self.slide_dir = if Self::shade_order(kind) >= Self::shade_order(prev) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                self.slide_started_at = Some(now);
+                self.slide_x = self.slide_dir * 28.0;
+            }
+            if self.phase == ShadeAnimPhase::Closing || self.phase == ShadeAnimPhase::Hidden {
+                self.phase = ShadeAnimPhase::Open;
+                self.fade_in_at = Some(now);
+                self.open_spring.set_target(1.0);
+            }
             self.sync_keyboard_mode()
         } else {
             self.open_spring.snap(0.0);
-            self.fade_spring.snap(0.0);
+            self.opacity = 0.0;
+            self.slide_started_at = None;
+            self.slide_x = 0.0;
+            self.phase = ShadeAnimPhase::AwaitingConfigure;
             self.awaiting_surface_map = true;
-            self.surface_opened_at = Some(Instant::now());
+            self.surface_opened_at = Some(now);
+            self.fade_in_at = None;
             self.exclusive_kb = self.needs_exclusive_keyboard();
             ShadeSurfaceAction::Open {
                 output_key,
@@ -252,11 +315,18 @@ impl TopShadeState {
         }
     }
 
-    pub fn on_surface_opened(&mut self) {
-        if self.awaiting_surface_map && self.active.is_some() {
+    /// Triggered once `ShadeHost` receives its first configured Wayland redraw (`vp.width > 100`),
+    /// guaranteeing the fade-in & pop spring start at `t = 0` on-screen rather than during
+    /// swapchain creation!
+    pub fn on_surface_configured(&mut self) {
+        if self.phase == ShadeAnimPhase::AwaitingConfigure && self.active.is_some() {
+            let now = Instant::now();
+            self.phase = ShadeAnimPhase::Open;
             self.awaiting_surface_map = false;
+            self.fade_in_at = Some(now);
+            self.open_spring.snap(0.0);
             self.open_spring.set_target(1.0);
-            self.fade_spring.set_target(1.0);
+            self.opacity = 0.0;
         }
     }
 
@@ -273,64 +343,97 @@ impl TopShadeState {
         emit_ui_interaction(UiInteractionEvent::PanelClose);
 
         if self.surface_id.is_some() {
-            self.open_spring.set_target(0.0);
-            self.fade_spring.set_target(0.0);
+            self.phase = ShadeAnimPhase::Closing;
             self.close_started_at = Some(Instant::now());
+            self.close_t = 0.0;
         } else {
+            self.phase = ShadeAnimPhase::Hidden;
             self.rendered = None;
+            self.opacity = 0.0;
         }
         ShadeSurfaceAction::None
     }
 
     pub fn is_animating(&self, media_playing: bool) -> bool {
-        if self.awaiting_surface_map {
-            return true;
+        match self.phase {
+            ShadeAnimPhase::Hidden => false,
+            ShadeAnimPhase::AwaitingConfigure | ShadeAnimPhase::Closing => true,
+            ShadeAnimPhase::Open => {
+                !self.open_spring.is_settled()
+                    || self.opacity < 0.999
+                    || self.slide_started_at.is_some()
+                    || (self.rendered == Some(ShadeKind::Media)
+                        && self.media.is_animating(media_playing))
+            }
         }
-        if !self.open_spring.is_settled() || !self.fade_spring.is_settled() {
-            return true;
-        }
-        if self.close_started_at.is_some() {
-            return true;
-        }
-        if self.rendered == Some(ShadeKind::Media) && self.media.is_animating(media_playing) {
-            return true;
-        }
-        false
     }
 
     pub fn tick(
         &mut self,
         now: Instant,
         dt: f32,
-        media_playing: bool,
+        media: &MediaState,
         scale: MotionScale,
     ) -> ShadeSurfaceAction {
-        // Fallback if WindowOpened wasn't delivered within 60ms
-        if self.awaiting_surface_map
+        // Failsafe fallback if Wayland configure never fires within 120ms
+        if self.phase == ShadeAnimPhase::AwaitingConfigure
             && self
                 .surface_opened_at
-                .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_millis(60))
+                .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_millis(120))
         {
-            self.on_surface_opened();
+            self.on_surface_configured();
         }
 
-        if dt > 0.0 {
-            self.open_spring.step(dt, scale);
-            self.fade_spring.step(dt, scale);
-            if self.rendered == Some(ShadeKind::Media) {
-                self.media.tick(now, dt, media_playing, scale);
+        match self.phase {
+            ShadeAnimPhase::Hidden | ShadeAnimPhase::AwaitingConfigure => {}
+            ShadeAnimPhase::Open => {
+                if dt > 0.0 {
+                    self.open_spring.step(dt, scale);
+                    if self.rendered == Some(ShadeKind::Media) {
+                        self.media.tick(now, dt, media, scale);
+                    }
+                }
+                if let Some(t0) = self.fade_in_at {
+                    let el_ms = now.saturating_duration_since(t0).as_secs_f32() * 1000.0;
+                    let raw = (el_ms / OPEN_FADE_MS).clamp(0.0, 1.0);
+                    // Smooth OutQuad fade-in (0 -> 1)
+                    self.opacity = 1.0 - (1.0 - raw) * (1.0 - raw);
+                } else {
+                    self.opacity = 1.0;
+                }
+                if let Some(t0) = self.slide_started_at {
+                    let el_ms = now.saturating_duration_since(t0).as_secs_f32() * 1000.0;
+                    let raw = (el_ms / SLIDE_SWITCH_MS).clamp(0.0, 1.0);
+                    let eased = 1.0 - (1.0 - raw).powi(3);
+                    self.slide_x = self.slide_dir * 28.0 * (1.0 - eased);
+                    if raw >= 1.0 {
+                        self.slide_started_at = None;
+                        self.slide_x = 0.0;
+                    }
+                }
             }
-        }
+            ShadeAnimPhase::Closing => {
+                let t0 = self.close_started_at.unwrap_or(now);
+                let el_ms = now.saturating_duration_since(t0).as_secs_f32() * 1000.0;
+                let m_raw = (el_ms / CLOSE_MOTION_MS).clamp(0.0, 1.0);
+                // Exact v2.1.0: 130ms InCubic scale & slide + 120ms OutQuad opacity fade
+                self.close_t = m_raw * m_raw * m_raw;
+                let f_raw = (el_ms / CLOSE_FADE_MS).clamp(0.0, 1.0);
+                let f_eased = 1.0 - (1.0 - f_raw) * (1.0 - f_raw);
+                self.opacity = (1.0 - f_eased).max(0.0);
 
-        if let Some(t0) = self.close_started_at {
-            let timed_out = now.saturating_duration_since(t0) >= Duration::from_millis(260);
-            let settled = self.fade_spring.value() <= 0.02 && self.open_spring.value() <= 0.04;
-            if timed_out || settled {
-                self.close_started_at = None;
-                self.rendered = None;
-                self.exclusive_kb = false;
-                if let Some(id) = self.surface_id.take() {
-                    return ShadeSurfaceAction::Close(id);
+                if m_raw >= 1.0
+                    || now.saturating_duration_since(t0) >= Duration::from_millis(260)
+                {
+                    self.phase = ShadeAnimPhase::Hidden;
+                    self.close_started_at = None;
+                    self.rendered = None;
+                    self.exclusive_kb = false;
+                    self.opacity = 0.0;
+                    self.close_t = 0.0;
+                    if let Some(id) = self.surface_id.take() {
+                        return ShadeSurfaceAction::Close(id);
+                    }
                 }
             }
         }
@@ -369,25 +472,31 @@ pub fn view<'a>(ctx: &TopShadeContext<'a>) -> Element<'a, ShadeMessage> {
             .into();
     };
 
-    let c = ctx.theme.colors;
+    let fade_p = ctx.state.opacity.clamp(0.0, 1.0);
+    let faded_theme = ctx.theme.with_opacity(fade_p);
+    let theme_ref = &faded_theme;
     let is_media = kind == ShadeKind::Media;
 
     let inner: Element<'a, ShadeMessage> = match kind {
-        ShadeKind::Keyboard => keyboard::view(ctx.compositor, ctx.theme).map(ShadeMessage::Keyboard),
+        ShadeKind::Keyboard => keyboard::view(ctx.compositor, theme_ref).map(ShadeMessage::Keyboard),
         ShadeKind::Calendar => calendar::view(
             &ctx.state.calendar,
             ctx.calendar,
             ctx.now_local,
             ctx.cfg.appearance.use_24h_clock,
-            ctx.theme,
+            theme_ref,
         )
         .map(ShadeMessage::Calendar),
-        ShadeKind::Media => {
-            media::view_media(&ctx.state.media, ctx.media, ctx.icon_cache, ctx.theme)
-                .map(ShadeMessage::Media)
-        }
+        ShadeKind::Media => media::view_media(
+            &ctx.state.media,
+            ctx.media,
+            ctx.icon_cache,
+            theme_ref,
+            fade_p,
+        )
+        .map(ShadeMessage::Media),
         ShadeKind::MediaVolume => {
-            media::view_media_volume(ctx.media, ctx.audio, ctx.icon_cache, ctx.theme)
+            media::view_media_volume(ctx.media, ctx.audio, ctx.icon_cache, theme_ref)
                 .map(ShadeMessage::Media)
         }
         ShadeKind::Notifications => notifications::view(
@@ -395,7 +504,7 @@ pub fn view<'a>(ctx: &TopShadeContext<'a>) -> Element<'a, ShadeMessage> {
             ctx.notifications,
             ctx.dnd,
             ctx.icon_cache,
-            ctx.theme,
+            theme_ref,
         )
         .map(ShadeMessage::Notifications),
         ShadeKind::QuickSettings => {
@@ -410,14 +519,14 @@ pub fn view<'a>(ctx: &TopShadeContext<'a>) -> Element<'a, ShadeMessage> {
                 battery: ctx.battery,
                 dnd: ctx.dnd,
                 memory: ctx.memory,
-                theme: ctx.theme,
+                theme: theme_ref,
             };
             quick_settings::view(&qs_ctx).map(ShadeMessage::Qs)
         }
     };
 
     let pad = if is_media {
-        Padding::from(0.0)
+        Padding::from(1.0)
     } else if kind == ShadeKind::MediaVolume {
         Padding::from(12.0)
     } else if kind == ShadeKind::Notifications {
@@ -426,16 +535,18 @@ pub fn view<'a>(ctx: &TopShadeContext<'a>) -> Element<'a, ShadeMessage> {
         Padding::from(16.0)
     };
 
-    let bg = if is_media {
-        c.surface_container
+    let base_bg = if is_media {
+        Color::TRANSPARENT
     } else {
-        c.glass_surface()
+        ctx.theme.colors.glass_surface()
     };
-    let border_col = if is_media {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.16)
+    let bg = with_alpha(base_bg, base_bg.a * fade_p);
+    let base_border = if is_media {
+        Color::TRANSPARENT
     } else {
-        c.glass_border()
+        ctx.theme.colors.glass_border()
     };
+    let border_col = with_alpha(base_border, base_border.a * fade_p);
 
     let card = MorphBox::new(inner, kind.preferred_width())
         .min_height(76.0)
@@ -444,24 +555,40 @@ pub fn view<'a>(ctx: &TopShadeContext<'a>) -> Element<'a, ShadeMessage> {
         .background(bg)
         .border(Border {
             color: border_col,
-            width: 1.0,
+            width: if is_media { 0.0 } else { 1.0 },
             radius: 28.0.into(),
         })
         .shadow(Shadow {
-            color: with_alpha(Color::BLACK, 0.28),
+            color: with_alpha(Color::BLACK, 0.28 * fade_p),
             offset: Vector::new(0.0, 8.0),
             blur_radius: 24.0,
         })
         .preset(SPATIAL_DEFAULT)
         .motion_scale(ctx.motion_scale);
 
+    let (scale, dy) = if ctx.state.phase == ShadeAnimPhase::Closing {
+        let t = ctx.state.close_t;
+        (
+            1.0 - 0.14 * t,
+            12.0 * t * if ctx.from_bottom { 1.0 } else { -1.0 },
+        )
+    } else {
+        let p = ctx.state.open_spring.value().clamp(0.0, 1.18);
+        (
+            0.86 + 0.14 * p,
+            12.0 * (1.0 - p) * if ctx.from_bottom { 1.0 } else { -1.0 },
+        )
+    };
+
     Element::new(ShadeHost {
         card: card.into(),
         kind,
         media_volume_anchor_x: ctx.state.media_volume_anchor_x,
         from_bottom: ctx.from_bottom,
-        open_p: ctx.state.open_spring.value().clamp(0.0, 1.15),
-        fade_p: ctx.state.fade_spring.value().clamp(0.0, 1.0),
+        awaiting_surface_map: ctx.state.awaiting_surface_map,
+        scale,
+        dy,
+        fade_p,
         motion_scale: ctx.motion_scale,
     })
 }
@@ -471,6 +598,8 @@ pub fn view<'a>(ctx: &TopShadeContext<'a>) -> Element<'a, ShadeMessage> {
 struct ShadeHostState {
     card_x: Spring,
     initialized: bool,
+    last_vp_width: f32,
+    notified_configured: bool,
     last_frame: Option<Instant>,
 }
 
@@ -479,6 +608,8 @@ impl Default for ShadeHostState {
         Self {
             card_x: Spring::new(0.0, SPATIAL_DEFAULT),
             initialized: false,
+            last_vp_width: 0.0,
+            notified_configured: false,
             last_frame: None,
         }
     }
@@ -489,7 +620,9 @@ struct ShadeHost<'a> {
     kind: ShadeKind,
     media_volume_anchor_x: Option<f32>,
     from_bottom: bool,
-    open_p: f32,
+    awaiting_surface_map: bool,
+    scale: f32,
+    dy: f32,
     fade_p: f32,
     motion_scale: MotionScale,
 }
@@ -544,7 +677,13 @@ impl<'a> Widget<ShadeMessage, iced::Theme, iced::Renderer> for ShadeHost<'a> {
         let card_sz = card_node.size();
 
         let tx = self.target_x(vp.width, card_sz.width);
-        if !state.initialized {
+        let vp_changed = (vp.width - state.last_vp_width).abs() > 1.0;
+        state.last_vp_width = vp.width;
+
+        // Snap on initial layout, before Wayland configure/map finishes, whenever the viewport
+        // width changes (initial 0/tiny configure -> real monitor width), or while invisible.
+        // Only spring horizontally when switching shades on an already-visible, configured surface!
+        if !state.initialized || self.awaiting_surface_map || vp_changed || self.fade_p <= 0.02 {
             state.card_x.snap(tx);
             state.initialized = true;
         } else if (state.card_x.target() - tx).abs() > 0.5 {
@@ -603,6 +742,12 @@ impl<'a> Widget<ShadeMessage, iced::Theme, iced::Renderer> for ShadeHost<'a> {
         );
 
         let state = tree.state.downcast_mut::<ShadeHostState>();
+        if self.awaiting_surface_map && !state.notified_configured && layout.bounds().width > 100.0
+        {
+            state.notified_configured = true;
+            shell.publish(ShadeMessage::SurfaceConfigured);
+            shell.request_redraw();
+        }
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
             if !state.card_x.is_settled() {
                 let dt = match state.last_frame {
@@ -687,11 +832,10 @@ impl<'a> Widget<ShadeMessage, iced::Theme, iced::Renderer> for ShadeHost<'a> {
         let card_layout = layout.children().next().unwrap();
         let b = card_layout.bounds();
 
-        let p = self.open_p;
-        let scale = (0.88 + 0.12 * p).clamp(0.84, 1.05);
-        let dy = (1.0 - p) * if self.from_bottom { 12.0 } else { -12.0 };
+        let scale = self.scale.clamp(0.80, 1.08);
+        let dy = self.dy;
 
-        let needs_tx = (scale - 1.0).abs() > 0.002 || dy.abs() > 0.2;
+        let needs_tx = (scale - 1.0).abs() > 0.002 || dy.abs() > 0.15;
         if needs_tx {
             let pivot_x = match self.kind {
                 ShadeKind::Calendar => b.x,

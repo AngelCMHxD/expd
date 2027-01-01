@@ -8,9 +8,9 @@
 use expd_core::audio::{AppAudioStream, AudioState};
 use expd_core::mpris::MediaState;
 use expd_ui::icons::{AppIconCache, IconName, ResolvedIcon, vector_icon};
-use expd_ui::motion::{EFFECTS_FAST, MotionScale, Spring};
+use expd_ui::motion::{EFFECTS_FAST, MotionScale, SPATIAL_DEFAULT, Spring};
 use expd_ui::theme::{ExpdTheme, with_alpha};
-use expd_ui::widgets::{SparkleWave, a17_slider, sparkle_ripple, squiggly_seek_bar};
+use expd_ui::widgets::{SparkleWave, a17_slider, sparkle_ripple};
 use iced::gradient::Linear;
 use iced::widget::{Space, button, column, container, image, mouse_area, row, stack, svg, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Radians, mouse};
@@ -39,6 +39,14 @@ pub struct MediaShadeState {
     pub wave_amp: Spring,
     pub wave_phase: f32,
     pub saved_mpris_vol: f64,
+    /// Smoothly interpolated & spring-animated seek progress (`0.0..=1.0`).
+    pub seek_spring: Spring,
+    seek_initialized: bool,
+    last_track_key: String,
+    anchor_pos_sec: f64,
+    anchor_time: Option<Instant>,
+    /// Short grace after a user seek so stale MPRIS snapshots don't yank the thumb back.
+    user_seek_until: Option<Instant>,
 }
 
 impl Default for MediaShadeState {
@@ -50,6 +58,12 @@ impl Default for MediaShadeState {
             wave_amp: Spring::new_normalized(0.0, EFFECTS_FAST),
             wave_phase: 0.0,
             saved_mpris_vol: 0.5,
+            seek_spring: Spring::new_normalized(0.0, SPATIAL_DEFAULT),
+            seek_initialized: false,
+            last_track_key: String::new(),
+            anchor_pos_sec: 0.0,
+            anchor_time: None,
+            user_seek_until: None,
         }
     }
 }
@@ -60,11 +74,49 @@ impl MediaShadeState {
         self.waves.push(SparkleWave::spawn((0.84, 0.56), self.wave_seq));
     }
 
-    pub fn is_animating(&self, playing: bool) -> bool {
-        !self.waves.is_empty() || !self.wave_amp.is_settled() || playing
+    pub fn on_user_seek(&mut self, frac: f32, length_sec: f64) {
+        let f = frac.clamp(0.0, 1.0);
+        let now = Instant::now();
+        self.seek_spring.set_target(f);
+        self.seek_initialized = true;
+        self.anchor_pos_sec = f as f64 * length_sec.max(0.0);
+        self.anchor_time = Some(now);
+        self.user_seek_until = Some(now + std::time::Duration::from_millis(450));
     }
 
-    pub fn tick(&mut self, now: Instant, dt: f32, playing: bool, scale: MotionScale) {
+    pub fn sync_from_media(&mut self, media: &MediaState, snap: bool) {
+        let now = Instant::now();
+        let track_key = format!("{}|{}|{}", media.bus_name, media.track_id, media.title);
+        let track_changed = track_key != self.last_track_key;
+        if track_changed {
+            self.last_track_key = track_key;
+            self.user_seek_until = None;
+        }
+
+        if self.user_seek_until.is_some_and(|t| now < t) {
+            return;
+        }
+
+        self.anchor_pos_sec = media.position_sec;
+        self.anchor_time = Some(now);
+        let target = media.progress() as f32;
+        if snap || !self.seek_initialized {
+            self.seek_spring.snap(target);
+            self.seek_initialized = true;
+        } else {
+            self.seek_spring.set_target(target);
+        }
+    }
+
+    pub fn is_animating(&self, playing: bool) -> bool {
+        !self.waves.is_empty()
+            || !self.wave_amp.is_settled()
+            || !self.seek_spring.is_settled()
+            || playing
+    }
+
+    pub fn tick(&mut self, now: Instant, dt: f32, media: &MediaState, scale: MotionScale) {
+        let playing = media.is_playing;
         self.waves.retain(|w| w.is_alive(now));
         self.wave_amp.set_target(if playing { 1.0 } else { 0.0 });
         self.wave_amp.step(dt, scale);
@@ -72,7 +124,23 @@ impl MediaShadeState {
             // 1400ms full cycle
             self.wave_phase = (self.wave_phase + dt * (std::f32::consts::TAU / 1.4))
                 % std::f32::consts::TAU;
+            // Continuously advance playback progress between 1s MPRIS polls!
+            if media.length_sec > 0.0 {
+                let elapsed = self
+                    .anchor_time
+                    .map(|t| now.saturating_duration_since(t).as_secs_f64())
+                    .unwrap_or(0.0);
+                let live_frac = ((self.anchor_pos_sec + elapsed) / media.length_sec).clamp(0.0, 1.0)
+                    as f32;
+                if !self.seek_initialized {
+                    self.seek_spring.snap(live_frac);
+                    self.seek_initialized = true;
+                } else {
+                    self.seek_spring.set_target(live_frac);
+                }
+            }
         }
+        self.seek_spring.step(dt, scale);
     }
 }
 
@@ -204,8 +272,10 @@ pub fn view_media<'a>(
     state: &'a MediaShadeState,
     media: &'a MediaState,
     icon_cache: &RefCell<AppIconCache>,
-    theme: &'a ExpdTheme,
+    theme: &ExpdTheme,
+    opacity: f32,
 ) -> Element<'a, MediaShadeMessage> {
+    let op = opacity.clamp(0.0, 1.0);
     let c = theme.colors;
     let has_player = media.has_player();
     let has_art = !media.local_art_path.is_empty()
@@ -216,78 +286,104 @@ pub fn view_media<'a>(
         media.player_name.as_str()
     };
 
-    // 1. Backdrop layers (full-bleed cover-cropped album art + 3-stop scrim + sparkle ripple)
+    // 1. Backdrop layers:
+    //    - Inset the album art 1px with concentric r=27 so `image.wgsl`'s 0.5px AA tail stays
+    //      strictly inside the r=28 dark scrim + 1px border (zero bright un-scrimmed corner halo!).
+    //    - Draw the 3-stop tonal scrim AND the 1px white@0.16 border together in one single-pass
+    //      `quad/gradient.wgsl` SDF so straight edges and curved corners match 100% uniformly!
     let mut backdrop = stack![];
     if has_art {
         backdrop = backdrop.push(
-            image(image::Handle::from_path(&media.local_art_path))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .content_fit(ContentFit::Cover),
+            container(
+                image(image::Handle::from_path(&media.local_art_path))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(ContentFit::Cover)
+                    .border_radius(27.0)
+                    .opacity(op),
+            )
+            .padding(1.0)
+            .width(Length::Fill)
+            .height(Length::Fill),
         );
     }
 
     let scrim_grad = if has_art {
         Linear::new(Radians(std::f32::consts::PI))
-            .add_stop(0.0, Color::from_rgba(0.06, 0.05, 0.12, 0.42))
-            .add_stop(0.55, Color::from_rgba(0.05, 0.04, 0.10, 0.62))
-            .add_stop(1.0, Color::from_rgba(0.04, 0.03, 0.08, 0.82))
+            .add_stop(0.0, Color::from_rgba(0.06, 0.05, 0.12, 0.42 * op))
+            .add_stop(0.55, Color::from_rgba(0.05, 0.04, 0.10, 0.62 * op))
+            .add_stop(1.0, Color::from_rgba(0.04, 0.03, 0.08, 0.82 * op))
     } else {
         Linear::new(Radians(std::f32::consts::PI))
-            .add_stop(0.0, with_alpha(c.primary_container, 0.55))
-            .add_stop(0.55, with_alpha(c.surface_container_high, 0.85))
-            .add_stop(1.0, with_alpha(c.surface_container, 0.96))
+            .add_stop(0.0, with_alpha(c.primary_container, 0.55 * op))
+            .add_stop(0.55, with_alpha(c.surface_container_high, 0.85 * op))
+            .add_stop(1.0, with_alpha(c.surface_container, 0.96 * op))
     };
 
     backdrop = backdrop.push(
         container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| {
             container::Style {
                 background: Some(Background::Gradient(iced::Gradient::Linear(scrim_grad))),
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.16 * op),
+                    width: 1.0,
+                    radius: 28.0.into(),
+                },
                 ..Default::default()
             }
         }),
     );
 
     if !state.waves.is_empty() {
-        backdrop = backdrop.push(sparkle_ripple(&state.waves, Instant::now(), c.primary));
+        backdrop = backdrop.push(
+            container(sparkle_ripple(&state.waves, Instant::now(), c.primary, 27.0))
+                .padding(1.0)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        );
     }
 
     // 2. Top row: Player selector pill + Audio Mixer pill
+    let white_op = Color::from_rgba(1.0, 1.0, 1.0, op);
     let player_btn = button(
-        row![
-            render_small_app_icon(player_key, 18.0, Color::WHITE, icon_cache),
-            vector_icon(
-                if state.player_menu_open {
-                    IconName::ChevronUp
-                } else {
-                    IconName::ChevronDown
-                },
-                12.0,
-                Color::from_rgba(1.0, 1.0, 1.0, 0.82),
-            ),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center),
+        container(
+            row![
+                render_small_app_icon(player_key, 18.0, white_op, icon_cache),
+                vector_icon(
+                    if state.player_menu_open {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    },
+                    12.0,
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.82 * op),
+                ),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fill)
+        .center_y(Length::Fill),
     )
     .height(Length::Fixed(30.0))
-    .padding([0.0, 8.0])
+    .padding([0.0, 9.0])
     .style(move |_, status| {
         let bg = if state.player_menu_open {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.24)
+            Color::from_rgba(1.0, 1.0, 1.0, 0.24 * op)
         } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.16)
+            Color::from_rgba(1.0, 1.0, 1.0, 0.16 * op)
         } else {
-            Color::from_rgba(0.0, 0.0, 0.0, 0.22)
+            Color::from_rgba(0.0, 0.0, 0.0, 0.22 * op)
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: Color::WHITE,
+            text_color: white_op,
             border: Border {
                 color: Color::from_rgba(
                     1.0,
                     1.0,
                     1.0,
-                    if state.player_menu_open { 0.45 } else { 0.18 },
+                    if state.player_menu_open { 0.45 } else { 0.18 } * op,
                 ),
                 width: 1.0,
                 radius: 15.0.into(),
@@ -298,25 +394,25 @@ pub fn view_media<'a>(
     .on_press(MediaShadeMessage::TogglePlayerMenu);
 
     let mixer_btn = button(
-        container(vector_icon(IconName::VolumeHigh, 15.0, Color::WHITE))
+        container(vector_icon(IconName::VolumeHigh, 15.0, white_op))
             .center_x(Length::Fill)
             .center_y(Length::Fill),
     )
     .width(Length::Fixed(42.0))
     .height(Length::Fixed(30.0))
     .padding(0)
-    .style(|_, status| {
+    .style(move |_, status| {
         let bg = match status {
             button::Status::Hovered | button::Status::Pressed => {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.18)
+                Color::from_rgba(1.0, 1.0, 1.0, 0.18 * op)
             }
-            _ => Color::from_rgba(0.0, 0.0, 0.0, 0.24),
+            _ => Color::from_rgba(0.0, 0.0, 0.0, 0.24 * op),
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: Color::WHITE,
+            text_color: white_op,
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.48),
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.48 * op),
                 width: 1.2,
                 radius: 15.0.into(),
             },
@@ -338,13 +434,18 @@ pub fn view_media<'a>(
         text(title_str)
             .size(16.0)
             .font(theme.font_sans_bold)
-            .color(Color::WHITE)
-            .wrapping(text::Wrapping::None),
+            .color(white_op)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::Glyph)
+            .ellipsize(iced::advanced::text::Ellipsize::End(
+                iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+            )),
     )
+    .width(Length::Fill)
     .padding(0)
-    .style(|_, _| button::Style {
+    .style(move |_, _| button::Style {
         background: None,
-        text_color: Color::WHITE,
+        text_color: white_op,
         ..Default::default()
     });
     let title_el: Element<'_, MediaShadeMessage> = if has_player {
@@ -359,13 +460,17 @@ pub fn view_media<'a>(
             text(media.artist.as_str())
                 .size(13.0)
                 .font(theme.font_sans_medium)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.84))
-                .wrapping(text::Wrapping::None),
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.84 * op))
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::Glyph)
+                .ellipsize(iced::advanced::text::Ellipsize::End(
+                    iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+                )),
         );
     }
 
     let play_radius = if media.is_playing { 18.0 } else { 25.0 };
-    let play_fg = Color::from_rgb8(0x1B, 0x16, 0x30);
+    let play_fg = with_alpha(Color::from_rgb8(0x1B, 0x16, 0x30), op);
     let play_btn = button(
         container(vector_icon(
             if media.is_playing {
@@ -384,8 +489,8 @@ pub fn view_media<'a>(
     .padding(0)
     .style(move |_, status| {
         let bg = match status {
-            button::Status::Pressed => Color::from_rgba(1.0, 1.0, 1.0, 0.88),
-            _ => Color::WHITE,
+            button::Status::Pressed => Color::from_rgba(1.0, 1.0, 1.0, 0.88 * op),
+            _ => white_op,
         };
         button::Style {
             background: Some(Background::Color(bg)),
@@ -409,7 +514,7 @@ pub fn view_media<'a>(
             container(vector_icon(
                 icon,
                 16.0,
-                Color::from_rgba(1.0, 1.0, 1.0, if enabled { 0.95 } else { 0.35 }),
+                Color::from_rgba(1.0, 1.0, 1.0, (if enabled { 0.95 } else { 0.35 }) * op),
             ))
             .center_x(Length::Fill)
             .center_y(Length::Fill),
@@ -417,16 +522,16 @@ pub fn view_media<'a>(
         .width(Length::Fixed(32.0))
         .height(Length::Fixed(32.0))
         .padding(0)
-        .style(|_, status| {
+        .style(move |_, status| {
             let bg = match status {
                 button::Status::Hovered | button::Status::Pressed => {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.16)
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.16 * op)
                 }
                 _ => Color::TRANSPARENT,
             };
             button::Style {
                 background: Some(Background::Color(bg)),
-                text_color: Color::WHITE,
+                text_color: white_op,
                 border: Border {
                     radius: 16.0.into(),
                     ..Default::default()
@@ -437,13 +542,23 @@ pub fn view_media<'a>(
         if enabled { b.on_press(msg) } else { b }
     };
 
-    let seek_bar = squiggly_seek_bar(
-        media.progress() as f32,
-        state.wave_amp.value(),
-        state.wave_phase,
-        has_player && media.can_seek,
-        MediaShadeMessage::SeekFraction,
-    );
+    let seek_bar: Element<'_, MediaShadeMessage> = iced::widget::Canvas::new(
+        expd_ui::widgets::SquigglySeekBar::new(
+            if state.seek_initialized {
+                state.seek_spring.value().clamp(0.0, 1.0)
+            } else {
+                media.progress() as f32
+            },
+            state.wave_amp.value(),
+            state.wave_phase,
+            has_player && media.can_seek,
+            MediaShadeMessage::SeekFraction,
+        )
+        .colors(white_op, Color::from_rgba(1.0, 1.0, 1.0, 0.34 * op)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(24.0))
+    .into();
 
     let bot_row = row![
         transport_btn(
@@ -581,7 +696,7 @@ pub fn view_media_volume<'a>(
     media: &'a MediaState,
     audio: &'a AudioState,
     icon_cache: &RefCell<AppIconCache>,
-    theme: &'a ExpdTheme,
+    theme: &ExpdTheme,
 ) -> Element<'a, MediaShadeMessage> {
     let c = theme.colors;
     let matched = match_player_stream(media, &audio.app_streams);

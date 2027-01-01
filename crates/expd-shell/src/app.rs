@@ -393,6 +393,9 @@ impl ShellApp {
         {
             self.core.dispatch(CoreCommand::CalendarRefresh);
         }
+        if self.shade.active == Some(ShadeKind::Media) && prev_active != Some(ShadeKind::Media) {
+            self.shade.media.sync_from_media(&self.media, true);
+        }
         self.apply_shade_action(act)
     }
 
@@ -451,6 +454,16 @@ impl ShellApp {
         if self.osd.show(payload) {
             let id = window::Id::unique();
             self.osd.surface_id = Some(id);
+            let dock_mode = self.cfg.dock.mode.as_str();
+            let margin_bottom = if self.core.side_by_side {
+                if dock_mode == "always" { 96 } else { 56 }
+            } else if dock_mode == "popup" {
+                72
+            } else if dock_mode == "always" {
+                8
+            } else {
+                16
+            };
             PlatformSurface::open_layer(LayerSurfaceSpec {
                 id,
                 namespace: "expd-osd".into(),
@@ -462,10 +475,10 @@ impl ShellApp {
                     left: false,
                     right: false,
                 },
-                size: Some((Some(280), Some(64))),
+                size: Some((Some(264), Some(68))),
                 exclusive_zone: -1,
                 margins: SurfaceMargins {
-                    bottom: 68,
+                    bottom: margin_bottom,
                     ..Default::default()
                 },
                 keyboard: KeyboardFocus::None,
@@ -577,8 +590,8 @@ impl ShellApp {
                 if self.tooltip.surface_id == Some(id) {
                     self.tooltip.on_surface_opened();
                 }
-                if self.shade.surface_id == Some(id) {
-                    self.shade.on_surface_opened();
+                if self.osd.surface_id == Some(id) {
+                    self.osd.on_surface_opened();
                 }
                 Task::none()
             }
@@ -610,7 +623,7 @@ impl ShellApp {
                 }
                 let tip_act = self.tooltip.tick(now, dt, scale);
                 tasks.push(self.apply_tooltip_action(tip_act));
-                let shade_act = self.shade.tick(now, dt, self.media.is_playing, scale);
+                let shade_act = self.shade.tick(now, dt, &self.media, scale);
                 tasks.push(self.apply_shade_action(shade_act));
                 if !self.has_active_animations() {
                     self.last_frame_at = None;
@@ -630,7 +643,7 @@ impl ShellApp {
                 }
                 let tip_act = self.tooltip.tick(now, 0.0, scale);
                 tasks.push(self.apply_tooltip_action(tip_act));
-                let shade_act = self.shade.tick(now, 0.0, self.media.is_playing, scale);
+                let shade_act = self.shade.tick(now, 0.0, &self.media, scale);
                 tasks.push(self.apply_shade_action(shade_act));
                 Task::batch(tasks)
             }
@@ -696,19 +709,25 @@ impl ShellApp {
                     return Task::none();
                 }
                 if self.audio.muted != prev.muted
-                    || (self.audio.volume - prev.volume).abs() >= 0.009
+                    || (self.audio.volume - prev.volume).abs() >= 0.008
                 {
-                    let icon = if self.audio.muted || self.audio.volume <= 0.005 {
+                    let vol = self.audio.volume.clamp(0.0, 1.0) as f32;
+                    let icon = if self.audio.muted || vol <= 0.005 {
                         IconName::VolumeMute
-                    } else if self.audio.volume < 0.45 {
+                    } else if vol < 0.45 {
                         IconName::VolumeLow
                     } else {
                         IconName::VolumeHigh
                     };
+                    let label = if self.audio.muted {
+                        "Muted".into()
+                    } else {
+                        format!("{}%", (vol * 100.0).round() as i32)
+                    };
                     return self.trigger_osd(OsdPayload {
                         icon,
-                        label: "Volume".into(),
-                        value: Some(self.audio.volume as f32),
+                        label,
+                        value: vol,
                         muted: self.audio.muted,
                     });
                 }
@@ -720,11 +739,11 @@ impl ShellApp {
                             IconName::Mic
                         },
                         label: if self.audio.mic_muted {
-                            "Microphone muted".into()
+                            "Mic off".into()
                         } else {
-                            "Microphone active".into()
+                            "Mic on".into()
                         },
-                        value: None,
+                        value: if self.audio.mic_muted { 0.0 } else { 1.0 },
                         muted: self.audio.mic_muted,
                     });
                 }
@@ -755,12 +774,13 @@ impl ShellApp {
                 if prev.available
                     && self.backlight.available
                     && self.shade.active != Some(ShadeKind::QuickSettings)
-                    && (cur_f - frac(&prev)).abs() >= 0.009
+                    && (cur_f - frac(&prev)).abs() >= 0.015
                 {
+                    let val = cur_f.clamp(0.0, 1.0) as f32;
                     return self.trigger_osd(OsdPayload {
                         icon: IconName::Brightness,
-                        label: "Brightness".into(),
-                        value: Some(cur_f as f32),
+                        label: format!("{}%", (val * 100.0).round() as i32),
+                        value: val,
                         muted: false,
                     });
                 }
@@ -769,6 +789,7 @@ impl ShellApp {
 
             Message::MediaUpdated(st) => {
                 self.media = st;
+                self.shade.media.sync_from_media(&self.media, false);
                 self.topbar_anim.sync_targets(
                     &self.battery,
                     &self.compositor,
@@ -1074,6 +1095,10 @@ impl ShellApp {
 
     fn handle_shade_message(&mut self, msg: ShadeMessage) -> Task<Message> {
         match msg {
+            ShadeMessage::SurfaceConfigured => {
+                self.shade.on_surface_configured();
+                Task::none()
+            }
             ShadeMessage::BackdropClicked => self.close_shade(),
 
             ShadeMessage::Keyboard(kmsg) => match kmsg {
@@ -1179,6 +1204,7 @@ impl ShellApp {
                     Task::none()
                 }
                 MediaShadeMessage::SeekFraction(f) => {
+                    self.shade.media.on_user_seek(f, self.media.length_sec);
                     self.core.dispatch(CoreCommand::MediaSeekFraction(f as f64));
                     Task::none()
                 }
