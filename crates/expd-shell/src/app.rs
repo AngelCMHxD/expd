@@ -9,6 +9,10 @@ use crate::platform::{
     EdgeAnchors, KeyboardFocus, LayerSurfaceSpec, OutputTarget, PlatformOutputEvent,
     PlatformSurface, SurfaceLayer, SurfaceMargins,
 };
+use crate::views::context_menu::{
+    ContextMenuItem, ContextMenuKind, ContextMenuMessage, ContextMenuRequest, ContextMenuState,
+    ContextMenuSurfaceAction, ContextMenuTrigger,
+};
 use crate::views::osd::{OsdPayload, OsdState};
 use crate::views::shades::calendar::CalendarShadeMessage;
 use crate::views::shades::keyboard::KeyboardShadeMessage;
@@ -84,6 +88,7 @@ pub enum Message {
     // View messages
     TopBar(TopBarMessage),
     Shade(ShadeMessage),
+    ContextMenu(ContextMenuMessage),
     Toast(ToastMessage),
     EscapePressed,
     Quit,
@@ -133,6 +138,8 @@ pub struct ShellApp {
     toasts: ToastsState,
     tooltip: TooltipState,
     shade: TopShadeState,
+    context_menu: ContextMenuState,
+    pending_tray_menu: Option<(String, String, f32, Option<u32>)>,
 
     // Transient UI state
     topbar_anim: TopBarAnimState,
@@ -236,6 +243,8 @@ impl ShellApp {
             toasts: ToastsState::default(),
             tooltip: TooltipState::default(),
             shade: TopShadeState::default(),
+            context_menu: ContextMenuState::default(),
+            pending_tray_menu: None,
             topbar_anim,
             media_hovered: false,
             media_anchor_x: None,
@@ -285,6 +294,7 @@ impl ShellApp {
             || self.toasts.is_animating()
             || self.tooltip.is_animating()
             || self.shade.is_animating(self.media.is_playing)
+            || self.context_menu.is_animating()
             || (!self.core.side_by_side
                 && self
                     .wallpaper
@@ -380,8 +390,14 @@ impl ShellApp {
         {
             self.stop_bt_discovery_if_needed();
         }
-        // Dismiss tooltip whenever opening a shade
+        // Dismiss tooltip and any open context menu whenever opening a shade
         self.tooltip.hide(true);
+        let menu_close_task = if self.context_menu.is_open() {
+            let act = self.context_menu.close();
+            self.apply_context_menu_action(act)
+        } else {
+            Task::none()
+        };
         let prev_active = self.shade.active;
         let act = if force_open {
             self.shade.open(kind, qs_page, anchor_x, output_key, &self.cfg)
@@ -396,7 +412,108 @@ impl ShellApp {
         if self.shade.active == Some(ShadeKind::Media) && prev_active != Some(ShadeKind::Media) {
             self.shade.media.sync_from_media(&self.media, true);
         }
-        self.apply_shade_action(act)
+        Task::batch([menu_close_task, self.apply_shade_action(act)])
+    }
+
+    fn apply_context_menu_action(&mut self, action: ContextMenuSurfaceAction) -> Task<Message> {
+        let open_menu_surface = |this: &mut Self,
+                                 output_key: Option<u32>,
+                                 from_bottom: bool,
+                                 point_mode: bool|
+         -> Task<Message> {
+            let id = window::Id::unique();
+            this.context_menu.surface_id = Some(id);
+            let floating = this.cfg.bar.bg_style == "floating";
+            let bar_h = this.cfg.bar.height.clamp(26, 64) as i32 + if floating { 8 } else { 0 };
+            let sbs_extra = if this.core.side_by_side { 8 } else { 0 };
+            let output = output_key
+                .and_then(|k| this.outputs.get(&k))
+                .map(|o| OutputTarget::Output(o.handle.clone()))
+                .unwrap_or(OutputTarget::Active);
+            let margins = if point_mode {
+                SurfaceMargins::default()
+            } else {
+                SurfaceMargins {
+                    top: if from_bottom { 0 } else { bar_h },
+                    right: 0,
+                    bottom: if from_bottom { bar_h + sbs_extra } else { 0 },
+                    left: 0,
+                }
+            };
+            PlatformSurface::open_layer(LayerSurfaceSpec {
+                id,
+                namespace: "expd-context-menu".into(),
+                layer: SurfaceLayer::Overlay,
+                output,
+                anchors: EdgeAnchors {
+                    top: true,
+                    bottom: true,
+                    left: true,
+                    right: true,
+                },
+                size: None,
+                exclusive_zone: -1,
+                margins,
+                keyboard: KeyboardFocus::OnDemand,
+                input_zones: None,
+            })
+        };
+
+        match action {
+            ContextMenuSurfaceAction::None => Task::none(),
+            ContextMenuSurfaceAction::Close(id) => PlatformSurface::close_layer(id),
+            ContextMenuSurfaceAction::Open {
+                output_key,
+                from_bottom,
+                point_mode,
+            } => open_menu_surface(self, output_key, from_bottom, point_mode),
+            ContextMenuSurfaceAction::Reopen {
+                close_id,
+                output_key,
+                from_bottom,
+                point_mode,
+            } => Task::batch([
+                PlatformSurface::close_layer(close_id),
+                open_menu_surface(self, output_key, from_bottom, point_mode),
+            ]),
+        }
+    }
+
+    fn show_context_menu(&mut self, req: ContextMenuRequest) -> Task<Message> {
+        self.tooltip.hide(true);
+        let shade_task = if self.shade.is_open() {
+            self.close_shade()
+        } else {
+            Task::none()
+        };
+        let act = self.context_menu.open(req);
+        Task::batch([shade_task, self.apply_context_menu_action(act)])
+    }
+
+    fn handle_custom_context_action(&mut self, entry: ContextMenuItem) {
+        match entry.action_id.as_str() {
+            "launch" if !entry.app_id.is_empty() => {
+                self.core.dispatch(CoreCommand::LauncherLaunch {
+                    app_id: entry.app_id,
+                    desktop_path: None,
+                });
+            }
+            "pin" if !entry.app_id.is_empty() => {
+                self.core.dispatch(CoreCommand::DockPinAppAt {
+                    app_id: entry.app_id,
+                    index: self.cfg.dock.pinned_apps.len(),
+                });
+            }
+            "unpin" if !entry.app_id.is_empty() => {
+                self.core.dispatch(CoreCommand::DockUnpinApp(entry.app_id));
+            }
+            "closeAll" => {
+                for wid in entry.win_ids {
+                    self.core.dispatch(CoreCommand::CloseWindow(wid));
+                }
+            }
+            _ => {}
+        }
     }
 
     fn apply_tooltip_action(&mut self, action: TooltipSurfaceAction) -> Task<Message> {
@@ -625,6 +742,9 @@ impl ShellApp {
                 tasks.push(self.apply_tooltip_action(tip_act));
                 let shade_act = self.shade.tick(now, dt, &self.media, scale);
                 tasks.push(self.apply_shade_action(shade_act));
+                if let Some(closed_menu) = self.context_menu.tick(now, dt, scale) {
+                    tasks.push(PlatformSurface::close_layer(closed_menu));
+                }
                 if !self.has_active_animations() {
                     self.last_frame_at = None;
                 }
@@ -645,6 +765,9 @@ impl ShellApp {
                 tasks.push(self.apply_tooltip_action(tip_act));
                 let shade_act = self.shade.tick(now, 0.0, &self.media, scale);
                 tasks.push(self.apply_shade_action(shade_act));
+                if let Some(closed_menu) = self.context_menu.tick(now, 0.0, scale) {
+                    tasks.push(PlatformSurface::close_layer(closed_menu));
+                }
                 Task::batch(tasks)
             }
 
@@ -916,6 +1039,31 @@ impl ShellApp {
                     }
                     Task::none()
                 }
+                CoreSignal::TrayMenuReady {
+                    service,
+                    menu_path,
+                    items,
+                } => {
+                    let (anchor_x, output_key) = match self.pending_tray_menu.as_ref() {
+                        Some((s, p, ax, ok)) if s == &service && p == &menu_path => {
+                            let res = (*ax, *ok);
+                            self.pending_tray_menu = None;
+                            res
+                        }
+                        _ => (0.0, None),
+                    };
+                    let from_bottom = self.core.side_by_side || self.cfg.bar.position == "bottom";
+                    let menu_items = ContextMenuItem::from_tray_entries(&items);
+                    self.show_context_menu(ContextMenuRequest {
+                        kind: ContextMenuKind::Tray { service, menu_path },
+                        items: menu_items,
+                        anchor_x,
+                        anchor_y: 0.0,
+                        point_mode: false,
+                        from_bottom,
+                        output_key,
+                    })
+                }
                 _ => Task::none(),
             },
 
@@ -997,14 +1145,27 @@ impl ShellApp {
                     object_path,
                 } => {
                     self.tooltip.hide(true);
+                    let menu_task = if self.context_menu.is_open() {
+                        let act = self.context_menu.close();
+                        self.apply_context_menu_action(act)
+                    } else {
+                        Task::none()
+                    };
                     self.core.dispatch(CoreCommand::TrayActivate {
                         service,
                         object_path,
                     });
-                    Task::none()
+                    menu_task
                 }
-                TopBarMessage::TrayMenu { service, menu_path } => {
+                TopBarMessage::TrayMenu {
+                    service,
+                    menu_path,
+                    anchor_x,
+                    output_key,
+                } => {
                     self.tooltip.hide(true);
+                    self.pending_tray_menu =
+                        Some((service.clone(), menu_path.clone(), anchor_x, output_key));
                     self.core
                         .dispatch(CoreCommand::TrayFetchMenu { service, menu_path });
                     Task::none()
@@ -1037,7 +1198,52 @@ impl ShellApp {
 
             Message::Shade(smsg) => self.handle_shade_message(smsg),
 
+            Message::ContextMenu(cmsg) => match cmsg {
+                ContextMenuMessage::SurfaceConfigured => {
+                    self.context_menu.on_surface_configured();
+                    Task::none()
+                }
+                ContextMenuMessage::BackdropClicked => {
+                    let act = self.context_menu.close();
+                    self.apply_context_menu_action(act)
+                }
+                ContextMenuMessage::PopSubmenu => {
+                    self.context_menu.pop_submenu();
+                    Task::none()
+                }
+                ContextMenuMessage::ClickItem(idx) => {
+                    if let Some(trigger) = self.context_menu.click_item(idx) {
+                        match trigger {
+                            ContextMenuTrigger::TrayItem {
+                                service,
+                                menu_path,
+                                id,
+                            } => {
+                                self.core.dispatch(CoreCommand::TrayInvokeMenuItem {
+                                    service,
+                                    menu_path,
+                                    id,
+                                });
+                            }
+                            ContextMenuTrigger::Custom(entry) => {
+                                self.handle_custom_context_action(entry);
+                            }
+                        }
+                        let act = self.context_menu.close();
+                        return self.apply_context_menu_action(act);
+                    }
+                    Task::none()
+                }
+            },
+
             Message::EscapePressed => {
+                if self.context_menu.is_open() {
+                    if self.context_menu.pop_submenu() {
+                        return Task::none();
+                    }
+                    let act = self.context_menu.close();
+                    return self.apply_context_menu_action(act);
+                }
                 if self.shade.active == Some(ShadeKind::Calendar) && self.shade.calendar.composer_open
                 {
                     self.shade.calendar.composer_open = false;
@@ -1724,6 +1930,12 @@ impl ShellApp {
         if self.tooltip.surface_id == Some(id) {
             return self.tooltip.view(ui_theme, self.motion_scale());
         }
+        if self.context_menu.surface_id == Some(id) {
+            return self
+                .context_menu
+                .view(ui_theme, &self.icon_cache, self.motion_scale())
+                .map(Message::ContextMenu);
+        }
         if self.shade.surface_id == Some(id) {
             let ctx = TopShadeContext {
                 state: &self.shade,
@@ -1829,7 +2041,7 @@ impl ShellApp {
             window::open_events().map(Message::WindowOpened),
         ];
 
-        if self.shade.is_open() {
+        if self.shade.is_open() || self.context_menu.is_open() {
             subs.push(iced::event::listen_with(|ev, _status, _id| match ev {
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),

@@ -48,7 +48,12 @@ pub enum TopBarMessage {
     MediaExit,
     NextKeyboardLayout,
     TrayActivate { service: String, object_path: String },
-    TrayMenu { service: String, menu_path: String },
+    TrayMenu {
+        service: String,
+        menu_path: String,
+        anchor_x: f32,
+        output_key: Option<u32>,
+    },
     PillHover(Option<String>),
     TrayEnter {
         key: String,
@@ -1562,22 +1567,16 @@ fn render_tray<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>
             .center_x(Length::Fixed(slot_w))
             .center_y(Length::Fixed(btn_sz));
 
-        let mut ma = mouse_area(slot)
+        let ma = mouse_area(slot)
             .on_press(TopBarMessage::TrayActivate {
                 service: svc,
                 object_path: obj,
             })
             .interaction(mouse::Interaction::Pointer);
 
-        if !menu_path.is_empty() {
-            ma = ma.on_right_press(TopBarMessage::TrayMenu {
-                service: menu_svc,
-                menu_path,
-            });
-        }
         let output_key = ctx.output_key;
         let exit_key = key_owned.clone();
-        r = r.push(AnchorHover::new(
+        let mut hover_wrap = AnchorHover::new(
             ma,
             move |ax| TopBarMessage::TrayEnter {
                 key: key_owned.clone(),
@@ -1586,7 +1585,16 @@ fn render_tray<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>
                 output_key,
             },
             TopBarMessage::TrayExit(exit_key),
-        ));
+        );
+        if !menu_path.is_empty() {
+            hover_wrap = hover_wrap.on_right_press(move |ax| TopBarMessage::TrayMenu {
+                service: menu_svc.clone(),
+                menu_path: menu_path.clone(),
+                anchor_x: ax,
+                output_key,
+            });
+        }
+        r = r.push(hover_wrap);
     }
 
     if st.is_surface_none {
