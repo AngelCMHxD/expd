@@ -8,6 +8,7 @@ pub mod slider;
 pub mod surface;
 pub mod switch;
 pub mod tile;
+pub mod tile_editor;
 
 pub use button::{ButtonVariant, m3_button, m3_icon_button, segmented_chips};
 pub use chart::{BarChartItem, bar_chart, sparkline};
@@ -17,3 +18,4 @@ pub use slider::{A17Slider, a17_slider, m3e_slider};
 pub use surface::{SurfaceTone, badge, pill, section_header, surface_card};
 pub use switch::m3_switch;
 pub use tile::{compact_tile, smooth_pill_button, split_tile, wide_tile};
+pub use tile_editor::{TileEditorItem, available_tile_button, tile_editor_grid};
