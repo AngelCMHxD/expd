@@ -18,10 +18,11 @@ use expd_core::upower::BatteryState;
 use expd_ui::icons::{IconName, vector_icon};
 use expd_ui::theme::{ExpdTheme, with_alpha};
 use expd_ui::widgets::{
-    a17_slider, compact_tile, m3_switch, smooth_pill_button, split_tile, wide_tile,
+    TileEditorItem, a17_slider, available_tile_button, compact_tile, m3_switch, smooth_pill_button,
+    split_tile, tile_editor_grid, wide_tile,
 };
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
-use iced::{Alignment, Background, Border, Color, Element, Length};
+use iced::{Alignment, Background, Border, Element, Length};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -101,10 +102,15 @@ pub enum QsMessage {
     },
     // Edit Tiles subpage
     EditSelect(String),
-    EditToggleSpan(String),
-    EditMove {
+    EditDragStart,
+    EditReorder {
         id: String,
-        delta: i32,
+        target_idx: usize,
+    },
+    EditDragEnd,
+    EditSetSpan {
+        id: String,
+        span: u8,
     },
     EditRemove(String),
     EditAdd(String),
@@ -216,7 +222,6 @@ pub struct QsContext<'a, 't> {
 struct TileMeta {
     label: &'static str,
     icon: IconName,
-    group: &'static str,
 }
 
 const ALL_TILE_IDS: &[&str] = &[
@@ -237,52 +242,42 @@ fn tile_meta(id: &str) -> Option<TileMeta> {
         "wifi" => TileMeta {
             label: "Wi-Fi",
             icon: IconName::Wifi,
-            group: "Connectivity",
         },
         "bluetooth" => TileMeta {
             label: "Bluetooth",
             icon: IconName::Bluetooth,
-            group: "Connectivity",
         },
         "audio" => TileMeta {
             label: "Sound",
             icon: IconName::VolumeHigh,
-            group: "Sound & Media",
         },
         "mic" => TileMeta {
             label: "Microphone",
             icon: IconName::Mic,
-            group: "Sound & Media",
         },
         "visualizer" => TileMeta {
             label: "Visualizer",
             icon: IconName::Visualizer,
-            group: "Sound & Media",
         },
         "theme" => TileMeta {
             label: "Theme",
             icon: IconName::Moon,
-            group: "System & Power",
         },
         "nightlight" => TileMeta {
             label: "Night Light",
             icon: IconName::NightLight,
-            group: "System & Power",
         },
         "dnd" => TileMeta {
             label: "Do Not Disturb",
             icon: IconName::BellOff,
-            group: "System & Power",
         },
         "gamemode" => TileMeta {
             label: "Game Mode",
             icon: IconName::Gamepad,
-            group: "System & Power",
         },
         "ppd" => TileMeta {
             label: "Power",
             icon: IconName::PowerBalanced,
-            group: "System & Power",
         },
         _ => return None,
     })
@@ -1932,312 +1927,214 @@ fn view_edit_tiles<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
     let c = ctx.theme.colors;
     let st = ctx.state;
 
-    let mut trailing: Vec<Element<'_, QsMessage>> = Vec::new();
-    if st.can_undo() {
-        trailing.push(header_circle(IconName::Undo, ctx.theme, QsMessage::EditUndo));
-    }
-    if let Some(sel) = &st.edit_selected
-        && st.edit_tiles.len() > 1
-    {
-        trailing.push(
-            button(
-                container(text("Remove").size(11.0).font(ctx.theme.font_sans_semibold))
-                    .height(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .height(Length::Fixed(30.0))
-            .padding([0.0, 12.0])
-                .style(move |_, status| {
-                    let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: Some(Background::Color(if hov {
-                            c.error
-                        } else {
-                            c.primary_container
-                        })),
-                        text_color: if hov {
-                            c.on_error()
-                        } else {
-                            c.on_primary_container
-                        },
-                        border: Border {
-                            radius: 15.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }
-                })
-                .on_press(QsMessage::EditRemove(sel.clone()))
-                .into(),
-        );
-    }
+    // ── Header: Back · Title + Subtitle · Undo · Remove ──
+    let back_btn = smooth_pill_button(
+        vector_icon(IconName::ChevronLeft, 16.0, c.on_surface),
+        Length::Fixed(34.0),
+        34.0,
+        0.0,
+        with_alpha(c.on_surface, 0.0),
+        with_alpha(c.on_surface, 0.10),
+        QsMessage::Back,
+    );
 
-    // Active 4-column tile grid inside primary-tinted container
-    let mut rows_of: Vec<Vec<(&str, u8)>> = Vec::new();
-    let mut cur_row: Vec<(&str, u8)> = Vec::new();
-    let mut cur_cols = 0u8;
-    for id in &st.edit_tiles {
-        let sp = st.edit_spans.get(id).copied().unwrap_or(2).min(2).max(1);
-        if cur_cols + sp > 4 {
-            rows_of.push(cur_row);
-            cur_row = Vec::new();
-            cur_cols = 0;
-        }
-        cur_row.push((id.as_str(), sp));
-        cur_cols += sp;
-    }
-    if !cur_row.is_empty() {
-        rows_of.push(cur_row);
-    }
-
-    let mut grid_col = column![].spacing(8).width(Length::Fill);
-    for r_items in rows_of {
-        let mut r = row![].spacing(8).width(Length::Fill);
-        let mut used = 0u8;
-        for (id, span) in r_items {
-            used += span;
-            let meta = tile_meta(id).unwrap();
-            let selected = st.edit_selected.as_deref() == Some(id);
-            let fg = if selected {
-                c.on_primary_container
-            } else {
-                c.on_surface
-            };
-            let inner: Element<'_, QsMessage> = if span <= 1 {
-                container(vector_icon(meta.icon, 18.0, fg))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                    .into()
-            } else {
-                container(
-                    row![
-                        vector_icon(meta.icon, 17.0, fg),
-                        text(meta.label)
-                            .size(11.5)
-                            .font(ctx.theme.font_sans_semibold)
-                            .color(fg)
-                            .width(Length::Fill)
-                            .wrapping(text::Wrapping::Glyph)
-                            .ellipsize(iced::advanced::text::Ellipsize::End(
-                                iced::advanced::text::EllipsizeHeightLimit::Lines(1),
-                            )),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_y(Length::Fill)
-                .into()
-            };
-
-            let tile_btn = button(inner)
-                .width(Length::Fill)
-                .height(Length::Fixed(54.0))
-                .padding([0.0, 12.0])
-                .style(move |_, status| {
-                    let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: Some(Background::Color(if selected {
-                            c.primary_container
-                        } else if hov {
-                            c.surface_container_highest
-                        } else {
-                            c.surface_container_high
-                        })),
-                        text_color: fg,
-                        border: Border {
-                            color: if selected { c.primary } else { Color::TRANSPARENT },
-                            width: if selected { 2.0 } else { 0.0 },
-                            radius: 18.0.into(),
-                        },
-                        ..Default::default()
-                    }
-                })
-                .on_press(QsMessage::EditSelect(id.to_string()));
-
-            r = r.push(container(tile_btn).width(Length::FillPortion(span as u16)));
-        }
-        if used < 4 {
-            r = r.push(Space::new().width(Length::FillPortion((4 - used) as u16)));
-        }
-        grid_col = grid_col.push(r);
-    }
-
-    let active_box = container(grid_col)
-        .width(Length::Fill)
-        .padding(10.0)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(with_alpha(c.primary, 0.08))),
-            border: Border {
-                color: with_alpha(c.primary, 0.35),
-                width: 1.0,
-                radius: 24.0.into(),
-            },
-            ..Default::default()
-        });
-
-    let mut root_col = column![
-        subpage_header("Edit Tiles", ctx.theme, trailing),
-        active_box,
+    let title_col = column![
+        text("Edit tiles")
+            .size(16.0)
+            .font(ctx.theme.font_sans_semibold)
+            .color(c.on_surface)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::Glyph)
+            .ellipsize(iced::advanced::text::Ellipsize::End(
+                iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+            )),
+        text("Select tiles to rearrange and resize")
+            .size(10.0)
+            .font(ctx.theme.font_sans)
+            .color(c.on_surface_variant)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::Glyph)
+            .ellipsize(iced::advanced::text::Ellipsize::End(
+                iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+            )),
     ]
-    .spacing(10)
+    .spacing(0)
     .width(Length::Fill);
 
-    // Selected tile controls: Move left/right + Toggle 1×1 <-> 2×1
-    if let Some(sel) = &st.edit_selected {
-        let cur_span = st.edit_spans.get(sel).copied().unwrap_or(2);
-        let pos = st.edit_tiles.iter().position(|x| x == sel).unwrap_or(0);
-        let can_left = pos > 0;
-        let can_right = pos + 1 < st.edit_tiles.len();
+    let mut header = row![back_btn, title_col]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
 
-        let ctrl_btn = |label: &'static str, enabled: bool, msg: QsMessage| {
-            let b = button(text(label).size(11.0).font(ctx.theme.font_sans_semibold))
-                .padding([6.0, 12.0])
-                .style(move |_, status| {
-                    let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: Some(Background::Color(if !enabled {
-                            with_alpha(c.surface_container_high, 0.45)
-                        } else if hov {
-                            c.surface_container_highest
-                        } else {
-                            c.surface_container_high
-                        })),
-                        text_color: if enabled {
-                            c.on_surface
-                        } else {
-                            with_alpha(c.on_surface_variant, 0.45)
-                        },
-                        border: Border {
-                            radius: 12.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }
-                });
-            if enabled { b.on_press(msg) } else { b }
-        };
-
-        root_col = root_col.push(
-            row![
-                ctrl_btn(
-                    "← Move",
-                    can_left,
-                    QsMessage::EditMove {
-                        id: sel.clone(),
-                        delta: -1
-                    }
-                ),
-                ctrl_btn(
-                    "Move →",
-                    can_right,
-                    QsMessage::EditMove {
-                        id: sel.clone(),
-                        delta: 1
-                    }
-                ),
-                Space::new().width(Length::Fill),
-                ctrl_btn(
-                    if cur_span <= 1 {
-                        "Expand 2×1"
-                    } else {
-                        "Compact 1×1"
-                    },
-                    true,
-                    QsMessage::EditToggleSpan(sel.clone()),
-                ),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
+    if st.can_undo() {
+        header = header.push(smooth_pill_button(
+            vector_icon(IconName::Undo, 15.0, c.on_surface),
+            Length::Fixed(34.0),
+            34.0,
+            0.0,
+            c.surface_container_high,
+            c.surface_container_highest,
+            QsMessage::EditUndo,
+        ));
     }
 
-    // Available Tiles tray (grouped)
-    let available: Vec<&str> = ALL_TILE_IDS
+    let can_remove = st.edit_selected.is_some() && st.edit_tiles.len() > 1;
+    let rm_fg = if can_remove {
+        c.on_primary
+    } else {
+        with_alpha(c.on_surface_variant, 0.5)
+    };
+    let rm_label = container(
+        text("Remove")
+            .size(11.0)
+            .font(ctx.theme.font_sans_semibold)
+            .color(rm_fg),
+    )
+    .height(Length::Fill)
+    .center_y(Length::Fill);
+    let mut rm_btn = button(rm_label)
+        .height(Length::Fixed(34.0))
+        .padding([0.0, 12.0])
+        .style(move |_, status| {
+            let hov = can_remove
+                && matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if !can_remove {
+                    with_alpha(c.surface_container_high, 0.5)
+                } else if hov {
+                    with_alpha(c.primary, 0.88)
+                } else {
+                    c.primary
+                })),
+                text_color: rm_fg,
+                border: Border {
+                    radius: 17.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        });
+    if let Some(sel) = &st.edit_selected
+        && can_remove
+    {
+        rm_btn = rm_btn.on_press(QsMessage::EditRemove(sel.clone()));
+    }
+    header = header.push(rm_btn);
+
+    // ── Active 4-Column Interactive Tile Grid ──
+    let editor_items: Vec<TileEditorItem> = st
+        .edit_tiles
         .iter()
-        .copied()
-        .filter(|id| {
-            (*id != "ppd" || ctx.power.available) && !st.edit_tiles.iter().any(|x| x == id)
+        .filter_map(|id| {
+            let meta = tile_meta(id)?;
+            let span = st.edit_spans.get(id).copied().unwrap_or(2).clamp(1, 2);
+            Some(TileEditorItem {
+                id: id.clone(),
+                label: meta.label.to_string(),
+                icon: meta.icon,
+                span,
+            })
         })
         .collect();
 
-    if !available.is_empty() {
-        let mut tray_col = column![
-            text("Available Tiles")
-                .size(11.0)
-                .font(ctx.theme.font_sans_semibold)
-                .color(c.on_surface_variant),
+    let active_grid = tile_editor_grid(
+        editor_items,
+        st.edit_selected.clone(),
+        ctx.theme,
+        QsMessage::EditSelect,
+        || QsMessage::EditDragStart,
+        |id, target_idx| QsMessage::EditReorder { id, target_idx },
+        || QsMessage::EditDragEnd,
+        |id, span| QsMessage::EditSetSpan { id, span },
+    );
+
+    // ── Grouped Available Tiles Tray (v2.1.0 cards with "+" badges) ──
+    let groups: &[(&str, IconName, &[&str])] = &[
+        ("Connectivity", IconName::Wifi, &["wifi", "bluetooth"]),
+        (
+            "Sound & Media",
+            IconName::VolumeHigh,
+            &["audio", "mic", "visualizer"],
+        ),
+        (
+            "System & Power",
+            IconName::Settings,
+            if ctx.power.available {
+                &["theme", "nightlight", "dnd", "gamemode", "ppd"]
+            } else {
+                &["theme", "nightlight", "dnd", "gamemode"]
+            },
+        ),
+    ];
+
+    let mut tray_cards = column![].spacing(10).width(Length::Fill);
+    for &(grp_name, grp_icon, grp_ids) in groups {
+        let mut grp_col = column![
+            row![
+                vector_icon(grp_icon, 15.0, c.on_surface),
+                text(grp_name)
+                    .size(12.0)
+                    .font(ctx.theme.font_sans_semibold)
+                    .color(c.on_surface),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         ]
-        .spacing(6)
+        .spacing(10)
         .width(Length::Fill);
 
-        for group_name in ["Connectivity", "Sound & Media", "System & Power"] {
-            let items: Vec<&str> = available
-                .iter()
-                .copied()
-                .filter(|id| tile_meta(id).is_some_and(|m| m.group == group_name))
-                .collect();
-            if items.is_empty() {
-                continue;
-            }
-            tray_col = tray_col.push(
-                text(group_name)
-                    .size(10.0)
-                    .font(ctx.theme.font_sans_medium)
-                    .color(with_alpha(c.on_surface_variant, 0.8)),
-            );
-            for chunk in items.chunks(2) {
-                let mut r = row![].spacing(6).width(Length::Fill);
-                for &id in chunk {
-                    let meta = tile_meta(id).unwrap();
-                    r = r.push(
-                        button(
-                            row![
-                                vector_icon(meta.icon, 15.0, c.on_surface),
-                                text(meta.label)
-                                    .size(11.5)
-                                    .font(ctx.theme.font_sans_medium)
-                                    .color(c.on_surface)
-                                    .width(Length::Fill),
-                                vector_icon(IconName::Plus, 13.0, c.primary),
-                            ]
-                            .spacing(6)
-                            .align_y(Alignment::Center),
-                        )
-                        .width(Length::Fill)
-                        .padding([8.0, 10.0])
-                        .style(move |_, status| {
-                            let hov =
-                                matches!(status, button::Status::Hovered | button::Status::Pressed);
-                            button::Style {
-                                background: Some(Background::Color(if hov {
-                                    c.surface_container_highest
-                                } else {
-                                    c.surface_container_high
-                                })),
-                                text_color: c.on_surface,
-                                border: Border {
-                                    radius: 14.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            }
-                        })
-                        .on_press(QsMessage::EditAdd(id.to_string())),
-                    );
+        for chunk in grp_ids.chunks(4) {
+            let mut r = row![].spacing(8).width(Length::Fill);
+            for &id in chunk {
+                if let Some(meta) = tile_meta(id) {
+                    let is_active = st.edit_tiles.iter().any(|x| x == id);
+                    r = r.push(available_tile_button(
+                        meta.icon,
+                        meta.label,
+                        is_active,
+                        ctx.theme,
+                        QsMessage::EditAdd(id.to_string()),
+                    ));
                 }
-                if chunk.len() == 1 {
+            }
+            if chunk.len() < 4 {
+                for _ in chunk.len()..4 {
                     r = r.push(Space::new().width(Length::Fill));
                 }
-                tray_col = tray_col.push(r);
             }
+            grp_col = grp_col.push(r);
         }
 
-        root_col = root_col.push(tray_col);
+        let card = container(grp_col)
+            .width(Length::Fill)
+            .padding(12.0)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(with_alpha(
+                    c.surface_container_low,
+                    0.92,
+                ))),
+                border: Border {
+                    radius: 22.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        tray_cards = tray_cards.push(card);
     }
 
-    root_col.into()
+    let tray_scroll = container(
+        scrollable(tray_cards)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new().width(3).scroller_width(3),
+            ))
+            .width(Length::Fill)
+            .height(Length::Shrink),
+    )
+    .max_height(380.0)
+    .width(Length::Fill);
+
+    column![header, active_grid, tray_scroll]
+        .spacing(12)
+        .width(Length::Fill)
+        .into()
 }

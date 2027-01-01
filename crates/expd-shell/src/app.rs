@@ -1591,38 +1591,52 @@ impl ShellApp {
                     self.shade.qs.edit_selected = Some(id);
                     Task::none()
                 }
-                QsMessage::EditToggleSpan(id) => {
+                QsMessage::EditDragStart => {
                     self.shade.qs.push_edit_undo();
-                    let cur = self.shade.qs.edit_spans.get(&id).copied().unwrap_or(2);
-                    self.shade.qs.edit_spans.insert(id, if cur <= 1 { 2 } else { 1 });
+                    Task::none()
+                }
+                QsMessage::EditReorder { id, target_idx } => {
+                    if let Some(cur) = self.shade.qs.edit_tiles.iter().position(|x| x == &id) {
+                        let dst = target_idx.min(self.shade.qs.edit_tiles.len().saturating_sub(1));
+                        if cur != dst {
+                            let item = self.shade.qs.edit_tiles.remove(cur);
+                            self.shade.qs.edit_tiles.insert(dst, item);
+                        }
+                    }
+                    Task::none()
+                }
+                QsMessage::EditDragEnd => {
                     self.core.dispatch(CoreCommand::SaveQsLayout {
                         tiles: self.shade.qs.edit_tiles.clone(),
                         spans: self.shade.qs.edit_spans.clone(),
                     });
                     Task::none()
                 }
-                QsMessage::EditMove { id, delta } => {
-                    if let Some(pos) = self.shade.qs.edit_tiles.iter().position(|x| x == &id) {
-                        let next_i = (pos as i32 + delta)
-                            .clamp(0, (self.shade.qs.edit_tiles.len().saturating_sub(1)) as i32)
-                            as usize;
-                        if next_i != pos {
-                            self.shade.qs.push_edit_undo();
-                            let item = self.shade.qs.edit_tiles.remove(pos);
-                            self.shade.qs.edit_tiles.insert(next_i, item);
-                            self.core.dispatch(CoreCommand::SaveQsLayout {
-                                tiles: self.shade.qs.edit_tiles.clone(),
-                                spans: self.shade.qs.edit_spans.clone(),
-                            });
-                        }
+                QsMessage::EditSetSpan { id, span } => {
+                    let sp = if span <= 1 { 1 } else { 2 };
+                    let cur = self.shade.qs.edit_spans.get(&id).copied().unwrap_or(2);
+                    if cur != sp {
+                        self.shade.qs.push_edit_undo();
+                        self.shade.qs.edit_spans.insert(id, sp);
+                        self.core.dispatch(CoreCommand::SaveQsLayout {
+                            tiles: self.shade.qs.edit_tiles.clone(),
+                            spans: self.shade.qs.edit_spans.clone(),
+                        });
                     }
                     Task::none()
                 }
                 QsMessage::EditRemove(id) => {
-                    if self.shade.qs.edit_tiles.len() > 1 {
+                    if self.shade.qs.edit_tiles.len() > 1
+                        && let Some(idx) = self.shade.qs.edit_tiles.iter().position(|x| x == &id)
+                    {
                         self.shade.qs.push_edit_undo();
-                        self.shade.qs.edit_tiles.retain(|x| x != &id);
-                        self.shade.qs.edit_selected = self.shade.qs.edit_tiles.first().cloned();
+                        self.shade.qs.edit_tiles.remove(idx);
+                        self.shade.qs.edit_selected = if self.shade.qs.edit_tiles.is_empty() {
+                            None
+                        } else {
+                            let next_idx = idx.min(self.shade.qs.edit_tiles.len() - 1);
+                            self.shade.qs.edit_tiles.get(next_idx).cloned()
+                        };
                         self.core.dispatch(CoreCommand::SaveQsLayout {
                             tiles: self.shade.qs.edit_tiles.clone(),
                             spans: self.shade.qs.edit_spans.clone(),
