@@ -26,26 +26,27 @@ impl SpringPreset {
     }
 }
 
-// Material 3 Expressive tokens: spatial (bouncy) vs effects (critically damped).
+// Material 3 Expressive tokens tuned to match `v2.1.0` `Motion.qml`:
+// spatial (expressive bouncy morph/pop) vs effects (critically damped fades).
 pub const SPATIAL_FAST: SpringPreset = SpringPreset {
-    stiffness: 800.0,
-    damping: 42.0,
+    stiffness: 420.0,
+    damping: 26.0,
 };
 pub const SPATIAL_DEFAULT: SpringPreset = SpringPreset {
-    stiffness: 380.0,
-    damping: 30.0,
+    stiffness: 260.0,
+    damping: 21.0,
 };
 pub const SPATIAL_SLOW: SpringPreset = SpringPreset {
-    stiffness: 200.0,
-    damping: 24.0,
+    stiffness: 180.0,
+    damping: 19.0,
 };
 pub const EFFECTS_FAST: SpringPreset = SpringPreset {
-    stiffness: 1400.0,
-    damping: 75.0,
+    stiffness: 450.0,
+    damping: 42.4,
 };
 pub const EFFECTS_DEFAULT: SpringPreset = SpringPreset {
-    stiffness: 800.0,
-    damping: 56.0,
+    stiffness: 220.0,
+    damping: 29.7,
 };
 
 /// Live motion preferences derived from `expd_core::config::MotionConfig`.
