@@ -10,6 +10,14 @@ use crate::platform::{
     PlatformSurface, SurfaceLayer, SurfaceMargins,
 };
 use crate::views::osd::{OsdPayload, OsdState};
+use crate::views::shades::calendar::CalendarShadeMessage;
+use crate::views::shades::keyboard::KeyboardShadeMessage;
+use crate::views::shades::media::{MediaShadeMessage, match_player_stream};
+use crate::views::shades::notifications::NotificationsShadeMessage;
+use crate::views::shades::quick_settings::{QsMessage, QsPage};
+use crate::views::shades::{
+    self, ShadeKind, ShadeMessage, ShadeSurfaceAction, TopShadeContext, TopShadeState,
+};
 use crate::views::toasts::{ToastMessage, ToastsState};
 use crate::views::tooltip::{TooltipState, TooltipSurfaceAction};
 use crate::views::topbar::{self, TopBarAnimState, TopBarContext, TopBarMessage};
@@ -18,11 +26,13 @@ use expd_core::audio::AudioState;
 use expd_core::audio_viz::BAND_COUNT;
 use expd_core::backlight::BacklightState;
 use expd_core::bluetooth::BluetoothState;
+use expd_core::calendar::CalendarState;
 use expd_core::config::ShellConfig;
 use expd_core::desktop::AppCatalog;
 use expd_core::mpris::MediaState;
 use expd_core::network::NetworkState;
 use expd_core::notifications::NotificationEntry;
+use expd_core::power_profiles::PowerProfileState;
 use expd_core::runtime::{CoreCommand, CoreRuntime, CoreSignal, MemoryStats};
 use expd_core::theme::Palette;
 use expd_core::tray::TrayItem;
@@ -59,19 +69,23 @@ pub enum Message {
     MediaUpdated(MediaState),
     NetworkUpdated(NetworkState),
     BluetoothUpdated(BluetoothState),
+    PowerUpdated(PowerProfileState),
     BatteryUpdated(BatteryState),
     WallpaperUpdated(WallpaperState),
     WallpaperDecoded(String, Option<Arc<DecodedWallpaper>>),
     NotificationsUpdated(Vec<NotificationEntry>),
     DndUpdated(bool),
     TrayUpdated(Vec<TrayItem>),
+    CalendarUpdated(CalendarState),
     AppsUpdated(Arc<AppCatalog>),
     MemoryUpdated(MemoryStats),
     CoreSignal(CoreSignal),
 
     // View messages
     TopBar(TopBarMessage),
+    Shade(ShadeMessage),
     Toast(ToastMessage),
+    EscapePressed,
     Quit,
 }
 
@@ -100,11 +114,13 @@ pub struct ShellApp {
     media: MediaState,
     network: NetworkState,
     bluetooth: BluetoothState,
+    power: PowerProfileState,
     battery: BatteryState,
     wallpaper_state: WallpaperState,
-    notif_count: usize,
+    notifications: Vec<NotificationEntry>,
     dnd: bool,
     tray: Vec<TrayItem>,
+    calendar: CalendarState,
     apps: Arc<AppCatalog>,
     memory: MemoryStats,
     now_local: chrono::DateTime<chrono::Local>,
@@ -116,11 +132,12 @@ pub struct ShellApp {
     osd: OsdState,
     toasts: ToastsState,
     tooltip: TooltipState,
+    shade: TopShadeState,
 
     // Transient UI state
     topbar_anim: TopBarAnimState,
-    active_shade: Option<String>,
     media_hovered: bool,
+    media_anchor_x: Option<f32>,
     last_frame_at: Option<Instant>,
     last_ws_scroll: Option<Instant>,
 }
@@ -137,10 +154,12 @@ impl ShellApp {
         let media = core.snapshots.mpris.borrow().clone();
         let network = core.snapshots.network.borrow().clone();
         let bluetooth = core.snapshots.bluetooth.borrow().clone();
+        let power = core.snapshots.power.borrow().clone();
         let battery = core.snapshots.battery.borrow().clone();
-        let notif_count = core.snapshots.notifications.borrow().len();
+        let notifications = core.snapshots.notifications.borrow().clone();
         let dnd = *core.snapshots.dnd.borrow();
         let tray = core.snapshots.tray.borrow().clone();
+        let calendar = core.snapshots.calendar.borrow().clone();
         let apps = core.snapshots.apps.borrow().clone();
         let memory = *core.snapshots.memory.borrow();
 
@@ -200,11 +219,13 @@ impl ShellApp {
             media,
             network,
             bluetooth,
+            power,
             battery,
             wallpaper_state,
-            notif_count,
+            notifications,
             dnd,
             tray,
+            calendar,
             apps,
             memory,
             now_local: chrono::Local::now(),
@@ -214,9 +235,10 @@ impl ShellApp {
             osd: OsdState::default(),
             toasts: ToastsState::default(),
             tooltip: TooltipState::default(),
+            shade: TopShadeState::default(),
             topbar_anim,
-            active_shade: None,
             media_hovered: false,
+            media_anchor_x: None,
             last_frame_at: None,
             last_ws_scroll: None,
         };
@@ -262,10 +284,116 @@ impl ShellApp {
             || self.osd.is_animating()
             || self.toasts.is_animating()
             || self.tooltip.is_animating()
+            || self.shade.is_animating(self.media.is_playing)
             || (!self.core.side_by_side
                 && self
                     .wallpaper
                     .is_animating(self.wallpaper_state.animate, self.is_wallpaper_paused()))
+    }
+
+    fn apply_shade_action(&mut self, action: ShadeSurfaceAction) -> Task<Message> {
+        match action {
+            ShadeSurfaceAction::None => Task::none(),
+            ShadeSurfaceAction::Close(id) => PlatformSurface::close_layer(id),
+            ShadeSurfaceAction::UpdateKeyboard { id, exclusive } => {
+                PlatformSurface::set_keyboard_focus(
+                    id,
+                    if exclusive {
+                        KeyboardFocus::Exclusive
+                    } else {
+                        KeyboardFocus::OnDemand
+                    },
+                )
+            }
+            ShadeSurfaceAction::Open {
+                output_key,
+                exclusive_keyboard,
+            } => {
+                let id = window::Id::unique();
+                self.shade.surface_id = Some(id);
+                let bottom_bar = self.core.side_by_side || self.cfg.bar.position == "bottom";
+                let floating = self.cfg.bar.bg_style == "floating";
+                let bar_h = self.cfg.bar.height.clamp(26, 64) as i32 + if floating { 8 } else { 0 };
+                let sbs_extra = if self.core.side_by_side { 8 } else { 0 };
+                let output = output_key
+                    .and_then(|k| self.outputs.get(&k))
+                    .map(|o| OutputTarget::Output(o.handle.clone()))
+                    .unwrap_or(OutputTarget::Active);
+                PlatformSurface::open_layer(LayerSurfaceSpec {
+                    id,
+                    namespace: "expd-shade".into(),
+                    layer: SurfaceLayer::Overlay,
+                    output,
+                    anchors: EdgeAnchors {
+                        top: true,
+                        bottom: true,
+                        left: true,
+                        right: true,
+                    },
+                    size: None,
+                    exclusive_zone: -1,
+                    margins: SurfaceMargins {
+                        top: if bottom_bar { 0 } else { bar_h },
+                        right: 0,
+                        bottom: if bottom_bar { bar_h + sbs_extra } else { 0 },
+                        left: 0,
+                    },
+                    keyboard: if exclusive_keyboard {
+                        KeyboardFocus::Exclusive
+                    } else {
+                        KeyboardFocus::OnDemand
+                    },
+                    input_zones: None,
+                })
+            }
+        }
+    }
+
+    fn stop_bt_discovery_if_needed(&self) {
+        if self.bluetooth.discovering {
+            self.core.dispatch(CoreCommand::SetBluetoothDiscovery(false));
+        }
+    }
+
+    fn close_shade(&mut self) -> Task<Message> {
+        if self.shade.active == Some(ShadeKind::QuickSettings)
+            && self.shade.qs.page == QsPage::Bluetooth
+        {
+            self.stop_bt_discovery_if_needed();
+        }
+        let act = self.shade.close();
+        self.apply_shade_action(act)
+    }
+
+    fn open_or_toggle_shade(
+        &mut self,
+        kind: ShadeKind,
+        qs_page: Option<QsPage>,
+        anchor_x: Option<f32>,
+        output_key: Option<u32>,
+        force_open: bool,
+    ) -> Task<Message> {
+        // Stop Bluetooth discovery when leaving BT page
+        if self.shade.active == Some(ShadeKind::QuickSettings)
+            && self.shade.qs.page == QsPage::Bluetooth
+            && (kind != ShadeKind::QuickSettings || qs_page != Some(QsPage::Bluetooth))
+        {
+            self.stop_bt_discovery_if_needed();
+        }
+        // Dismiss tooltip whenever opening a shade
+        self.tooltip.hide(true);
+        let prev_active = self.shade.active;
+        let act = if force_open {
+            self.shade.open(kind, qs_page, anchor_x, output_key, &self.cfg)
+        } else {
+            self.shade
+                .toggle(kind, qs_page, anchor_x, output_key, &self.cfg)
+        };
+        if self.shade.active == Some(ShadeKind::Calendar) && prev_active != Some(ShadeKind::Calendar)
+        {
+            self.core.dispatch(CoreCommand::CalendarRefresh);
+        }
+        self.apply_shade_action(act)
     }
 
     fn apply_tooltip_action(&mut self, action: TooltipSurfaceAction) -> Task<Message> {
@@ -449,6 +577,9 @@ impl ShellApp {
                 if self.tooltip.surface_id == Some(id) {
                     self.tooltip.on_surface_opened();
                 }
+                if self.shade.surface_id == Some(id) {
+                    self.shade.on_surface_opened();
+                }
                 Task::none()
             }
 
@@ -479,6 +610,8 @@ impl ShellApp {
                 }
                 let tip_act = self.tooltip.tick(now, dt, scale);
                 tasks.push(self.apply_tooltip_action(tip_act));
+                let shade_act = self.shade.tick(now, dt, self.media.is_playing, scale);
+                tasks.push(self.apply_shade_action(shade_act));
                 if !self.has_active_animations() {
                     self.last_frame_at = None;
                 }
@@ -497,6 +630,8 @@ impl ShellApp {
                 }
                 let tip_act = self.tooltip.tick(now, 0.0, scale);
                 tasks.push(self.apply_tooltip_action(tip_act));
+                let shade_act = self.shade.tick(now, 0.0, self.media.is_playing, scale);
+                tasks.push(self.apply_shade_action(shade_act));
                 Task::batch(tasks)
             }
 
@@ -554,6 +689,10 @@ impl ShellApp {
                     return Task::none();
                 }
                 if !prev.connected || !self.audio.connected {
+                    return Task::none();
+                }
+                // Suppress OSD while QuickSettings is open (avoids double feedback dragging sliders)
+                if self.shade.active == Some(ShadeKind::QuickSettings) {
                     return Task::none();
                 }
                 if self.audio.muted != prev.muted
@@ -615,6 +754,7 @@ impl ShellApp {
                 let cur_f = frac(&self.backlight);
                 if prev.available
                     && self.backlight.available
+                    && self.shade.active != Some(ShadeKind::QuickSettings)
                     && (cur_f - frac(&prev)).abs() >= 0.009
                 {
                     return self.trigger_osd(OsdPayload {
@@ -644,6 +784,10 @@ impl ShellApp {
             }
             Message::BluetoothUpdated(st) => {
                 self.bluetooth = st;
+                Task::none()
+            }
+            Message::PowerUpdated(st) => {
+                self.power = st;
                 Task::none()
             }
             Message::BatteryUpdated(st) => {
@@ -690,7 +834,7 @@ impl ShellApp {
                 Task::none()
             }
             Message::NotificationsUpdated(list) => {
-                self.notif_count = list.len();
+                self.notifications = list;
                 Task::none()
             }
             Message::DndUpdated(dnd) => {
@@ -699,6 +843,10 @@ impl ShellApp {
             }
             Message::TrayUpdated(items) => {
                 self.tray = items;
+                Task::none()
+            }
+            Message::CalendarUpdated(st) => {
+                self.calendar = st;
                 Task::none()
             }
             Message::AppsUpdated(apps) => {
@@ -713,7 +861,7 @@ impl ShellApp {
             Message::CoreSignal(sig) => match sig {
                 CoreSignal::IpcCommand(cmd) => self.handle_ipc(cmd),
                 CoreSignal::NotificationAdded(entry) => {
-                    if self.dnd {
+                    if self.dnd || self.shade.active == Some(ShadeKind::Notifications) {
                         return Task::none();
                     }
                     if self.toasts.push(entry) {
@@ -751,18 +899,18 @@ impl ShellApp {
             },
 
             Message::TopBar(msg) => match msg {
-                TopBarMessage::ToggleShade(name) => {
-                    if self.active_shade.as_deref() == Some(name.as_str()) {
-                        self.active_shade = None;
-                    } else {
-                        self.active_shade = Some(name);
+                TopBarMessage::ToggleShade { name, output_key } => {
+                    if let Some(kind) = ShadeKind::from_name(&name) {
+                        let anchor = (kind == ShadeKind::MediaVolume)
+                            .then_some(self.media_anchor_x)
+                            .flatten();
+                        return self.open_or_toggle_shade(kind, None, anchor, output_key, false);
                     }
                     Task::none()
                 }
                 TopBarMessage::CloseOverlays => {
-                    self.active_shade = None;
                     self.tooltip.hide(true);
-                    Task::none()
+                    self.close_shade()
                 }
                 TopBarMessage::FocusWorkspace { index, output } => {
                     let out = (!output.is_empty()).then_some(output);
@@ -810,8 +958,13 @@ impl ShellApp {
                     self.core.dispatch(CoreCommand::MediaTogglePlay);
                     Task::none()
                 }
-                TopBarMessage::MediaHover(h) => {
-                    self.media_hovered = h;
+                TopBarMessage::MediaEnter(ax) => {
+                    self.media_hovered = true;
+                    self.media_anchor_x = Some(ax);
+                    Task::none()
+                }
+                TopBarMessage::MediaExit => {
+                    self.media_hovered = false;
                     Task::none()
                 }
                 TopBarMessage::NextKeyboardLayout => {
@@ -861,6 +1014,39 @@ impl ShellApp {
                 }
             },
 
+            Message::Shade(smsg) => self.handle_shade_message(smsg),
+
+            Message::EscapePressed => {
+                if self.shade.active == Some(ShadeKind::Calendar) && self.shade.calendar.composer_open
+                {
+                    self.shade.calendar.composer_open = false;
+                    let act = self.shade.sync_keyboard_mode();
+                    return self.apply_shade_action(act);
+                }
+                if self.shade.active == Some(ShadeKind::QuickSettings) {
+                    if self.shade.qs.wifi_pw_target.is_some() {
+                        self.shade.qs.wifi_pw_target = None;
+                        self.shade.qs.wifi_pw_input.clear();
+                        let act = self.shade.sync_keyboard_mode();
+                        return self.apply_shade_action(act);
+                    }
+                    if self.shade.qs.hotspot_form_open {
+                        self.shade.qs.hotspot_form_open = false;
+                        let act = self.shade.sync_keyboard_mode();
+                        return self.apply_shade_action(act);
+                    }
+                    if self.shade.qs.page != QsPage::Main {
+                        if self.shade.qs.page == QsPage::Bluetooth {
+                            self.stop_bt_discovery_if_needed();
+                        }
+                        self.shade.qs.page = QsPage::Main;
+                        let act = self.shade.sync_keyboard_mode();
+                        return self.apply_shade_action(act);
+                    }
+                }
+                self.close_shade()
+            }
+
             Message::Toast(tmsg) => match tmsg {
                 ToastMessage::Dismiss(id) => {
                     self.toasts.dismiss(id);
@@ -886,6 +1072,564 @@ impl ShellApp {
         }
     }
 
+    fn handle_shade_message(&mut self, msg: ShadeMessage) -> Task<Message> {
+        match msg {
+            ShadeMessage::BackdropClicked => self.close_shade(),
+
+            ShadeMessage::Keyboard(kmsg) => match kmsg {
+                KeyboardShadeMessage::SwitchLayout(idx) => {
+                    self.core.dispatch(CoreCommand::SwitchKeyboardLayout(idx));
+                    Task::none()
+                }
+                KeyboardShadeMessage::OpenConfig => {
+                    self.core.dispatch(CoreCommand::LauncherRunShell(
+                        "zed ~/.config/umbriel/config.toml || xdg-open ~/.config/umbriel/config.toml"
+                            .into(),
+                    ));
+                    self.close_shade()
+                }
+            },
+
+            ShadeMessage::Calendar(cmsg) => {
+                let today = self.now_local.date_naive();
+                match cmsg {
+                    CalendarShadeMessage::StepMonth(delta) => {
+                        self.shade.calendar.step_month(delta);
+                        Task::none()
+                    }
+                    CalendarShadeMessage::JumpToday => {
+                        self.shade.calendar.reset_to_today();
+                        Task::none()
+                    }
+                    CalendarShadeMessage::SelectDay(d) => {
+                        if self.shade.calendar.selected_day == Some(d) {
+                            self.shade.calendar.selected_day = None;
+                        } else {
+                            self.shade.calendar.selected_day = Some(d);
+                        }
+                        Task::none()
+                    }
+                    CalendarShadeMessage::Refresh => {
+                        self.core.dispatch(CoreCommand::CalendarRefresh);
+                        Task::none()
+                    }
+                    CalendarShadeMessage::ToggleComposer => {
+                        if !self.calendar.connected {
+                            let ev = self.shade.calendar.build_new_event(today);
+                            self.core.dispatch(CoreCommand::CalendarOpenCreate(ev));
+                            return self.close_shade();
+                        }
+                        self.shade.calendar.composer_open = !self.shade.calendar.composer_open;
+                        let act = self.shade.sync_keyboard_mode();
+                        self.apply_shade_action(act)
+                    }
+                    CalendarShadeMessage::ComposerTitleChanged(s) => {
+                        self.shade.calendar.ev_title = s;
+                        Task::none()
+                    }
+                    CalendarShadeMessage::ComposerToggleAllDay(v) => {
+                        self.shade.calendar.composer_all_day = v;
+                        Task::none()
+                    }
+                    CalendarShadeMessage::ComposerStartChanged(s) => {
+                        self.shade.calendar.ev_start = s;
+                        Task::none()
+                    }
+                    CalendarShadeMessage::ComposerEndChanged(s) => {
+                        self.shade.calendar.ev_end = s;
+                        Task::none()
+                    }
+                    CalendarShadeMessage::ComposerLocationChanged(s) => {
+                        self.shade.calendar.ev_location = s;
+                        Task::none()
+                    }
+                    CalendarShadeMessage::SubmitEvent => {
+                        let ev = self.shade.calendar.build_new_event(today);
+                        if !ev.summary.is_empty() {
+                            self.core.dispatch(CoreCommand::CalendarCreateEvent(ev));
+                            self.shade.calendar.ev_title.clear();
+                            self.shade.calendar.ev_location.clear();
+                            self.shade.calendar.composer_open = false;
+                            let act = self.shade.sync_keyboard_mode();
+                            return self.apply_shade_action(act);
+                        }
+                        Task::none()
+                    }
+                    CalendarShadeMessage::OpenInGoogleCalendar => {
+                        let ev = self.shade.calendar.build_new_event(today);
+                        self.core.dispatch(CoreCommand::CalendarOpenCreate(ev));
+                        self.shade.calendar.composer_open = false;
+                        self.close_shade()
+                    }
+                }
+            }
+
+            ShadeMessage::Media(mmsg) => match mmsg {
+                MediaShadeMessage::TogglePlay => {
+                    self.shade.media.spawn_ripple();
+                    self.core.dispatch(CoreCommand::MediaTogglePlay);
+                    Task::none()
+                }
+                MediaShadeMessage::Prev => {
+                    self.core.dispatch(CoreCommand::MediaPrev);
+                    Task::none()
+                }
+                MediaShadeMessage::Next => {
+                    self.core.dispatch(CoreCommand::MediaNext);
+                    Task::none()
+                }
+                MediaShadeMessage::SeekFraction(f) => {
+                    self.core.dispatch(CoreCommand::MediaSeekFraction(f as f64));
+                    Task::none()
+                }
+                MediaShadeMessage::TogglePlayerMenu => {
+                    self.shade.media.player_menu_open = !self.shade.media.player_menu_open;
+                    Task::none()
+                }
+                MediaShadeMessage::SelectPlayer(bus) => {
+                    self.shade.media.player_menu_open = false;
+                    self.core.dispatch(CoreCommand::MediaSelectPlayer(bus));
+                    Task::none()
+                }
+                MediaShadeMessage::FocusPlayer => {
+                    self.core.dispatch(CoreCommand::MediaFocusPlayer);
+                    self.close_shade()
+                }
+                MediaShadeMessage::OpenAudioMixer => self.open_or_toggle_shade(
+                    ShadeKind::QuickSettings,
+                    Some(QsPage::Audio),
+                    None,
+                    self.shade.output_key,
+                    true,
+                ),
+                MediaShadeMessage::SetAppVolume(v) => {
+                    let v64 = (v as f64).clamp(0.0, 1.5);
+                    if let Some(st) = match_player_stream(&self.media, &self.audio.app_streams) {
+                        let idx = st.index;
+                        let was_muted = st.muted;
+                        self.core.dispatch(CoreCommand::SetAppVolume(idx, v64));
+                        if was_muted && v64 > 0.01 {
+                            self.core.dispatch(CoreCommand::SetAppMute {
+                                index: idx,
+                                muted: false,
+                            });
+                        }
+                    } else if self.media.volume.is_some() {
+                        if v64 > 0.05 {
+                            self.shade.media.saved_mpris_vol = v64;
+                        }
+                        self.core.dispatch(CoreCommand::MediaSetVolume(v64.clamp(0.0, 1.0)));
+                    }
+                    Task::none()
+                }
+                MediaShadeMessage::ToggleAppMute => {
+                    if let Some(st) = match_player_stream(&self.media, &self.audio.app_streams) {
+                        self.core.dispatch(CoreCommand::ToggleAppMute(st.index));
+                    } else if let Some(mv) = self.media.volume {
+                        if mv <= 0.005 {
+                            let restore = self.shade.media.saved_mpris_vol.max(0.1);
+                            self.core.dispatch(CoreCommand::MediaSetVolume(restore));
+                        } else {
+                            self.shade.media.saved_mpris_vol = mv.max(0.1);
+                            self.core.dispatch(CoreCommand::MediaSetVolume(0.0));
+                        }
+                    }
+                    Task::none()
+                }
+                MediaShadeMessage::ScrollAppVolume(delta) => {
+                    if let Some(st) = match_player_stream(&self.media, &self.audio.app_streams) {
+                        let max_v = if st.volume > 1.02 { 1.5 } else { 1.0 };
+                        let next = (st.volume + delta as f64).clamp(0.0, max_v);
+                        self.core.dispatch(CoreCommand::SetAppVolume(st.index, next));
+                        if st.muted && next > 0.01 {
+                            self.core.dispatch(CoreCommand::SetAppMute {
+                                index: st.index,
+                                muted: false,
+                            });
+                        }
+                    } else if let Some(mv) = self.media.volume {
+                        let next = (mv + delta as f64).clamp(0.0, 1.0);
+                        self.core.dispatch(CoreCommand::MediaSetVolume(next));
+                    }
+                    Task::none()
+                }
+            },
+
+            ShadeMessage::Notifications(nmsg) => match nmsg {
+                NotificationsShadeMessage::ToggleGroup(key) => {
+                    self.shade.notifications.toggle_group(&key);
+                    Task::none()
+                }
+                NotificationsShadeMessage::ToggleItemExpand(id) => {
+                    self.shade.notifications.toggle_item(id);
+                    Task::none()
+                }
+                NotificationsShadeMessage::OpenItem {
+                    id,
+                    desktop_entry,
+                    app_name,
+                    has_default_action,
+                } => {
+                    if has_default_action {
+                        self.core.dispatch(CoreCommand::InvokeNotificationAction {
+                            id,
+                            action_key: "default".into(),
+                        });
+                    }
+                    let de_lo = desktop_entry.to_ascii_lowercase();
+                    let app_lo = app_name.to_ascii_lowercase();
+                    if let Some(win) = self.compositor.windows.iter().find(|w| {
+                        let aid = w.app_id.to_ascii_lowercase();
+                        (!de_lo.is_empty() && aid == de_lo)
+                            || (!app_lo.is_empty() && aid.contains(&app_lo))
+                    }) {
+                        self.core.dispatch(CoreCommand::FocusWindow(win.id.clone()));
+                    }
+                    self.close_shade()
+                }
+                NotificationsShadeMessage::InvokeAction { id, action_key } => {
+                    self.core
+                        .dispatch(CoreCommand::InvokeNotificationAction { id, action_key });
+                    self.close_shade()
+                }
+                NotificationsShadeMessage::DismissItem(id) => {
+                    self.core.dispatch(CoreCommand::DismissNotification(id));
+                    Task::none()
+                }
+                NotificationsShadeMessage::DismissGroup(ids) => {
+                    for id in ids {
+                        self.core.dispatch(CoreCommand::DismissNotification(id));
+                    }
+                    Task::none()
+                }
+                NotificationsShadeMessage::ClearAll => {
+                    self.core.dispatch(CoreCommand::ClearAllNotifications);
+                    Task::none()
+                }
+                NotificationsShadeMessage::ToggleDnd => {
+                    self.core.dispatch(CoreCommand::ToggleDnd);
+                    Task::none()
+                }
+                NotificationsShadeMessage::OpenQuickSettings => self.open_or_toggle_shade(
+                    ShadeKind::QuickSettings,
+                    Some(QsPage::Main),
+                    None,
+                    self.shade.output_key,
+                    true,
+                ),
+            },
+
+            ShadeMessage::Qs(qmsg) => match qmsg {
+                QsMessage::Navigate(page) => {
+                    if self.shade.qs.page == QsPage::Bluetooth && page != QsPage::Bluetooth {
+                        self.stop_bt_discovery_if_needed();
+                    }
+                    self.shade.qs.page = page;
+                    self.shade.qs.wifi_pw_target = None;
+                    self.shade.qs.hotspot_form_open = false;
+                    if page == QsPage::Edit {
+                        self.shade.qs.load_edit_from_config(&self.cfg);
+                    }
+                    let act = self.shade.sync_keyboard_mode();
+                    self.apply_shade_action(act)
+                }
+                QsMessage::Back => {
+                    if self.shade.qs.page == QsPage::Bluetooth {
+                        self.stop_bt_discovery_if_needed();
+                    }
+                    self.shade.qs.page = QsPage::Main;
+                    self.shade.qs.wifi_pw_target = None;
+                    self.shade.qs.hotspot_form_open = false;
+                    let act = self.shade.sync_keyboard_mode();
+                    self.apply_shade_action(act)
+                }
+                QsMessage::OpenWallpapers => {
+                    // Phase 4 BottomMorphShade will open WallpaperPicker here; random next for now or toast
+                    self.core.dispatch(CoreCommand::WallpaperRandom);
+                    self.close_shade()
+                }
+                QsMessage::OpenSettings => {
+                    self.core.dispatch(CoreCommand::PresentSettingsWindow);
+                    self.close_shade()
+                }
+                QsMessage::LockSession => {
+                    self.core.dispatch(CoreCommand::SessionLock);
+                    self.close_shade()
+                }
+                QsMessage::OpenPowerSession => {
+                    // Phase 4 BottomMorphShade will host SessionOverlay
+                    self.close_shade()
+                }
+                QsMessage::SetBrightness(v) => {
+                    self.core.dispatch(CoreCommand::SetBacklight(v as f64));
+                    Task::none()
+                }
+                QsMessage::SetVolume(v) => {
+                    self.core.dispatch(CoreCommand::SetVolume(v as f64));
+                    Task::none()
+                }
+                QsMessage::ToggleMute => {
+                    self.core.dispatch(CoreCommand::ToggleMute);
+                    Task::none()
+                }
+                QsMessage::SetMicVolume(v) => {
+                    self.core.dispatch(CoreCommand::SetMicVolume(v as f64));
+                    Task::none()
+                }
+                QsMessage::ToggleMicMute => {
+                    self.core.dispatch(CoreCommand::ToggleMicMute);
+                    Task::none()
+                }
+                QsMessage::ToggleDarkMode => {
+                    self.core.dispatch(CoreCommand::ToggleDarkMode);
+                    Task::none()
+                }
+                QsMessage::ToggleWifi => {
+                    self.core.dispatch(CoreCommand::ToggleWifi);
+                    Task::none()
+                }
+                QsMessage::ToggleBluetooth => {
+                    self.core.dispatch(CoreCommand::ToggleBluetoothPower);
+                    Task::none()
+                }
+                QsMessage::ToggleDnd => {
+                    self.core.dispatch(CoreCommand::ToggleDnd);
+                    Task::none()
+                }
+                QsMessage::CyclePowerProfile => {
+                    self.core.dispatch(CoreCommand::CyclePowerProfile);
+                    Task::none()
+                }
+                QsMessage::ToggleGameMode => {
+                    self.core.dispatch(CoreCommand::DockToggleGameMode);
+                    Task::none()
+                }
+                QsMessage::ToggleVisualizer => {
+                    let next = !self.cfg.media.visualizer_enabled;
+                    self.core.dispatch(CoreCommand::SetVisualizerEnabled(next));
+                    Task::none()
+                }
+                QsMessage::ToggleNightLight => {
+                    let next = !self.cfg.night_light.enabled;
+                    let temp = self.cfg.night_light.temperature_k;
+                    self.core.dispatch(CoreCommand::SetNightLight {
+                        enabled: next,
+                        temp_k: temp,
+                    });
+                    Task::none()
+                }
+                QsMessage::SetNightLightTemp(k) => {
+                    self.core.dispatch(CoreCommand::SetNightLight {
+                        enabled: true,
+                        temp_k: k.clamp(2000, 6500),
+                    });
+                    Task::none()
+                }
+                QsMessage::ScanWifi => {
+                    self.core.dispatch(CoreCommand::ScanWifi);
+                    Task::none()
+                }
+                QsMessage::ClickWifiAp {
+                    ap_path,
+                    ssid,
+                    secured,
+                    known,
+                    active,
+                } => {
+                    if active {
+                        self.core.dispatch(CoreCommand::DisconnectWifi);
+                    } else if secured && !known {
+                        self.shade.qs.wifi_pw_target = Some((ap_path, ssid));
+                        self.shade.qs.wifi_pw_input.clear();
+                        let act = self.shade.sync_keyboard_mode();
+                        return self.apply_shade_action(act);
+                    } else {
+                        self.core.dispatch(CoreCommand::ConnectWifi {
+                            ap_path,
+                            ssid,
+                            password: None,
+                        });
+                    }
+                    Task::none()
+                }
+                QsMessage::PromptWifiPassword { ap_path, ssid } => {
+                    self.shade.qs.wifi_pw_target = Some((ap_path, ssid));
+                    self.shade.qs.wifi_pw_input.clear();
+                    let act = self.shade.sync_keyboard_mode();
+                    self.apply_shade_action(act)
+                }
+                QsMessage::WifiPasswordChanged(s) => {
+                    self.shade.qs.wifi_pw_input = s;
+                    Task::none()
+                }
+                QsMessage::SubmitWifiPassword => {
+                    if let Some((ap_path, ssid)) = self.shade.qs.wifi_pw_target.take() {
+                        let pw = std::mem::take(&mut self.shade.qs.wifi_pw_input);
+                        self.core.dispatch(CoreCommand::ConnectWifi {
+                            ap_path,
+                            ssid,
+                            password: Some(pw),
+                        });
+                        let act = self.shade.sync_keyboard_mode();
+                        return self.apply_shade_action(act);
+                    }
+                    Task::none()
+                }
+                QsMessage::CancelWifiPassword => {
+                    self.shade.qs.wifi_pw_target = None;
+                    self.shade.qs.wifi_pw_input.clear();
+                    let act = self.shade.sync_keyboard_mode();
+                    self.apply_shade_action(act)
+                }
+                QsMessage::ToggleHotspotForm => {
+                    if self.network.hotspot_active {
+                        self.core.dispatch(CoreCommand::StopHotspot);
+                        return Task::none();
+                    }
+                    self.shade.qs.hotspot_form_open = !self.shade.qs.hotspot_form_open;
+                    let act = self.shade.sync_keyboard_mode();
+                    self.apply_shade_action(act)
+                }
+                QsMessage::HotspotSsidChanged(s) => {
+                    self.shade.qs.hotspot_ssid_input = s;
+                    Task::none()
+                }
+                QsMessage::HotspotPassChanged(s) => {
+                    self.shade.qs.hotspot_pass_input = s;
+                    Task::none()
+                }
+                QsMessage::StartHotspot => {
+                    let ssid = self.shade.qs.hotspot_ssid_input.trim().to_string();
+                    let pass = self.shade.qs.hotspot_pass_input.trim().to_string();
+                    self.core.dispatch(CoreCommand::StartHotspot {
+                        ssid: (!ssid.is_empty()).then_some(ssid),
+                        password: (!pass.is_empty()).then_some(pass),
+                    });
+                    self.shade.qs.hotspot_form_open = false;
+                    let act = self.shade.sync_keyboard_mode();
+                    self.apply_shade_action(act)
+                }
+                QsMessage::StopHotspot => {
+                    self.core.dispatch(CoreCommand::StopHotspot);
+                    Task::none()
+                }
+                QsMessage::ToggleHotspotPassReveal => {
+                    self.shade.qs.hotspot_pass_revealed = !self.shade.qs.hotspot_pass_revealed;
+                    Task::none()
+                }
+                QsMessage::ToggleEthernet { device, connected } => {
+                    self.core
+                        .dispatch(CoreCommand::ToggleEthernet { device, connected });
+                    Task::none()
+                }
+                QsMessage::ToggleBtDiscovery => {
+                    let next = !self.bluetooth.discovering;
+                    self.core.dispatch(CoreCommand::SetBluetoothDiscovery(next));
+                    Task::none()
+                }
+                QsMessage::ConnectBt(path) => {
+                    self.core.dispatch(CoreCommand::ConnectBluetooth(path));
+                    Task::none()
+                }
+                QsMessage::DisconnectBt(path) => {
+                    self.core.dispatch(CoreCommand::DisconnectBluetooth(path));
+                    Task::none()
+                }
+                QsMessage::SetDefaultSink(name) => {
+                    self.core.dispatch(CoreCommand::SetDefaultSink(name));
+                    Task::none()
+                }
+                QsMessage::SetDefaultSource(name) => {
+                    self.core.dispatch(CoreCommand::SetDefaultSource(name));
+                    Task::none()
+                }
+                QsMessage::SetAppVolume(idx, v) => {
+                    self.core
+                        .dispatch(CoreCommand::SetAppVolume(idx, v as f64));
+                    Task::none()
+                }
+                QsMessage::ToggleAppMute(idx) => {
+                    self.core.dispatch(CoreCommand::ToggleAppMute(idx));
+                    Task::none()
+                }
+                QsMessage::ToggleProfilesAccordion => {
+                    self.shade.qs.profiles_expanded = !self.shade.qs.profiles_expanded;
+                    Task::none()
+                }
+                QsMessage::SetCardProfile { card, profile } => {
+                    self.core
+                        .dispatch(CoreCommand::SetCardProfile { card, profile });
+                    Task::none()
+                }
+                QsMessage::EditSelect(id) => {
+                    self.shade.qs.edit_selected = Some(id);
+                    Task::none()
+                }
+                QsMessage::EditToggleSpan(id) => {
+                    self.shade.qs.push_edit_undo();
+                    let cur = self.shade.qs.edit_spans.get(&id).copied().unwrap_or(2);
+                    self.shade.qs.edit_spans.insert(id, if cur <= 1 { 2 } else { 1 });
+                    self.core.dispatch(CoreCommand::SaveQsLayout {
+                        tiles: self.shade.qs.edit_tiles.clone(),
+                        spans: self.shade.qs.edit_spans.clone(),
+                    });
+                    Task::none()
+                }
+                QsMessage::EditMove { id, delta } => {
+                    if let Some(pos) = self.shade.qs.edit_tiles.iter().position(|x| x == &id) {
+                        let next_i = (pos as i32 + delta)
+                            .clamp(0, (self.shade.qs.edit_tiles.len().saturating_sub(1)) as i32)
+                            as usize;
+                        if next_i != pos {
+                            self.shade.qs.push_edit_undo();
+                            let item = self.shade.qs.edit_tiles.remove(pos);
+                            self.shade.qs.edit_tiles.insert(next_i, item);
+                            self.core.dispatch(CoreCommand::SaveQsLayout {
+                                tiles: self.shade.qs.edit_tiles.clone(),
+                                spans: self.shade.qs.edit_spans.clone(),
+                            });
+                        }
+                    }
+                    Task::none()
+                }
+                QsMessage::EditRemove(id) => {
+                    if self.shade.qs.edit_tiles.len() > 1 {
+                        self.shade.qs.push_edit_undo();
+                        self.shade.qs.edit_tiles.retain(|x| x != &id);
+                        self.shade.qs.edit_selected = self.shade.qs.edit_tiles.first().cloned();
+                        self.core.dispatch(CoreCommand::SaveQsLayout {
+                            tiles: self.shade.qs.edit_tiles.clone(),
+                            spans: self.shade.qs.edit_spans.clone(),
+                        });
+                    }
+                    Task::none()
+                }
+                QsMessage::EditAdd(id) => {
+                    if !self.shade.qs.edit_tiles.contains(&id) {
+                        self.shade.qs.push_edit_undo();
+                        self.shade.qs.edit_tiles.push(id.clone());
+                        self.shade.qs.edit_spans.entry(id.clone()).or_insert(2);
+                        self.shade.qs.edit_selected = Some(id);
+                        self.core.dispatch(CoreCommand::SaveQsLayout {
+                            tiles: self.shade.qs.edit_tiles.clone(),
+                            spans: self.shade.qs.edit_spans.clone(),
+                        });
+                    }
+                    Task::none()
+                }
+                QsMessage::EditUndo => {
+                    if self.shade.qs.pop_edit_undo() {
+                        self.core.dispatch(CoreCommand::SaveQsLayout {
+                            tiles: self.shade.qs.edit_tiles.clone(),
+                            spans: self.shade.qs.edit_spans.clone(),
+                        });
+                    }
+                    Task::none()
+                }
+            },
+        }
+    }
+
     fn handle_ipc(&mut self, cmd: String) -> Task<Message> {
         info!("shell: IPC command '{cmd}'");
         let parts: Vec<&str> = cmd.split_whitespace().collect();
@@ -896,17 +1640,29 @@ impl ShellApp {
                 Task::none()
             }
             ["close"] => {
-                self.active_shade = None;
-                Task::none()
+                self.tooltip.hide(true);
+                self.close_shade()
             }
             ["test-notification"] => {
                 self.core.dispatch(CoreCommand::SendTestNotification);
                 Task::none()
             }
             ["toggle", target] => {
-                self.update(Message::TopBar(TopBarMessage::ToggleShade(
-                    (*target).to_string(),
-                )))
+                if let Some(kind) = ShadeKind::from_name(target) {
+                    return self.open_or_toggle_shade(kind, None, None, None, false);
+                }
+                Task::none()
+            }
+            ["qs", sub] => {
+                let page = match sub.to_ascii_lowercase().as_str() {
+                    "wifi" | "network" => QsPage::Wifi,
+                    "bluetooth" | "bt" => QsPage::Bluetooth,
+                    "audio" | "sound" | "mixer" => QsPage::Audio,
+                    "nightlight" | "night-light" => QsPage::NightLight,
+                    "edit" => QsPage::Edit,
+                    _ => QsPage::Main,
+                };
+                self.open_or_toggle_shade(ShadeKind::QuickSettings, Some(page), None, None, true)
             }
             ["dark"] => {
                 self.core.dispatch(CoreCommand::ToggleDarkMode);
@@ -927,6 +1683,30 @@ impl ShellApp {
         }
         if self.tooltip.surface_id == Some(id) {
             return self.tooltip.view(ui_theme, self.motion_scale());
+        }
+        if self.shade.surface_id == Some(id) {
+            let ctx = TopShadeContext {
+                state: &self.shade,
+                cfg: &self.cfg,
+                theme: ui_theme,
+                compositor: &self.compositor,
+                audio: &self.audio,
+                backlight: &self.backlight,
+                media: &self.media,
+                network: &self.network,
+                bluetooth: &self.bluetooth,
+                power: &self.power,
+                battery: &self.battery,
+                notifications: &self.notifications,
+                dnd: self.dnd,
+                calendar: &self.calendar,
+                memory: self.memory,
+                icon_cache: &self.icon_cache,
+                now_local: self.now_local,
+                from_bottom: self.core.side_by_side || self.cfg.bar.position == "bottom",
+                motion_scale: self.motion_scale(),
+            };
+            return shades::view(&ctx).map(Message::Shade);
         }
 
         // Check per-output surfaces
@@ -965,12 +1745,12 @@ impl ShellApp {
             bluetooth: &self.bluetooth,
             battery: &self.battery,
             tray: &self.tray,
-            notif_count: self.notif_count,
+            notif_count: self.notifications.len(),
             dnd: self.dnd,
             memory: self.memory,
             apps: &self.apps,
             icon_cache: &self.icon_cache,
-            active_shade: self.active_shade.as_deref(),
+            active_shade: self.shade.active_bar_id(),
             media_hovered: self.media_hovered,
             anim: &self.topbar_anim,
             now_local: self.now_local,
@@ -992,17 +1772,32 @@ impl ShellApp {
             Subscription::run_with(CoreSub(6, Arc::clone(c)), media_stream),
             Subscription::run_with(CoreSub(7, Arc::clone(c)), network_stream),
             Subscription::run_with(CoreSub(8, Arc::clone(c)), bluetooth_stream),
+            Subscription::run_with(CoreSub(17, Arc::clone(c)), power_stream),
             Subscription::run_with(CoreSub(9, Arc::clone(c)), battery_stream),
             Subscription::run_with(CoreSub(10, Arc::clone(c)), wallpaper_stream),
             Subscription::run_with(CoreSub(11, Arc::clone(c)), notifications_stream),
             Subscription::run_with(CoreSub(12, Arc::clone(c)), dnd_stream),
             Subscription::run_with(CoreSub(13, Arc::clone(c)), tray_stream),
+            Subscription::run_with(CoreSub(18, Arc::clone(c)), calendar_stream),
             Subscription::run_with(CoreSub(14, Arc::clone(c)), apps_stream),
             Subscription::run_with(CoreSub(15, Arc::clone(c)), memory_stream),
             Subscription::run_with(CoreSub(16, Arc::clone(c)), signal_stream),
-            Subscription::run_with(self.cfg.bar.clock_show_seconds, clock_stream),
+            Subscription::run_with(
+                self.cfg.bar.clock_show_seconds || self.shade.active == Some(ShadeKind::Calendar),
+                clock_stream,
+            ),
             window::open_events().map(Message::WindowOpened),
         ];
+
+        if self.shade.is_open() {
+            subs.push(iced::event::listen_with(|ev, _status, _id| match ev {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::EscapePressed),
+                _ => None,
+            }));
+        }
 
         // Wake overlay timer ONLY while an OSD, toast, or tooltip deadline is pending.
         if self.osd.hide_deadline().is_some()
@@ -1111,11 +1906,13 @@ watch_stream!(backlight_stream, backlight, Message::BacklightUpdated);
 watch_stream!(media_stream, mpris, Message::MediaUpdated);
 watch_stream!(network_stream, network, Message::NetworkUpdated);
 watch_stream!(bluetooth_stream, bluetooth, Message::BluetoothUpdated);
+watch_stream!(power_stream, power, Message::PowerUpdated);
 watch_stream!(battery_stream, battery, Message::BatteryUpdated);
 watch_stream!(wallpaper_stream, wallpaper, Message::WallpaperUpdated);
 watch_stream!(notifications_stream, notifications, Message::NotificationsUpdated);
 watch_stream!(dnd_stream, dnd, Message::DndUpdated);
 watch_stream!(tray_stream, tray, Message::TrayUpdated);
+watch_stream!(calendar_stream, calendar, Message::CalendarUpdated);
 watch_stream!(apps_stream, apps, Message::AppsUpdated);
 watch_stream!(memory_stream, memory, Message::MemoryUpdated);
 

@@ -32,7 +32,10 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub enum TopBarMessage {
-    ToggleShade(String),
+    ToggleShade {
+        name: String,
+        output_key: Option<u32>,
+    },
     CloseOverlays,
     FocusWorkspace { index: i32, output: String },
     PrevWorkspace,
@@ -41,7 +44,8 @@ pub enum TopBarMessage {
     FocusWindow(String),
     ToggleScratchpad(String),
     MediaTogglePlay,
-    MediaHover(bool),
+    MediaEnter(f32),
+    MediaExit,
     NextKeyboardLayout,
     TrayActivate { service: String, object_path: String },
     TrayMenu { service: String, menu_path: String },
@@ -762,7 +766,10 @@ fn render_clock<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
         };
 
     mouse_area(bar_pill(content, st, 26.0, 9.0))
-        .on_press(TopBarMessage::ToggleShade("calendar".into()))
+        .on_press(TopBarMessage::ToggleShade {
+            name: "calendar".into(),
+            output_key: ctx.output_key,
+        })
         .on_enter(TopBarMessage::PillHover(Some("clock".into())))
         .on_exit(TopBarMessage::PillHover(None))
         .interaction(mouse::Interaction::Pointer)
@@ -1290,21 +1297,30 @@ fn render_media<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage
             ..Default::default()
         });
 
+    let output_key = ctx.output_key;
     let right_msg = if bar.media_right_click_volume {
-        TopBarMessage::ToggleShade("mediaVolume".into())
+        TopBarMessage::ToggleShade {
+            name: "mediaVolume".into(),
+            output_key,
+        }
     } else {
         TopBarMessage::MediaTogglePlay
     };
 
     Some(
-        mouse_area(pill_box)
-            .on_press(TopBarMessage::ToggleShade("media".into()))
-            .on_middle_press(TopBarMessage::MediaTogglePlay)
-            .on_right_press(right_msg)
-            .on_enter(TopBarMessage::MediaHover(true))
-            .on_exit(TopBarMessage::MediaHover(false))
-            .interaction(mouse::Interaction::Pointer)
-            .into(),
+        AnchorHover::new(
+            mouse_area(pill_box)
+                .on_press(TopBarMessage::ToggleShade {
+                    name: "media".into(),
+                    output_key,
+                })
+                .on_middle_press(TopBarMessage::MediaTogglePlay)
+                .on_right_press(right_msg)
+                .interaction(mouse::Interaction::Pointer),
+            TopBarMessage::MediaEnter,
+            TopBarMessage::MediaExit,
+        )
+        .into(),
     )
 }
 
@@ -1442,7 +1458,10 @@ fn render_keyboard<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMess
             24.0,
             7.0,
         ))
-        .on_press(TopBarMessage::ToggleShade("keyboard".into()))
+        .on_press(TopBarMessage::ToggleShade {
+            name: "keyboard".into(),
+            output_key: ctx.output_key,
+        })
         .on_right_press(TopBarMessage::NextKeyboardLayout)
         .on_enter(TopBarMessage::PillHover(Some("keyboard".into())))
         .on_exit(TopBarMessage::PillHover(None))
@@ -1543,7 +1562,10 @@ fn render_notifications<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBa
 
     Some(
         mouse_area(pill)
-            .on_press(TopBarMessage::ToggleShade("notifications".into()))
+            .on_press(TopBarMessage::ToggleShade {
+                name: "notifications".into(),
+                output_key: ctx.output_key,
+            })
             .on_enter(TopBarMessage::PillHover(Some("notifications".into())))
             .on_exit(TopBarMessage::PillHover(None))
             .interaction(mouse::Interaction::Pointer)
@@ -1738,7 +1760,10 @@ fn render_status<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> {
     }
 
     mouse_area(bar_pill(r, st, 24.0, 7.0))
-        .on_press(TopBarMessage::ToggleShade("qs".into()))
+        .on_press(TopBarMessage::ToggleShade {
+            name: "qs".into(),
+            output_key: ctx.output_key,
+        })
         .on_enter(TopBarMessage::PillHover(Some("status".into())))
         .on_exit(TopBarMessage::PillHover(None))
         .interaction(mouse::Interaction::Pointer)
