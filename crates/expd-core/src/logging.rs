@@ -109,8 +109,11 @@ pub fn init_logging() {
         file: Arc::new(Mutex::new(RotatingFileInner::open_fresh(log_path))),
     };
 
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,wgpu=warn,naga=warn,iced_wgpu=warn,zbus=warn"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new(
+            "info,wgpu=warn,wgpu_core=warn,wgpu_hal=error,naga=warn,iced_wgpu=warn,iced_winit=warn,usvg=error,zbus=warn",
+        )
+    });
 
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
