@@ -238,11 +238,12 @@ impl TopShadeState {
         anchor_x: Option<f32>,
         output_key: Option<u32>,
         cfg: &ShellConfig,
+        notifications: &[NotificationEntry],
     ) -> ShadeSurfaceAction {
         if self.active == Some(kind) && qs_page.is_none() {
             return self.close();
         }
-        self.open(kind, qs_page, anchor_x, output_key, cfg)
+        self.open(kind, qs_page, anchor_x, output_key, cfg, notifications)
     }
 
     pub fn open(
@@ -252,6 +253,7 @@ impl TopShadeState {
         anchor_x: Option<f32>,
         output_key: Option<u32>,
         cfg: &ShellConfig,
+        notifications: &[NotificationEntry],
     ) -> ShadeSurfaceAction {
         let now = Instant::now();
         let prev_rendered = self.rendered;
@@ -262,6 +264,9 @@ impl TopShadeState {
 
         if kind == ShadeKind::Calendar {
             self.calendar.reset_to_today();
+        }
+        if kind == ShadeKind::Notifications {
+            self.notifications.reset_scroll(notifications);
         }
         if kind != ShadeKind::Media {
             self.media.player_menu_open = false;
@@ -380,6 +385,8 @@ impl TopShadeState {
                         && self.media.is_animating(media_playing))
                     || (self.rendered == Some(ShadeKind::Calendar) && self.calendar.is_animating())
                     || (self.rendered == Some(ShadeKind::QuickSettings) && self.qs.is_animating())
+                    || (self.rendered == Some(ShadeKind::Notifications)
+                        && self.notifications.is_animating())
             }
         }
     }
@@ -389,6 +396,7 @@ impl TopShadeState {
         now: Instant,
         dt: f32,
         media: &MediaState,
+        notifications: &[NotificationEntry],
         scale: MotionScale,
     ) -> ShadeSurfaceAction {
         // Failsafe fallback if Wayland configure never fires within 120ms
@@ -414,6 +422,9 @@ impl TopShadeState {
                     }
                     if self.rendered == Some(ShadeKind::QuickSettings) {
                         self.qs.tick(now, scale);
+                    }
+                    if self.rendered == Some(ShadeKind::Notifications) {
+                        self.notifications.tick(dt, notifications, scale);
                     }
                 }
                 if let Some(t0) = self.fade_in_at {

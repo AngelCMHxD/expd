@@ -17,12 +17,14 @@ use crate::views::osd::{OsdPayload, OsdState};
 use crate::views::shades::calendar::CalendarShadeMessage;
 use crate::views::shades::keyboard::KeyboardShadeMessage;
 use crate::views::shades::media::{MediaShadeMessage, match_player_stream};
-use crate::views::shades::notifications::NotificationsShadeMessage;
+use crate::views::shades::notifications::{NotificationsShadeMessage, notif_scroll_id};
 use crate::views::shades::quick_settings::{QsMessage, QsPage};
 use crate::views::shades::{
     self, ShadeKind, ShadeMessage, ShadeSurfaceAction, TopShadeContext, TopShadeState,
 };
-use crate::views::toasts::{ToastMessage, ToastsState};
+use crate::views::toasts::{
+    TOAST_SURFACE_H, TOAST_SURFACE_W, ToastMessage, ToastsState,
+};
 use crate::views::tooltip::{TooltipState, TooltipSurfaceAction};
 use crate::views::topbar::{self, TopBarAnimState, TopBarContext, TopBarMessage};
 use crate::views::wallpaper::{DecodedWallpaper, WallpaperController, decode_wallpaper_blocking};
@@ -400,10 +402,23 @@ impl ShellApp {
         };
         let prev_active = self.shade.active;
         let act = if force_open {
-            self.shade.open(kind, qs_page, anchor_x, output_key, &self.cfg)
+            self.shade.open(
+                kind,
+                qs_page,
+                anchor_x,
+                output_key,
+                &self.cfg,
+                &self.notifications,
+            )
         } else {
-            self.shade
-                .toggle(kind, qs_page, anchor_x, output_key, &self.cfg)
+            self.shade.toggle(
+                kind,
+                qs_page,
+                anchor_x,
+                output_key,
+                &self.cfg,
+                &self.notifications,
+            )
         };
         if self.shade.active == Some(ShadeKind::Calendar) && prev_active != Some(ShadeKind::Calendar)
         {
@@ -609,12 +624,15 @@ impl ShellApp {
 
     fn open_toasts_surface(&mut self) -> Task<Message> {
         if self.toasts.surface_id.is_some() {
-            return Task::none();
+            return self.sync_toast_input_zone();
         }
         let id = window::Id::unique();
         self.toasts.surface_id = Some(id);
         let bottom_bar = self.cfg.bar.position == "bottom";
-        let bar_h = self.cfg.bar.height as i32;
+        let floating = self.cfg.bar.bg_style == "floating";
+        let bar_h = self.cfg.bar.height.clamp(26, 64) as i32 + if floating { 8 } else { 0 };
+        let zone = self.toasts.desired_input_rect();
+        let _ = self.toasts.take_input_zone_update();
         PlatformSurface::open_layer(LayerSurfaceSpec {
             id,
             namespace: "expd-toasts".into(),
@@ -626,17 +644,32 @@ impl ShellApp {
                 left: false,
                 right: true,
             },
-            size: Some((Some(372), Some(460))),
+            size: Some((Some(TOAST_SURFACE_W), Some(TOAST_SURFACE_H))),
             exclusive_zone: -1,
             margins: SurfaceMargins {
-                top: if bottom_bar { 8 } else { bar_h + 8 },
-                right: 8,
-                bottom: if bottom_bar { bar_h + 8 } else { 8 },
+                top: if bottom_bar {
+                    8
+                } else if self.core.side_by_side {
+                    42
+                } else {
+                    bar_h + 6
+                },
+                right: 0,
+                bottom: if bottom_bar { bar_h + 6 } else { 8 },
                 left: 0,
             },
             keyboard: KeyboardFocus::None,
-            input_zones: None,
+            input_zones: Some(vec![zone]),
         })
+    }
+
+    fn sync_toast_input_zone(&mut self) -> Task<Message> {
+        if let Some(id) = self.toasts.surface_id
+            && let Some(rect) = self.toasts.take_input_zone_update()
+        {
+            return PlatformSurface::set_input_zones(id, vec![rect]);
+        }
+        Task::none()
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -737,10 +770,12 @@ impl ShellApp {
                 }
                 if let Some(closed_toasts) = self.toasts.tick(now, dt, scale) {
                     tasks.push(PlatformSurface::close_layer(closed_toasts));
+                } else {
+                    tasks.push(self.sync_toast_input_zone());
                 }
                 let tip_act = self.tooltip.tick(now, dt, scale);
                 tasks.push(self.apply_tooltip_action(tip_act));
-                let shade_act = self.shade.tick(now, dt, &self.media, scale);
+                let shade_act = self.shade.tick(now, dt, &self.media, &self.notifications, scale);
                 tasks.push(self.apply_shade_action(shade_act));
                 if let Some(closed_menu) = self.context_menu.tick(now, dt, scale) {
                     tasks.push(PlatformSurface::close_layer(closed_menu));
@@ -760,10 +795,12 @@ impl ShellApp {
                 }
                 if let Some(closed_toasts) = self.toasts.tick(now, 0.0, scale) {
                     tasks.push(PlatformSurface::close_layer(closed_toasts));
+                } else {
+                    tasks.push(self.sync_toast_input_zone());
                 }
                 let tip_act = self.tooltip.tick(now, 0.0, scale);
                 tasks.push(self.apply_tooltip_action(tip_act));
-                let shade_act = self.shade.tick(now, 0.0, &self.media, scale);
+                let shade_act = self.shade.tick(now, 0.0, &self.media, &self.notifications, scale);
                 tasks.push(self.apply_shade_action(shade_act));
                 if let Some(closed_menu) = self.context_menu.tick(now, 0.0, scale) {
                     tasks.push(PlatformSurface::close_layer(closed_menu));
@@ -973,6 +1010,9 @@ impl ShellApp {
             }
             Message::NotificationsUpdated(list) => {
                 self.notifications = list;
+                self.shade
+                    .notifications
+                    .sync_shelf_target(&self.notifications, false);
                 Task::none()
             }
             Message::DndUpdated(dnd) => {
@@ -1005,7 +1045,7 @@ impl ShellApp {
                     if self.toasts.push(entry) {
                         return self.open_toasts_surface();
                     }
-                    Task::none()
+                    self.sync_toast_input_zone()
                 }
                 CoreSignal::NotificationClosed(id) => {
                     self.toasts.dismiss(id);
@@ -1031,7 +1071,7 @@ impl ShellApp {
                     if self.toasts.push(entry) {
                         return self.open_toasts_surface();
                     }
-                    Task::none()
+                    self.sync_toast_input_zone()
                 }
                 CoreSignal::TrayMenuReady {
                     service,
@@ -1269,20 +1309,43 @@ impl ShellApp {
             }
 
             Message::Toast(tmsg) => match tmsg {
+                ToastMessage::OpenItem {
+                    id,
+                    desktop_entry,
+                    app_name,
+                    has_default_action,
+                } => {
+                    if has_default_action {
+                        self.core.dispatch(CoreCommand::InvokeNotificationAction {
+                            id,
+                            action_key: "default".into(),
+                        });
+                    }
+                    let target_entry = desktop_entry.to_ascii_lowercase();
+                    let target_app = app_name.to_ascii_lowercase();
+                    if let Some(win) = self.compositor.windows.iter().find(|w| {
+                        let aid = w.app_id.to_ascii_lowercase();
+                        (!target_entry.is_empty() && aid == target_entry)
+                            || (!target_app.is_empty() && aid.contains(&target_app))
+                    }) {
+                        self.core.dispatch(CoreCommand::FocusWindow(win.id.clone()));
+                    }
+                    self.toasts.dismiss(id);
+                    self.sync_toast_input_zone()
+                }
                 ToastMessage::Dismiss(id) => {
                     self.toasts.dismiss(id);
-                    self.core.dispatch(CoreCommand::DismissNotification(id));
-                    Task::none()
+                    self.sync_toast_input_zone()
                 }
                 ToastMessage::InvokeAction { id, action_key } => {
                     self.toasts.dismiss(id);
                     self.core
                         .dispatch(CoreCommand::InvokeNotificationAction { id, action_key });
-                    Task::none()
+                    self.sync_toast_input_zone()
                 }
-                ToastMessage::HoverChanged { id, hovered } => {
-                    self.toasts.set_hovered(id, hovered);
-                    Task::none()
+                ToastMessage::StackHoverChanged(hovered) => {
+                    self.toasts.set_stack_hovered(hovered);
+                    self.sync_toast_input_zone()
                 }
             },
 
@@ -1479,11 +1542,15 @@ impl ShellApp {
 
             ShadeMessage::Notifications(nmsg) => match nmsg {
                 NotificationsShadeMessage::ToggleGroup(key) => {
-                    self.shade.notifications.toggle_group(&key);
+                    self.shade
+                        .notifications
+                        .toggle_group(&key, &self.notifications);
                     Task::none()
                 }
                 NotificationsShadeMessage::ToggleItemExpand(id) => {
-                    self.shade.notifications.toggle_item(id);
+                    self.shade
+                        .notifications
+                        .toggle_item(id, &self.notifications);
                     Task::none()
                 }
                 NotificationsShadeMessage::OpenItem {
@@ -1539,6 +1606,29 @@ impl ShellApp {
                     self.shade.output_key,
                     true,
                 ),
+                NotificationsShadeMessage::Scrolled {
+                    offset_y,
+                    viewport_h,
+                    content_h,
+                } => {
+                    self.shade.notifications.on_scrolled(
+                        offset_y,
+                        viewport_h,
+                        content_h,
+                        &self.notifications,
+                    );
+                    Task::none()
+                }
+                NotificationsShadeMessage::ScrollShelfDown => {
+                    let next_y = self.shade.notifications.next_shelf_scroll_y();
+                    iced::widget::operation::scroll_to(
+                        notif_scroll_id(),
+                        iced::widget::scrollable::AbsoluteOffset {
+                            x: Some(0.0),
+                            y: Some(next_y),
+                        },
+                    )
+                }
             },
 
             ShadeMessage::Qs(qmsg) => match qmsg {
@@ -1915,7 +2005,10 @@ impl ShellApp {
             return self.osd.view(ui_theme);
         }
         if self.toasts.surface_id == Some(id) {
-            return self.toasts.view(ui_theme).map(Message::Toast);
+            return self
+                .toasts
+                .view(ui_theme, &self.icon_cache)
+                .map(Message::Toast);
         }
         if self.tooltip.surface_id == Some(id) {
             return self.tooltip.view(ui_theme, self.motion_scale());
