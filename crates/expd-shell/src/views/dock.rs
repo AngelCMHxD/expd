@@ -234,7 +234,7 @@ impl DockInstanceState {
             }
         }
 
-        let clamped_w = target_pill_w.max(120.0);
+        let clamped_w = target_pill_w.max(78.0);
         if (self.pill_width.value() - 240.0).abs() < 0.01 && self.pill_width.is_settled() {
             self.pill_width.snap(clamped_w);
         } else {
@@ -476,9 +476,11 @@ pub fn compute_is_suppressed(
 }
 
 pub fn target_pill_width(pinned_count: usize, unpinned_count: usize, viewport_w: f32) -> f32 {
-    let mut row_w = LAUNCHER_W + ROW_SPACING + DIVIDER_W;
+    let mut row_w = LAUNCHER_W;
     if pinned_count > 0 {
         row_w += ROW_SPACING
+            + DIVIDER_W
+            + ROW_SPACING
             + (pinned_count as f32) * SLOT_W
             + (pinned_count.saturating_sub(1) as f32) * SLOT_SPACING;
     }
@@ -489,7 +491,7 @@ pub fn target_pill_width(pinned_count: usize, unpinned_count: usize, viewport_w:
             + (unpinned_count as f32) * SLOT_W
             + (unpinned_count.saturating_sub(1) as f32) * SLOT_SPACING;
     }
-    (row_w + 32.0).min((viewport_w - 32.0).max(160.0))
+    (row_w + 32.0).min((viewport_w - 32.0).max(78.0))
 }
 
 #[derive(Debug, Clone)]
@@ -857,7 +859,7 @@ impl<'a> DockCanvasWidget<'a> {
         let icons_dy = 12.0 * (1.0 - p.clamp(0.0, 1.0));
 
         let surf_w = if self.is_popup {
-            self.pill_w.min((vw - 32.0).max(120.0))
+            self.pill_w.min((vw - 32.0).max(78.0))
         } else {
             vw
         };
@@ -875,9 +877,11 @@ impl<'a> DockCanvasWidget<'a> {
             height: PILL_H,
         };
 
-        let mut total_row_w = LAUNCHER_W + ROW_SPACING + DIVIDER_W;
+        let mut total_row_w = LAUNCHER_W;
         if !self.pinned_slots.is_empty() {
             total_row_w += ROW_SPACING
+                + DIVIDER_W
+                + ROW_SPACING
                 + self.pinned_slots.len() as f32 * SLOT_W
                 + self.pinned_slots.len().saturating_sub(1) as f32 * SLOT_SPACING;
         }
@@ -907,7 +911,7 @@ impl<'a> DockCanvasWidget<'a> {
                 + self.pinned_slots.len().saturating_sub(1) as f32 * SLOT_SPACING
         };
         let unpinned_x = if self.pinned_slots.is_empty() {
-            pinned_x + DIVIDER_W + ROW_SPACING
+            row_x + LAUNCHER_W + ROW_SPACING + DIVIDER_W + ROW_SPACING
         } else {
             pinned_x + pinned_w + ROW_SPACING + DIVIDER_W + ROW_SPACING
         };
@@ -1595,23 +1599,25 @@ impl<'a> Widget<DockMessage, iced::Theme, iced::Renderer> for DockCanvasWidget<'
                     }
                 });
 
-                // 3. First divider (after launcher button)
-                let div1_x = geom.row_x + LAUNCHER_W + ROW_SPACING;
+                // 3. First divider (only when pinned apps exist)
                 let div_y = geom.surface_rect.y + (geom.surface_rect.height - DIVIDER_H) * 0.5;
-                renderer.fill_quad(
-                    Quad {
-                        bounds: Rectangle {
-                            x: div1_x,
-                            y: div_y,
-                            width: DIVIDER_W,
-                            height: DIVIDER_H,
+                if !self.pinned_slots.is_empty() {
+                    let div1_x = geom.row_x + LAUNCHER_W + ROW_SPACING;
+                    renderer.fill_quad(
+                        Quad {
+                            bounds: Rectangle {
+                                x: div1_x,
+                                y: div_y,
+                                width: DIVIDER_W,
+                                height: DIVIDER_H,
+                            },
+                            border: Border::default(),
+                            shadow: Shadow::default(),
+                            snap: true,
                         },
-                        border: Border::default(),
-                        shadow: Shadow::default(),
-                        snap: true,
-                    },
-                    Background::Color(with_alpha(c.outline_variant, 0.7)),
-                );
+                        Background::Color(with_alpha(c.outline_variant, 0.7)),
+                    );
+                }
 
                 // Helper to draw a section's slots (non-dragged first, dragged on top!)
                 let draw_section = |renderer: &mut iced::Renderer,
