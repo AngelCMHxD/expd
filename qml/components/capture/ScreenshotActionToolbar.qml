@@ -79,7 +79,7 @@ Rectangle {
                 Text { text: "󰊓"; color: Theme.fgSurface; font.family: Theme.fontMono; font.pixelSize: 15 }
                 Text { text: "Full screen"; color: Theme.fgSurface; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium }
             }
-            MouseArea { id: fullM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: bottomToolbar.shot.selectFullScreen() }
+            MouseArea { id: fullM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: bottomToolbar.shot.triggerFullScreen() }
         }
 
         // Copy button (screenshot)

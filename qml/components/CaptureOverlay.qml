@@ -409,6 +409,16 @@ LayerWindow {
         session.hasSelection = true;
     }
 
+    function triggerFullScreen() {
+        if (!session) return;
+        selectFullScreen();
+        if (mode === "screenshot" && instantShot) {
+            commitScreenshot(true, autoCopy);
+        } else if (mode === "record") {
+            commitRecord();
+        }
+    }
+
     function commitScreenshot(doSave, doCopy) {
         if (textInputActive) commitTextInput();
         if (!hasSelection || selW < 2 || selH < 2) selectFullScreen();
