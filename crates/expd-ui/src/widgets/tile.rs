@@ -1023,7 +1023,8 @@ impl<'a, Message: Clone + 'a> Widget<Message, iced::Theme, iced::Renderer>
     }
 
     fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &Limits) -> Node {
-        let child_limits = Limits::new(Size::ZERO, Size::new(limits.max().width, self.height));
+        let inner_max_w = (limits.max().width - self.pad_x * 2.0).max(0.0);
+        let child_limits = Limits::new(Size::ZERO, Size::new(inner_max_w, self.height));
         let mut child_node =
             self.content
                 .as_widget_mut()
@@ -1215,12 +1216,36 @@ pub fn smooth_pill_button<'a, Message: Clone + 'a>(
     bg_hover: Color,
     on_press: Message,
 ) -> Element<'a, Message> {
+    smooth_rounded_button(
+        content,
+        width,
+        height,
+        pad_x,
+        height * 0.5,
+        bg_rest,
+        bg_hover,
+        on_press,
+    )
+}
+
+/// Smoothly animated rounded button with an explicit corner radius (e.g. concentric menu rows).
+#[allow(clippy::too_many_arguments)]
+pub fn smooth_rounded_button<'a, Message: Clone + 'a>(
+    content: impl Into<Element<'a, Message>>,
+    width: Length,
+    height: f32,
+    pad_x: f32,
+    radius: f32,
+    bg_rest: Color,
+    bg_hover: Color,
+    on_press: Message,
+) -> Element<'a, Message> {
     Element::new(SmoothPillBtn {
         content: content.into(),
         width,
         height,
         pad_x,
-        radius: height * 0.5,
+        radius,
         bg_rest,
         bg_hover,
         on_press,
