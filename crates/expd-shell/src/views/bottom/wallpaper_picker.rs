@@ -13,10 +13,20 @@ use expd_ui::icons::{IconName, vector_icon};
 use expd_ui::theme::{ExpdTheme, with_alpha};
 use expd_ui::widgets::tile::smooth_pill_button;
 use iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
-use iced::widget::{Image, Space, button, column, container, image, row, scrollable, stack, text};
+use iced::widget::{Id, Image, Space, button, column, container, image, row, scrollable, stack, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+
+const GRID_COLS: usize = 3;
+const CELL_H: f32 = 124.0;
+const ROW_GAP: f32 = 10.0;
+const ROW_STRIDE: f32 = CELL_H + ROW_GAP;
+const MAX_CACHED_THUMBS: usize = 96;
+
+pub fn wallpaper_scroll_id() -> Id {
+    Id::new("expd-wallpaper-scroll")
+}
 
 #[derive(Debug, Clone)]
 pub enum WallpaperPickerMessage {
@@ -25,24 +35,64 @@ pub enum WallpaperPickerMessage {
     ToggleAutoRotate,
     Random,
     Refresh,
+    Scrolled {
+        offset_y: f32,
+        viewport_h: f32,
+    },
 }
 
-#[derive(Default)]
 pub struct WallpaperPickerState {
     pub thumbs: HashMap<String, Option<image::Handle>>,
     pub in_flight: HashSet<String>,
+    pub scroll_y: f32,
+    pub viewport_h: f32,
+}
+
+impl Default for WallpaperPickerState {
+    fn default() -> Self {
+        Self {
+            thumbs: HashMap::new(),
+            in_flight: HashSet::new(),
+            scroll_y: 0.0,
+            viewport_h: 400.0,
+        }
+    }
 }
 
 impl WallpaperPickerState {
-    pub fn clear_cache(&mut self) {
-        self.thumbs.clear();
+    pub fn on_close(&mut self) {
+        self.scroll_y = 0.0;
         self.in_flight.clear();
     }
 
-    pub fn next_paths_to_decode(&mut self, wallpapers: &[String], batch: usize) -> Vec<String> {
-        let mut out = Vec::new();
-        for p in wallpapers {
-            if out.len() >= batch {
+    pub fn prune_to(&mut self, wallpapers: &[String]) {
+        let keep: HashSet<&str> = wallpapers.iter().map(String::as_str).collect();
+        self.thumbs.retain(|k, _| keep.contains(k.as_str()));
+        self.in_flight.retain(|k| keep.contains(k.as_str()));
+    }
+
+    pub fn has_pending(&self, wallpapers: &[String]) -> bool {
+        wallpapers
+            .iter()
+            .any(|p| !self.thumbs.contains_key(p) && !self.in_flight.contains(p))
+    }
+
+    /// Returns up to `max_in_flight - self.in_flight.len()` wallpaper paths to decode next,
+    /// prioritizing wallpapers in and immediately around the visible scroll viewport.
+    pub fn next_paths_to_decode(&mut self, wallpapers: &[String], max_in_flight: usize) -> Vec<String> {
+        if self.in_flight.len() >= max_in_flight || wallpapers.is_empty() {
+            return Vec::new();
+        }
+        let budget = max_in_flight - self.in_flight.len();
+        let first_vis_row = (self.scroll_y / ROW_STRIDE).floor().max(0.0) as usize;
+        let start_idx = (first_vis_row * GRID_COLS).min(wallpapers.len());
+
+        let mut out = Vec::with_capacity(budget);
+        for p in wallpapers[start_idx..]
+            .iter()
+            .chain(wallpapers[..start_idx].iter())
+        {
+            if out.len() >= budget {
                 break;
             }
             if !self.thumbs.contains_key(p) && !self.in_flight.contains(p) {
@@ -55,17 +105,30 @@ impl WallpaperPickerState {
 
     pub fn store_thumb(&mut self, path: String, handle: Option<image::Handle>) {
         self.in_flight.remove(&path);
+        if self.thumbs.len() >= MAX_CACHED_THUMBS
+            && !self.thumbs.contains_key(&path)
+            && let Some(evict_key) = self.thumbs.keys().next().cloned()
+        {
+            self.thumbs.remove(&evict_key);
+        }
         self.thumbs.insert(path, handle);
     }
 }
 
-/// Off-thread low-RAM cover-cropped thumbnail decoder (`320×180` max RGBA).
+/// Off-thread low-RAM cover-cropped thumbnail decoder (`224×126` RGBA, matching the ~`220×124`
+/// card slot so `iced_wgpu` never runs CPU `downsample_premultiplied` during animation/morph).
 pub fn decode_thumbnail_blocking(path: &str) -> Option<image::Handle> {
     if WallpaperState::is_video_file(path) {
         return None;
     }
     let img = ::image::open(path).ok()?;
-    let thumb = img.resize_to_fill(320, 180, ::image::imageops::FilterType::Triangle);
+    let (iw, ih) = (img.width(), img.height());
+    let pre = if iw > 672 || ih > 378 {
+        img.resize_to_fill(448, 252, ::image::imageops::FilterType::Nearest)
+    } else {
+        img
+    };
+    let thumb = pre.resize_to_fill(224, 126, ::image::imageops::FilterType::Triangle);
     let rgba = thumb.to_rgba8();
     let (w, h) = rgba.dimensions();
     Some(image::Handle::from_rgba(w, h, rgba.into_raw()))
@@ -250,24 +313,58 @@ pub fn view<'a>(
         .center_y(Length::Fill)
         .into()
     } else {
-        let cols = 3usize;
-        let cell_h = 124.0;
-        let mut grid_rows = column![].spacing(10).width(Length::Fill);
+        const OVERSCAN: f32 = ROW_STRIDE * 2.0;
+        let total_rows = wp.wallpapers.len().div_ceil(GRID_COLS);
+        let vis_top = (state.scroll_y - OVERSCAN).max(0.0);
+        let vis_bot = state.scroll_y + state.viewport_h.max(360.0) + OVERSCAN;
+        let first_row = ((vis_top / ROW_STRIDE).floor() as usize).min(total_rows);
+        let last_row = ((vis_bot / ROW_STRIDE).ceil() as usize).min(total_rows);
 
-        for chunk in wp.wallpapers.chunks(cols) {
+        let mut grid_rows = column![].spacing(0).width(Length::Fill);
+        if first_row > 0 {
+            grid_rows = grid_rows.push(Space::new().height(Length::Fixed(
+                first_row as f32 * ROW_STRIDE,
+            )));
+        }
+
+        for row_idx in first_row..last_row {
+            let start = row_idx * GRID_COLS;
+            let end = (start + GRID_COLS).min(wp.wallpapers.len());
+            let chunk = &wp.wallpapers[start..end];
             let mut r = row![].spacing(10).width(Length::Fill);
             for path in chunk {
-                r = r.push(thumb_card(state, path, wp.current == *path, cell_h, theme));
+                r = r.push(thumb_card(state, path, wp.current == *path, CELL_H, theme));
             }
-            for _ in chunk.len()..cols {
-                r = r.push(Space::new().width(Length::Fill).height(Length::Fixed(cell_h)));
+            for _ in chunk.len()..GRID_COLS {
+                r = r.push(Space::new().width(Length::Fill).height(Length::Fixed(CELL_H)));
             }
-            grid_rows = grid_rows.push(r);
+            grid_rows = grid_rows.push(
+                container(r)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(ROW_STRIDE))
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: ROW_GAP,
+                        left: 0.0,
+                    }),
+            );
+        }
+
+        if last_row < total_rows {
+            grid_rows = grid_rows.push(Space::new().height(Length::Fixed(
+                (total_rows - last_row) as f32 * ROW_STRIDE,
+            )));
         }
 
         scrollable(grid_rows)
+            .id(wallpaper_scroll_id())
             .width(Length::Fill)
             .height(Length::Fill)
+            .on_scroll(|vp| WallpaperPickerMessage::Scrolled {
+                offset_y: vp.absolute_offset().y,
+                viewport_h: vp.bounds().height,
+            })
             .direction(scrollable::Direction::Vertical(
                 scrollable::Scrollbar::new().width(5).scroller_width(5),
             ))

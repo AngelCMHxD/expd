@@ -229,17 +229,22 @@ impl WallpaperController {
         }
     }
 
-    pub fn is_animating(&self, animate_gifs: bool, paused: bool) -> bool {
-        if self.transition_start.is_some() {
-            return true;
-        }
-        if !paused
+    pub fn is_transitioning(&self) -> bool {
+        self.transition_start.is_some()
+    }
+
+    pub fn has_animated_gif(&self, animate_gifs: bool, paused: bool) -> bool {
+        !paused
             && animate_gifs
             && self.current.as_ref().is_some_and(|d| d.is_animated())
-        {
-            return true;
-        }
-        false
+    }
+
+    pub fn gif_frame_interval_ms(&self) -> u64 {
+        self.current
+            .as_ref()
+            .and_then(|d| d.frames.get(self.frame_idx % d.frames.len().max(1)))
+            .map(|(_, dur)| (dur.as_millis() as u64).clamp(25, 250))
+            .unwrap_or(80)
     }
 
     pub fn tick(&mut self, now: Instant, animate_gifs: bool, paused: bool) {

@@ -98,6 +98,10 @@ pub enum LauncherMessage {
         anchor_x: f32,
     },
     QuickCommand(String),
+    Scrolled {
+        offset_y: f32,
+        viewport_h: f32,
+    },
     Noop,
 }
 
@@ -234,6 +238,8 @@ pub struct LauncherState {
     pub categories: Vec<String>,
     pub browse_items: Vec<LauncherRow>,
     pub search_items: Vec<LauncherRow>,
+    pub scroll_y: f32,
+    pub viewport_h: f32,
 }
 
 impl Default for LauncherState {
@@ -248,6 +254,8 @@ impl Default for LauncherState {
             categories: vec!["All".to_string(), "Pinned".to_string()],
             browse_items: Vec::new(),
             search_items: Vec::new(),
+            scroll_y: 0.0,
+            viewport_h: 360.0,
         }
     }
 }
@@ -310,7 +318,29 @@ impl LauncherState {
         self.eval_query.clear();
         self.eval_result = None;
         self.selected_idx = 0;
+        self.scroll_y = 0.0;
         self.rebuild_all(apps, cfg);
+    }
+
+    pub fn ensure_selected_visible(&mut self) -> Option<f32> {
+        if self.is_search_mode() {
+            return None;
+        }
+        let (row_top, row_h) = if self.list_view_mode {
+            (self.selected_idx as f32 * 52.0, 52.0)
+        } else {
+            ((self.selected_idx / GRID_COLS) as f32 * 88.0, 88.0)
+        };
+        let vh = self.viewport_h.max(160.0);
+        let next_y = if row_top < self.scroll_y {
+            row_top
+        } else if row_top + row_h > self.scroll_y + vh {
+            (row_top + row_h - vh).max(0.0)
+        } else {
+            return None;
+        };
+        self.scroll_y = next_y;
+        Some(next_y)
     }
 
     pub fn set_eval_result(
@@ -1169,11 +1199,28 @@ fn view_browse_grid<'a>(
         .into();
     }
 
-    let mut rows_col = column![].spacing(4).width(Length::Fill);
-    for (row_idx, chunk) in state.browse_items.chunks(GRID_COLS).enumerate() {
+    // Virtualized 6-column browse grid: only build visible rows (+overscan) and only wrap
+    // the currently selected item in `MarqueeText` (avoiding 100+ extra GPU clip layers per frame).
+    const ROW_H: f32 = 88.0; // 84px card + 4px vertical gap
+    const OVERSCAN: f32 = 176.0;
+    let total_rows = state.browse_items.len().div_ceil(GRID_COLS);
+    let vis_top = (state.scroll_y - OVERSCAN).max(0.0);
+    let vis_bot = state.scroll_y + state.viewport_h.max(320.0) + OVERSCAN;
+    let first_row = ((vis_top / ROW_H).floor() as usize).min(total_rows);
+    let last_row = ((vis_bot / ROW_H).ceil() as usize).min(total_rows);
+
+    let mut rows_col = column![].spacing(0).width(Length::Fill);
+    if first_row > 0 {
+        rows_col = rows_col.push(Space::new().height(Length::Fixed(first_row as f32 * ROW_H)));
+    }
+
+    for row_idx in first_row..last_row {
+        let start = row_idx * GRID_COLS;
+        let end = (start + GRID_COLS).min(state.browse_items.len());
+        let chunk = &state.browse_items[start..end];
         let mut r = row![].spacing(4).width(Length::Fill);
         for (col_idx, item) in chunk.iter().enumerate() {
-            let idx = row_idx * GRID_COLS + col_idx;
+            let idx = start + col_idx;
             let sel = idx == state.selected_idx;
             let icon = app_icon_widget(
                 &item.item_id,
@@ -1191,37 +1238,45 @@ fn view_browse_grid<'a>(
             } else {
                 c.on_surface
             };
-            let label: Element<'a, LauncherMessage> = MarqueeText::new(
-                text(item.title.clone())
+            let label: Element<'a, LauncherMessage> = if sel {
+                MarqueeText::new(
+                    text(item.title.clone())
+                        .size(11)
+                        .font(theme.font_sans_medium)
+                        .color(fg)
+                        .wrapping(text::Wrapping::None),
+                    92.0,
+                    true,
+                )
+                .into()
+            } else {
+                text(item.title.as_str())
                     .size(11)
                     .font(theme.font_sans_medium)
                     .color(fg)
-                    .wrapping(text::Wrapping::None),
-                92.0,
-                sel,
-            )
-            .into();
+                    .width(Length::Fixed(92.0))
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .wrapping(text::Wrapping::None)
+                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
+                    .into()
+            };
 
             let cell_body = column![icon, label]
                 .spacing(6)
                 .align_x(Alignment::Center);
 
-            let mut layers = vec![
-                container(cell_body)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                    .into(),
-            ];
-
-            if item.pinned {
+            let card_inner: Element<'a, LauncherMessage> = if item.pinned {
                 let dot_col = if sel {
                     c.on_primary_container
                 } else {
                     c.primary
                 };
-                layers.push(
+                stack![
+                    container(cell_body)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
                     container(
                         container(Space::new())
                             .width(Length::Fixed(5.0))
@@ -1239,17 +1294,24 @@ fn view_browse_grid<'a>(
                     .height(Length::Fill)
                     .padding(Padding::from(6.0))
                     .align_x(iced::alignment::Horizontal::Right)
-                    .align_y(iced::alignment::Vertical::Top)
-                    .into(),
-                );
-            }
+                    .align_y(iced::alignment::Vertical::Top),
+                ]
+                .into()
+            } else {
+                container(cell_body)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .into()
+            };
 
             let bg = if sel {
                 with_alpha(c.primary_container, 0.85)
             } else {
                 Color::TRANSPARENT
             };
-            let card = container(stack(layers))
+            let card = container(card_inner)
                 .width(Length::Fill)
                 .height(Length::Fixed(84.0))
                 .style(move |_| container::Style {
@@ -1284,13 +1346,33 @@ fn view_browse_grid<'a>(
         for _ in chunk.len()..GRID_COLS {
             r = r.push(Space::new().width(Length::Fill).height(Length::Fixed(84.0)));
         }
-        rows_col = rows_col.push(r);
+        rows_col = rows_col.push(
+            container(r)
+                .width(Length::Fill)
+                .height(Length::Fixed(ROW_H))
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 4.0,
+                    left: 0.0,
+                }),
+        );
+    }
+
+    if last_row < total_rows {
+        rows_col = rows_col.push(Space::new().height(Length::Fixed(
+            (total_rows - last_row) as f32 * ROW_H,
+        )));
     }
 
     scrollable(rows_col)
         .id(launcher_scroll_id())
         .width(Length::Fill)
         .height(Length::Fill)
+        .on_scroll(|vp| LauncherMessage::Scrolled {
+            offset_y: vp.absolute_offset().y,
+            viewport_h: vp.bounds().height,
+        })
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new().width(5).scroller_width(5),
         ))
@@ -1317,8 +1399,23 @@ fn view_browse_list<'a>(
         .into();
     }
 
-    let mut list_col = column![].spacing(4).width(Length::Fill);
-    for (idx, item) in state.browse_items.iter().enumerate() {
+    const ROW_H: f32 = 52.0; // 48px card + 4px vertical gap
+    const OVERSCAN: f32 = 104.0;
+    let total = state.browse_items.len();
+    let vis_top = (state.scroll_y - OVERSCAN).max(0.0);
+    let vis_bot = state.scroll_y + state.viewport_h.max(320.0) + OVERSCAN;
+    let first_idx = ((vis_top / ROW_H).floor() as usize).min(total);
+    let last_idx = ((vis_bot / ROW_H).ceil() as usize).min(total);
+
+    let mut list_col = column![].spacing(0).width(Length::Fill);
+    if first_idx > 0 {
+        list_col = list_col.push(Space::new().height(Length::Fixed(first_idx as f32 * ROW_H)));
+    }
+    for (idx, item) in state.browse_items[first_idx..last_idx]
+        .iter()
+        .enumerate()
+        .map(|(off, it)| (first_idx + off, it))
+    {
         let sel = idx == state.selected_idx;
         let icon = app_icon_widget(
             &item.item_id,
@@ -1438,13 +1535,33 @@ fn view_browse_list<'a>(
             anchor_x: ax,
         });
 
-        list_col = list_col.push(interactive);
+        list_col = list_col.push(
+            container(interactive)
+                .width(Length::Fill)
+                .height(Length::Fixed(ROW_H))
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 4.0,
+                    left: 0.0,
+                }),
+        );
+    }
+
+    if last_idx < total {
+        list_col = list_col.push(Space::new().height(Length::Fixed(
+            (total - last_idx) as f32 * ROW_H,
+        )));
     }
 
     scrollable(list_col)
         .id(launcher_scroll_id())
         .width(Length::Fill)
         .height(Length::Fill)
+        .on_scroll(|vp| LauncherMessage::Scrolled {
+            offset_y: vp.absolute_offset().y,
+            viewport_h: vp.bounds().height,
+        })
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new().width(5).scroller_width(5),
         ))

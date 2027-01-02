@@ -56,6 +56,10 @@ pub fn emoji_search_id() -> Id {
     Id::new("expd-emoji-search-input")
 }
 
+pub fn emoji_scroll_id() -> Id {
+    Id::new("expd-emoji-scroll")
+}
+
 #[inline]
 fn ease_out_quad(t: f32) -> f32 {
     let u = 1.0 - t.clamp(0.0, 1.0);
@@ -152,6 +156,10 @@ pub enum EmojiMessage {
     PickEmoji(String),
     PickSelected,
     DragDelta(f32, f32),
+    Scrolled {
+        offset_y: f32,
+        viewport_h: f32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -185,6 +193,8 @@ pub struct EmojiPopupState {
     pub focus_restore_at: Option<Instant>,
     pub drag_off_x: f32,
     pub drag_off_y: f32,
+    pub scroll_y: f32,
+    pub viewport_h: f32,
     pub results: EmojiSearchResult,
 
     phase: EmojiPhase,
@@ -214,6 +224,8 @@ impl Default for EmojiPopupState {
             focus_restore_at: None,
             drag_off_x: 0.0,
             drag_off_y: 0.0,
+            scroll_y: 0.0,
+            viewport_h: 270.0,
             results: EmojiSearchResult {
                 query: String::new(),
                 category: "all".to_string(),
@@ -305,6 +317,7 @@ impl EmojiPopupState {
         self.focus_restore_at = None;
         self.drag_off_x = 0.0;
         self.drag_off_y = 0.0;
+        self.scroll_y = 0.0;
         self.close_started_at = None;
         self.close_t = 0.0;
         self.refresh_results(handle);
@@ -411,6 +424,41 @@ impl EmojiPopupState {
             (self.selected_idx as i32 + delta * COLS as i32).clamp(0, (total - 1) as i32) as usize;
         self.hovered_ch.clear();
         self.hovered_kw.clear();
+    }
+
+    /// Computes a new `scroll_y` if `selected_idx` is outside the visible viewport.
+    pub fn ensure_selected_visible(&mut self) -> Option<f32> {
+        let show_recent = self.show_recent_section();
+        let recent_count = self.recent_count();
+        let show_all_header =
+            show_recent || (self.active_category != "all" && self.query.trim().is_empty());
+
+        let (row_top, row_h) = if self.selected_idx < recent_count {
+            let r = self.selected_idx / COLS;
+            (18.0 + r as f32 * 40.0, 40.0)
+        } else {
+            let recent_rows = recent_count.div_ceil(COLS);
+            let mut y = 0.0;
+            if show_recent {
+                y += 18.0 + recent_rows as f32 * 40.0 + 4.0;
+            }
+            if show_all_header {
+                y += 18.0;
+            }
+            let r = (self.selected_idx - recent_count) / COLS;
+            (y + r as f32 * 46.0, 46.0)
+        };
+
+        let vh = self.viewport_h.max(120.0);
+        let next_y = if row_top < self.scroll_y {
+            row_top
+        } else if row_top + row_h > self.scroll_y + vh {
+            (row_top + row_h - vh).max(0.0)
+        } else {
+            return None;
+        };
+        self.scroll_y = next_y;
+        Some(next_y)
     }
 
     pub fn tick(&mut self, now: Instant, dt: f32, scale: MotionScale) -> EmojiSurfaceAction {
@@ -683,58 +731,94 @@ pub fn view<'a>(state: &'a EmojiPopupState, theme: &ExpdTheme) -> Element<'a, Em
         cat_row = cat_row.push(btn);
     }
 
-    // ── Scrollable Content (RECENT + ALL / Category 8-col grid) ──
-    let mut grid_col = column![].spacing(4).width(Length::Fill);
+    // ── Virtualized Scrollable Content (RECENT + ALL / Category 8-col grid) ──
+    // Only builds rows intersecting the visible scroll viewport (+overscan) so opening,
+    // closing, hovering, and scrolling never shape or lay out all ~2,000 emojis per frame.
+    const HEADER_H: f32 = 18.0;
+    const RECENT_ROW_H: f32 = 40.0;
+    const ITEM_ROW_H: f32 = 46.0;
+    const OVERSCAN: f32 = 96.0;
+
+    let mut grid_col = column![].spacing(0).width(Length::Fill);
     let show_recent = state.show_recent_section();
     let recent_count = state.recent_count();
+    let show_all_header =
+        show_recent || (state.active_category != "all" && state.query.trim().is_empty());
+
+    let vis_top = (state.scroll_y - OVERSCAN).max(0.0);
+    let vis_bot = state.scroll_y + state.viewport_h.max(240.0) + OVERSCAN;
+    let mut cursor_y = 0.0_f32;
 
     if show_recent {
         grid_col = grid_col.push(
-            text("RECENT")
-                .size(9)
-                .font(theme.font_sans_bold)
-                .color(c.on_surface_variant),
+            container(
+                text("RECENT")
+                    .size(9)
+                    .font(theme.font_sans_bold)
+                    .color(c.on_surface_variant),
+            )
+            .height(Length::Fixed(HEADER_H))
+            .center_y(Length::Fixed(HEADER_H)),
         );
-        for (row_i, chunk) in state.results.recent.chunks(COLS).enumerate() {
-            let mut r = row![].spacing(0).width(Length::Fill);
-            for (col_i, rec) in chunk.iter().enumerate() {
-                let idx = row_i * COLS + col_i;
-                let is_sel = idx == state.selected_idx;
-                let kw = if rec.count > 0 {
-                    format!("Used {}× · {}", rec.count, rec.kw)
-                } else {
-                    rec.kw.clone()
-                };
-                r = r.push(emoji_cell(
-                    &rec.ch,
-                    kw,
-                    idx,
-                    is_sel,
-                    38.0,
-                    20,
-                    10.0,
-                    theme,
-                ));
+        cursor_y += HEADER_H;
+
+        let recent_rows = state.results.recent.len().div_ceil(COLS);
+        let section_h = recent_rows as f32 * RECENT_ROW_H;
+        if cursor_y + section_h < vis_top || cursor_y > vis_bot {
+            grid_col = grid_col.push(Space::new().height(Length::Fixed(section_h)));
+        } else {
+            for (row_i, chunk) in state.results.recent.chunks(COLS).enumerate() {
+                let mut r = row![].spacing(0).width(Length::Fill);
+                for (col_i, rec) in chunk.iter().enumerate() {
+                    let idx = row_i * COLS + col_i;
+                    let is_sel = idx == state.selected_idx;
+                    let kw = if rec.count > 0 {
+                        format!("Used {}× · {}", rec.count, rec.kw)
+                    } else {
+                        rec.kw.clone()
+                    };
+                    r = r.push(emoji_cell(
+                        &rec.ch,
+                        kw,
+                        idx,
+                        is_sel,
+                        RECENT_ROW_H,
+                        20,
+                        10.0,
+                        &faded,
+                    ));
+                }
+                for _ in chunk.len()..COLS {
+                    r = r.push(
+                        Space::new()
+                            .width(Length::Fill)
+                            .height(Length::Fixed(RECENT_ROW_H)),
+                    );
+                }
+                grid_col = grid_col.push(r);
             }
-            for _ in chunk.len()..COLS {
-                r = r.push(Space::new().width(Length::Fill).height(Length::Fixed(38.0)));
-            }
-            grid_col = grid_col.push(r);
         }
+        grid_col = grid_col.push(Space::new().height(Length::Fixed(4.0)));
+        cursor_y += section_h + 4.0;
     }
 
-    if show_recent || (state.active_category != "all" && state.query.trim().is_empty()) {
+    if show_all_header {
         let sec_label = if state.active_category == "all" {
             "ALL".to_string()
         } else {
             state.active_category.to_ascii_uppercase()
         };
         grid_col = grid_col.push(
-            text(sec_label)
-                .size(9)
-                .font(theme.font_sans_bold)
-                .color(c.on_surface_variant),
+            container(
+                text(sec_label)
+                    .size(9)
+                    .font(theme.font_sans_bold)
+                    .color(c.on_surface_variant),
+            )
+            .height(Length::Fixed(HEADER_H))
+            .center_y(Length::Fixed(HEADER_H)),
         );
+        cursor_y += HEADER_H;
     }
 
     if state.results.items.is_empty() {
@@ -750,32 +834,62 @@ pub fn view<'a>(state: &'a EmojiPopupState, theme: &ExpdTheme) -> Element<'a, Em
             .center_y(Length::Fixed(100.0)),
         );
     } else {
-        for (row_i, chunk) in state.results.items.chunks(COLS).enumerate() {
+        let total_rows = state.results.items.len().div_ceil(COLS);
+        let first_row = (((vis_top - cursor_y).max(0.0) / ITEM_ROW_H).floor() as usize)
+            .min(total_rows);
+        let last_row = (((vis_bot - cursor_y).max(0.0) / ITEM_ROW_H).ceil() as usize)
+            .min(total_rows);
+
+        if first_row > 0 {
+            grid_col = grid_col.push(Space::new().height(Length::Fixed(
+                first_row as f32 * ITEM_ROW_H,
+            )));
+        }
+
+        for row_i in first_row..last_row {
+            let start = row_i * COLS;
+            let end = (start + COLS).min(state.results.items.len());
+            let chunk = &state.results.items[start..end];
             let mut r = row![].spacing(0).width(Length::Fill);
             for (col_i, item) in chunk.iter().enumerate() {
-                let idx = recent_count + row_i * COLS + col_i;
+                let idx = recent_count + start + col_i;
                 let is_sel = idx == state.selected_idx;
                 r = r.push(emoji_cell(
                     &item.ch,
                     item.kw.clone(),
                     idx,
                     is_sel,
-                    44.0,
+                    ITEM_ROW_H,
                     22,
                     12.0,
-                    theme,
+                    &faded,
                 ));
             }
             for _ in chunk.len()..COLS {
-                r = r.push(Space::new().width(Length::Fill).height(Length::Fixed(44.0)));
+                r = r.push(
+                    Space::new()
+                        .width(Length::Fill)
+                        .height(Length::Fixed(ITEM_ROW_H)),
+                );
             }
             grid_col = grid_col.push(r);
+        }
+
+        if last_row < total_rows {
+            grid_col = grid_col.push(Space::new().height(Length::Fixed(
+                (total_rows - last_row) as f32 * ITEM_ROW_H,
+            )));
         }
     }
 
     let grid_scroll = scrollable(grid_col)
+        .id(emoji_scroll_id())
         .width(Length::Fill)
         .height(Length::Fill)
+        .on_scroll(|vp| EmojiMessage::Scrolled {
+            offset_y: vp.absolute_offset().y,
+            viewport_h: vp.bounds().height,
+        })
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new().width(5).scroller_width(5),
         ));

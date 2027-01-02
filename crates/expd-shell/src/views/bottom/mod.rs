@@ -299,7 +299,7 @@ impl BottomShadeState {
         self.opacity = 0.0;
         self.close_t = 0.0;
         self.open_spring.snap(0.0);
-        self.wallpapers.clear_cache();
+        self.wallpapers.on_close();
         if let Some(id) = self.surface_id.take() {
             BottomShadeSurfaceAction::Close(id)
         } else {
@@ -437,6 +437,8 @@ pub fn view<'a>(ctx: &BottomShadeContext<'a>) -> Element<'a, BottomShadeMessage>
         Element::new(BottomSlideStack {
             outgoing,
             incoming,
+            outgoing_w: out_kind.preferred_size().0,
+            incoming_w: kind.preferred_size().0,
             slide_t: t,
             slide_dir: ctx.state.slide_dir,
         })
@@ -493,6 +495,8 @@ pub fn view<'a>(ctx: &BottomShadeContext<'a>) -> Element<'a, BottomShadeMessage>
 struct BottomSlideStack<'a> {
     outgoing: Element<'a, BottomShadeMessage>,
     incoming: Element<'a, BottomShadeMessage>,
+    outgoing_w: f32,
+    incoming_w: f32,
     slide_t: f32,
     slide_dir: f32,
 }
@@ -511,15 +515,22 @@ impl<'a> Widget<BottomShadeMessage, iced::Theme, iced::Renderer> for BottomSlide
     }
 
     fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &Limits) -> Node {
-        let in_node = self
-            .incoming
-            .as_widget_mut()
-            .layout(&mut tree.children[1], renderer, limits);
-        let sz = in_node.size();
-        let out_node = self
-            .outgoing
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, &Limits::new(Size::ZERO, sz));
+        // Lay out each overlay at its fixed preferred width so neither text nor wallpaper
+        // thumbnails reflow or trigger CPU image downsampling as MorphBox springs its width.
+        let max_h = limits.max().height;
+        let in_w = self.incoming_w.max(64.0);
+        let out_w = self.outgoing_w.max(64.0);
+        let in_node = self.incoming.as_widget_mut().layout(
+            &mut tree.children[1],
+            renderer,
+            &Limits::new(Size::new(in_w, 0.0), Size::new(in_w, max_h)),
+        );
+        let out_node = self.outgoing.as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            &Limits::new(Size::new(out_w, 0.0), Size::new(out_w, max_h)),
+        );
+        let sz = Size::new(limits.max().width.min(in_w), in_node.size().height);
         Node::with_children(sz, vec![out_node, in_node])
     }
 
@@ -613,29 +624,28 @@ impl<'a> Widget<BottomShadeMessage, iced::Theme, iced::Renderer> for BottomSlide
         let out_layout = children.next().unwrap();
         let in_layout = children.next().unwrap();
 
-        renderer.with_layer(bounds, |renderer| {
-            renderer.with_transformation(Transformation::translate(out_dx, 0.0), |renderer| {
-                self.outgoing.as_widget().draw(
-                    &tree.children[0],
-                    renderer,
-                    theme,
-                    style,
-                    out_layout,
-                    mouse::Cursor::Unavailable,
-                    viewport,
-                );
-            });
-            renderer.with_transformation(Transformation::translate(in_dx, 0.0), |renderer| {
-                self.incoming.as_widget().draw(
-                    &tree.children[1],
-                    renderer,
-                    theme,
-                    style,
-                    in_layout,
-                    cursor,
-                    viewport,
-                );
-            });
+        // MorphBox already clips strictly to the animating outer card bounds.
+        renderer.with_transformation(Transformation::translate(out_dx, 0.0), |renderer| {
+            self.outgoing.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                out_layout,
+                mouse::Cursor::Unavailable,
+                viewport,
+            );
+        });
+        renderer.with_transformation(Transformation::translate(in_dx, 0.0), |renderer| {
+            self.incoming.as_widget().draw(
+                &tree.children[1],
+                renderer,
+                theme,
+                style,
+                in_layout,
+                cursor,
+                viewport,
+            );
         });
     }
 }

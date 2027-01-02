@@ -42,6 +42,17 @@ fn main() {
         }
     };
 
+    // Wayland `iced_winit` already paces each surface to VBlank via `wl_surface::frame()`.
+    // Defaulting wgpu to `no_vsync` (`AutoNoVsync` -> `Mailbox` on Mesa/RADV, graceful fallback
+    // otherwise) prevents multi-surface `Fifo` VSync serialization stalls when 4+ layer surfaces
+    // (wallpaper, topbar, dock, overlay) redraw during animations.
+    if std::env::var_os("ICED_PRESENT_MODE").is_none() {
+        // SAFETY: called at process startup on the main thread before spawning worker threads.
+        unsafe {
+            std::env::set_var("ICED_PRESENT_MODE", "no_vsync");
+        }
+    }
+
     if let Err(err) = app::run_daemon(side_by_side) {
         tracing::error!("expd daemon exited with error: {err:#}");
         std::process::exit(1);
