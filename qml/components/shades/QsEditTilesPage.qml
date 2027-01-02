@@ -610,7 +610,7 @@ Item {
                 id: grpCard
                 required property var modelData
                 Layout.fillWidth: true
-                Layout.preferredHeight: grpCol.implicitHeight + 22
+                Layout.preferredHeight: grpCol.implicitHeight + 24
                 radius: 22
                 color: Theme.alpha(Theme.surfaceContainerLow, 0.92)
 
@@ -632,8 +632,11 @@ Item {
                         }
                     }
 
-                    Row {
-                        spacing: 8
+                    Grid {
+                        Layout.fillWidth: true
+                        columns: 4
+                        columnSpacing: 8
+                        rowSpacing: 8
                         Repeater {
                             model: grpCard.modelData.ids
                             delegate: Item {
