@@ -51,11 +51,13 @@ pub enum PlatformOutputEvent {
         key: u32,
         name: String,
         handle: wayland::OutputHandle,
+        logical_pos: (i32, i32),
         logical_size: (u32, u32),
     },
     Updated {
         key: u32,
         name: String,
+        logical_pos: (i32, i32),
         logical_size: (u32, u32),
     },
     Removed {

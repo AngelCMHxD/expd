@@ -121,23 +121,30 @@ pub fn listen_outputs() -> Subscription<PlatformOutputEvent> {
             let key = wl_output.id().protocol_id();
             match out_ev {
                 OutputEvent::Created(info) => {
-                    let (name, logical_size) = info
+                    let (name, logical_pos, logical_size) = info
                         .map(|i| {
+                            let pos = i.logical_position.unwrap_or((0, 0));
                             let sz = i
                                 .logical_size
                                 .map(|(w, h)| (w.max(1) as u32, h.max(1) as u32))
                                 .unwrap_or((1920, 1080));
-                            (i.name.unwrap_or_else(|| format!("output-{key}")), sz)
+                            (
+                                i.name.unwrap_or_else(|| format!("output-{key}")),
+                                pos,
+                                sz,
+                            )
                         })
-                        .unwrap_or_else(|| (format!("output-{key}"), (1920, 1080)));
+                        .unwrap_or_else(|| (format!("output-{key}"), (0, 0), (1920, 1080)));
                     Some(PlatformOutputEvent::Created {
                         key,
                         name,
                         handle: OutputHandle(wl_output),
+                        logical_pos,
                         logical_size,
                     })
                 }
                 OutputEvent::InfoUpdate(info) => {
+                    let pos = info.logical_position.unwrap_or((0, 0));
                     let sz = info
                         .logical_size
                         .map(|(w, h)| (w.max(1) as u32, h.max(1) as u32))
@@ -145,6 +152,7 @@ pub fn listen_outputs() -> Subscription<PlatformOutputEvent> {
                     Some(PlatformOutputEvent::Updated {
                         key,
                         name: info.name.unwrap_or_else(|| format!("output-{key}")),
+                        logical_pos: pos,
                         logical_size: sz,
                     })
                 }
