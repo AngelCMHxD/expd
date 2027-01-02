@@ -313,6 +313,7 @@ impl BottomShadeState {
             || self.fade_in_at.is_some()
             || self.slide_started_at.is_some()
             || !self.open_spring.is_settled()
+            || (self.rendered == Some(BottomShadeKind::Launcher) && self.launcher.is_animating())
     }
 
     pub fn tick(
@@ -356,6 +357,9 @@ impl BottomShadeState {
                 }
                 if dt > 0.0 {
                     let _ = self.open_spring.step(dt, scale);
+                    if self.rendered == Some(BottomShadeKind::Launcher) {
+                        self.launcher.tick(now, dt, scale);
+                    }
                 }
             }
             BottomAnimPhase::Closing => {
@@ -427,6 +431,8 @@ pub fn view<'a>(ctx: &BottomShadeContext<'a>) -> Element<'a, BottomShadeMessage>
         && ctx.state.outgoing.is_some_and(|o| o != kind)
         && ctx.state.morph_slide_t < 1.0;
 
+    // Always keep `incoming` in slot 0 of `BottomSlideStack` so finishing a morph
+    // never unmounts/rebuilds the active overlay's widget tree (preserving `text_input` focus).
     let inner: Element<'a, BottomShadeMessage> = if in_morph {
         let t = ctx.state.morph_slide_t.clamp(0.0, 1.0);
         let out_kind = ctx.state.outgoing.unwrap();
@@ -435,15 +441,23 @@ pub fn view<'a>(ctx: &BottomShadeContext<'a>) -> Element<'a, BottomShadeMessage>
         let incoming = build_body(kind, ctx, in_op);
         let outgoing = build_body(out_kind, ctx, out_op);
         Element::new(BottomSlideStack {
-            outgoing,
             incoming,
-            outgoing_w: out_kind.preferred_size().0,
+            outgoing: Some(outgoing),
             incoming_w: kind.preferred_size().0,
+            outgoing_w: out_kind.preferred_size().0,
             slide_t: t,
             slide_dir: ctx.state.slide_dir,
         })
     } else {
-        build_body(kind, ctx, fade_p)
+        let incoming = build_body(kind, ctx, fade_p);
+        Element::new(BottomSlideStack {
+            incoming,
+            outgoing: None,
+            incoming_w: kind.preferred_size().0,
+            outgoing_w: 0.0,
+            slide_t: 1.0,
+            slide_dir: 0.0,
+        })
     };
 
     let (target_w, _) = kind.preferred_size();
@@ -493,21 +507,27 @@ pub fn view<'a>(ctx: &BottomShadeContext<'a>) -> Element<'a, BottomShadeMessage>
 // ───────────────────── Cross-Overlay Horizontal Slide Stack ─────────────────────
 
 struct BottomSlideStack<'a> {
-    outgoing: Element<'a, BottomShadeMessage>,
     incoming: Element<'a, BottomShadeMessage>,
-    outgoing_w: f32,
+    outgoing: Option<Element<'a, BottomShadeMessage>>,
     incoming_w: f32,
+    outgoing_w: f32,
     slide_t: f32,
     slide_dir: f32,
 }
 
 impl<'a> Widget<BottomShadeMessage, iced::Theme, iced::Renderer> for BottomSlideStack<'a> {
     fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.outgoing), Tree::new(&self.incoming)]
+        match &self.outgoing {
+            Some(out) => vec![Tree::new(&self.incoming), Tree::new(out)],
+            None => vec![Tree::new(&self.incoming)],
+        }
     }
 
     fn diff(&mut self, tree: &mut Tree) {
-        tree.diff_children(&mut [&mut self.outgoing, &mut self.incoming]);
+        match &mut self.outgoing {
+            Some(out) => tree.diff_children(&mut [&mut self.incoming, out]),
+            None => tree.diff_children(std::slice::from_mut(&mut self.incoming)),
+        }
     }
 
     fn size(&self) -> Size<Length> {
@@ -515,23 +535,33 @@ impl<'a> Widget<BottomShadeMessage, iced::Theme, iced::Renderer> for BottomSlide
     }
 
     fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &Limits) -> Node {
-        // Lay out each overlay at its fixed preferred width so neither text nor wallpaper
-        // thumbnails reflow or trigger CPU image downsampling as MorphBox springs its width.
         let max_h = limits.max().height;
-        let in_w = self.incoming_w.max(64.0);
-        let out_w = self.outgoing_w.max(64.0);
-        let in_node = self.incoming.as_widget_mut().layout(
-            &mut tree.children[1],
-            renderer,
-            &Limits::new(Size::new(in_w, 0.0), Size::new(in_w, max_h)),
-        );
-        let out_node = self.outgoing.as_widget_mut().layout(
-            &mut tree.children[0],
-            renderer,
-            &Limits::new(Size::new(out_w, 0.0), Size::new(out_w, max_h)),
-        );
-        let sz = Size::new(limits.max().width.min(in_w), in_node.size().height);
-        Node::with_children(sz, vec![out_node, in_node])
+        if let Some(out) = &mut self.outgoing {
+            // Lay out each overlay at its fixed preferred width during a morph so neither
+            // text nor wallpaper thumbnails reflow or re-rasterize as MorphBox springs.
+            let in_w = self.incoming_w.max(64.0);
+            let out_w = self.outgoing_w.max(64.0);
+            let in_node = self.incoming.as_widget_mut().layout(
+                &mut tree.children[0],
+                renderer,
+                &Limits::new(Size::new(in_w, 0.0), Size::new(in_w, max_h)),
+            );
+            let out_node = out.as_widget_mut().layout(
+                &mut tree.children[1],
+                renderer,
+                &Limits::new(Size::new(out_w, 0.0), Size::new(out_w, max_h)),
+            );
+            let sz = Size::new(limits.max().width.min(in_w), in_node.size().height);
+            Node::with_children(sz, vec![in_node, out_node])
+        } else {
+            let in_node = self.incoming.as_widget_mut().layout(
+                &mut tree.children[0],
+                renderer,
+                limits,
+            );
+            let sz = in_node.size();
+            Node::with_children(sz, vec![in_node])
+        }
     }
 
     fn update(
@@ -545,11 +575,9 @@ impl<'a> Widget<BottomShadeMessage, iced::Theme, iced::Renderer> for BottomSlide
         shell: &mut Shell<'_, BottomShadeMessage>,
         viewport: &Rectangle,
     ) {
-        let mut children = layout.children();
-        let _out = children.next();
-        if let Some(in_layout) = children.next() {
+        if let Some(in_layout) = layout.children().next() {
             self.incoming.as_widget_mut().update(
-                &mut tree.children[1],
+                &mut tree.children[0],
                 event,
                 in_layout,
                 cursor,
@@ -569,11 +597,9 @@ impl<'a> Widget<BottomShadeMessage, iced::Theme, iced::Renderer> for BottomSlide
         viewport: &Rectangle,
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
-        let mut children = layout.children();
-        let _out = children.next();
-        if let Some(in_layout) = children.next() {
+        if let Some(in_layout) = layout.children().next() {
             self.incoming.as_widget().mouse_interaction(
-                &tree.children[1],
+                &tree.children[0],
                 in_layout,
                 cursor,
                 viewport,
@@ -591,16 +617,17 @@ impl<'a> Widget<BottomShadeMessage, iced::Theme, iced::Renderer> for BottomSlide
         renderer: &iced::Renderer,
         operation: &mut dyn Operation,
     ) {
-        let mut children = layout.children();
-        let _out = children.next();
-        if let Some(in_layout) = children.next() {
-            self.incoming.as_widget_mut().operate(
-                &mut tree.children[1],
-                in_layout,
-                renderer,
-                operation,
-            );
-        }
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            if let Some(in_layout) = layout.children().next() {
+                self.incoming.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    in_layout,
+                    renderer,
+                    operation,
+                );
+            }
+        });
     }
 
     fn draw(
@@ -615,30 +642,41 @@ impl<'a> Widget<BottomShadeMessage, iced::Theme, iced::Renderer> for BottomSlide
     ) {
         use iced::advanced::Renderer as _;
 
-        let bounds = layout.bounds();
-        let w = bounds.width;
-        let out_dx = -self.slide_dir * self.slide_t * w;
-        let in_dx = self.slide_dir * (1.0 - self.slide_t) * w;
-
         let mut children = layout.children();
-        let out_layout = children.next().unwrap();
         let in_layout = children.next().unwrap();
 
-        // MorphBox already clips strictly to the animating outer card bounds.
-        renderer.with_transformation(Transformation::translate(out_dx, 0.0), |renderer| {
-            self.outgoing.as_widget().draw(
-                &tree.children[0],
-                renderer,
-                theme,
-                style,
-                out_layout,
-                mouse::Cursor::Unavailable,
-                viewport,
-            );
-        });
-        renderer.with_transformation(Transformation::translate(in_dx, 0.0), |renderer| {
+        if let (Some(out), Some(out_layout)) = (&self.outgoing, children.next()) {
+            let bounds = layout.bounds();
+            let w = bounds.width;
+            let out_dx = -self.slide_dir * self.slide_t * w;
+            let in_dx = self.slide_dir * (1.0 - self.slide_t) * w;
+
+            // MorphBox already clips strictly to the animating outer card bounds.
+            renderer.with_transformation(Transformation::translate(out_dx, 0.0), |renderer| {
+                out.as_widget().draw(
+                    &tree.children[1],
+                    renderer,
+                    theme,
+                    style,
+                    out_layout,
+                    mouse::Cursor::Unavailable,
+                    viewport,
+                );
+            });
+            renderer.with_transformation(Transformation::translate(in_dx, 0.0), |renderer| {
+                self.incoming.as_widget().draw(
+                    &tree.children[0],
+                    renderer,
+                    theme,
+                    style,
+                    in_layout,
+                    cursor,
+                    viewport,
+                );
+            });
+        } else {
             self.incoming.as_widget().draw(
-                &tree.children[1],
+                &tree.children[0],
                 renderer,
                 theme,
                 style,
@@ -646,7 +684,7 @@ impl<'a> Widget<BottomShadeMessage, iced::Theme, iced::Renderer> for BottomSlide
                 cursor,
                 viewport,
             );
-        });
+        }
     }
 }
 
@@ -741,7 +779,17 @@ impl<'a> Widget<BottomShadeMessage, iced::Theme, iced::Renderer> for BottomHost<
         );
 
         let state = tree.state.downcast_mut::<BottomHostState>();
-        if self.awaiting_surface_map && !state.notified_configured && layout.bounds().width > 100.0
+        if self.awaiting_surface_map
+            && !state.notified_configured
+            && layout.bounds().width > 100.0
+            && matches!(
+                event,
+                Event::Window(
+                    iced::window::Event::Opened { .. }
+                        | iced::window::Event::Resized(_)
+                        | iced::window::Event::RedrawRequested(_)
+                )
+            )
         {
             state.notified_configured = true;
             shell.publish(BottomShadeMessage::SurfaceConfigured);
@@ -778,12 +826,15 @@ impl<'a> Widget<BottomShadeMessage, iced::Theme, iced::Renderer> for BottomHost<
         renderer: &iced::Renderer,
         operation: &mut dyn Operation,
     ) {
-        self.card.as_widget_mut().operate(
-            &mut tree.children[0],
-            layout.children().next().unwrap(),
-            renderer,
-            operation,
-        );
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            self.card.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout.children().next().unwrap(),
+                renderer,
+                operation,
+            );
+        });
     }
 
     fn draw(

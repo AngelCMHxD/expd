@@ -10,7 +10,8 @@ use crate::platform::{
     PlatformSurface, SurfaceLayer, SurfaceMargins,
 };
 use crate::views::bottom::launcher::{
-    LauncherMessage, LauncherRowKind, launcher_scroll_id, launcher_search_id,
+    LauncherMessage, LauncherRowKind, launcher_list_scroll_id, launcher_scroll_id,
+    launcher_search_id, launcher_search_scroll_id,
 };
 use crate::views::bottom::session::{SessionAction, SessionOverlayMessage};
 use crate::views::bottom::wallpaper_picker::{
@@ -124,6 +125,8 @@ pub enum Message {
     KeyPressed {
         key: iced::keyboard::Key,
         modifiers: iced::keyboard::Modifiers,
+        text: Option<String>,
+        captured: bool,
     },
     EscapePressed,
     Quit,
@@ -1311,13 +1314,28 @@ impl ShellApp {
             },
 
             Message::WindowOpened(id) => {
+                let mut tasks = Vec::new();
                 if self.tooltip.surface_id == Some(id) {
                     self.tooltip.on_surface_opened();
                 }
                 if self.osd.surface_id == Some(id) {
                     self.osd.on_surface_opened();
                 }
-                Task::none()
+                if self.bottom_shade.surface_id == Some(id) {
+                    self.bottom_shade.on_surface_configured();
+                    if self.bottom_shade.active == Some(BottomShadeKind::Launcher) {
+                        tasks.push(iced::widget::operation::focus(launcher_search_id()));
+                    }
+                }
+                if self.emoji_popup.surface_id == Some(id) {
+                    self.emoji_popup.on_surface_configured();
+                    tasks.push(iced::widget::operation::focus(emoji_search_id()));
+                }
+                if self.clipboard_popup.surface_id == Some(id) {
+                    self.clipboard_popup.on_surface_configured();
+                    tasks.push(iced::widget::operation::focus(clipboard_search_id()));
+                }
+                Task::batch(tasks)
             }
 
             Message::FrameTick(now) => {
@@ -1351,8 +1369,15 @@ impl ShellApp {
                 tasks.push(self.apply_tooltip_action(tip_act));
                 let shade_act = self.shade.tick(now, dt, &self.media, &self.notifications, scale);
                 tasks.push(self.apply_shade_action(shade_act));
+                let bot_was_awaiting = self.bottom_shade.awaiting_surface_map;
                 let bot_act = self.bottom_shade.tick(now, dt, scale);
                 tasks.push(self.apply_bottom_shade_action(bot_act));
+                if bot_was_awaiting
+                    && !self.bottom_shade.awaiting_surface_map
+                    && self.bottom_shade.active == Some(BottomShadeKind::Launcher)
+                {
+                    tasks.push(iced::widget::operation::focus(launcher_search_id()));
+                }
                 if self.bottom_shade.active == Some(BottomShadeKind::Wallpapers)
                     && !self.bottom_shade.is_animating()
                     && self
@@ -1362,10 +1387,24 @@ impl ShellApp {
                 {
                     tasks.push(self.queue_wallpaper_thumb_batch());
                 }
+                let clip_was_awaiting = self.clipboard_popup.awaiting_surface_map;
                 let clip_act = self.clipboard_popup.tick(now, dt, scale);
                 tasks.push(self.apply_clipboard_action(clip_act));
+                if clip_was_awaiting
+                    && !self.clipboard_popup.awaiting_surface_map
+                    && self.clipboard_popup.is_open()
+                {
+                    tasks.push(iced::widget::operation::focus(clipboard_search_id()));
+                }
+                let emo_was_awaiting = self.emoji_popup.awaiting_surface_map;
                 let emo_act = self.emoji_popup.tick(now, dt, scale);
                 tasks.push(self.apply_emoji_action(emo_act));
+                if emo_was_awaiting
+                    && !self.emoji_popup.awaiting_surface_map
+                    && self.emoji_popup.is_open()
+                {
+                    tasks.push(iced::widget::operation::focus(emoji_search_id()));
+                }
                 if let Some(closed_menu) = self.context_menu.tick(now, dt, scale) {
                     tasks.push(PlatformSurface::close_layer(closed_menu));
                 }
@@ -2118,7 +2157,12 @@ impl ShellApp {
                 }
             },
 
-            Message::KeyPressed { key, modifiers } => self.handle_overlay_key(key, modifiers),
+            Message::KeyPressed {
+                key,
+                modifiers,
+                text,
+                captured,
+            } => self.handle_overlay_key(key, modifiers, text, captured),
 
             Message::ContextMenu(cmsg) => match cmsg {
                 ContextMenuMessage::SurfaceConfigured => {
@@ -2188,9 +2232,16 @@ impl ShellApp {
                         self.bottom_shade.launcher.search_items.clear();
                         self.bottom_shade.launcher.selected_idx = 0;
                         self.bottom_shade.launcher.scroll_y = 0.0;
+                        self.bottom_shade.launcher.search_scroll_y = 0.0;
+                        self.bottom_shade.launcher.sync_anim_targets();
+                        let scroll_id = if self.bottom_shade.launcher.list_view_mode {
+                            launcher_list_scroll_id()
+                        } else {
+                            launcher_scroll_id()
+                        };
                         return Task::batch([
                             iced::widget::operation::scroll_to(
-                                launcher_scroll_id(),
+                                scroll_id,
                                 iced::widget::scrollable::AbsoluteOffset {
                                     x: Some(0.0),
                                     y: Some(0.0),
@@ -2964,12 +3015,13 @@ impl ShellApp {
             BottomShadeMessage::Launcher(lmsg) => match lmsg {
                 LauncherMessage::QueryChanged(q) => {
                     self.bottom_shade.launcher.query = q;
-                    self.bottom_shade.launcher.scroll_y = 0.0;
+                    self.bottom_shade.launcher.search_scroll_y = 0.0;
                     let trimmed = self.bottom_shade.launcher.trimmed_query().to_string();
                     if !trimmed.is_empty() && !trimmed.starts_with('>') && !trimmed.starts_with('?')
                     {
-                        self.core
-                            .dispatch(CoreCommand::LauncherEvalBangOrMath(trimmed));
+                        let eval = self.core.eval_launcher(&trimmed);
+                        self.bottom_shade.launcher.eval_query = trimmed;
+                        self.bottom_shade.launcher.eval_result = Some(eval);
                     } else {
                         self.bottom_shade.launcher.eval_query.clear();
                         self.bottom_shade.launcher.eval_result = None;
@@ -2986,9 +3038,16 @@ impl ShellApp {
                     self.bottom_shade.launcher.search_items.clear();
                     self.bottom_shade.launcher.selected_idx = 0;
                     self.bottom_shade.launcher.scroll_y = 0.0;
+                    self.bottom_shade.launcher.search_scroll_y = 0.0;
+                    self.bottom_shade.launcher.sync_anim_targets();
+                    let scroll_id = if self.bottom_shade.launcher.list_view_mode {
+                        launcher_list_scroll_id()
+                    } else {
+                        launcher_scroll_id()
+                    };
                     Task::batch([
                         iced::widget::operation::scroll_to(
-                            launcher_scroll_id(),
+                            scroll_id,
                             iced::widget::scrollable::AbsoluteOffset {
                                 x: Some(0.0),
                                 y: Some(0.0),
@@ -3004,9 +3063,14 @@ impl ShellApp {
                     self.bottom_shade
                         .launcher
                         .rebuild_browse(&self.apps, &self.cfg);
+                    let scroll_id = if self.bottom_shade.launcher.list_view_mode {
+                        launcher_list_scroll_id()
+                    } else {
+                        launcher_scroll_id()
+                    };
                     Task::batch([
                         iced::widget::operation::scroll_to(
-                            launcher_scroll_id(),
+                            scroll_id,
                             iced::widget::scrollable::AbsoluteOffset {
                                 x: Some(0.0),
                                 y: Some(0.0),
@@ -3016,7 +3080,10 @@ impl ShellApp {
                     ])
                 }
                 LauncherMessage::HoverIndex(idx) => {
-                    self.bottom_shade.launcher.selected_idx = idx;
+                    if self.bottom_shade.launcher.selected_idx != idx {
+                        self.bottom_shade.launcher.selected_idx = idx;
+                        self.bottom_shade.launcher.sync_anim_targets();
+                    }
                     Task::none()
                 }
                 LauncherMessage::ActivateIndex { index, shift } => {
@@ -3045,7 +3112,16 @@ impl ShellApp {
                     }
                     Task::none()
                 }
-                LauncherMessage::Noop => Task::none(),
+                LauncherMessage::SearchScrolled {
+                    offset_y,
+                    viewport_h,
+                } => {
+                    self.bottom_shade.launcher.search_scroll_y = offset_y.max(0.0);
+                    if viewport_h > 40.0 {
+                        self.bottom_shade.launcher.search_viewport_h = viewport_h;
+                    }
+                    Task::none()
+                }
             },
         }
     }
@@ -3086,12 +3162,18 @@ impl ShellApp {
             }
             LauncherRowKind::BangSuggest => {
                 self.bottom_shade.launcher.query = row.value.clone();
-                self.core
-                    .dispatch(CoreCommand::LauncherEvalBangOrMath(row.value));
+                self.bottom_shade.launcher.search_scroll_y = 0.0;
+                let trimmed = self.bottom_shade.launcher.trimmed_query().to_string();
+                let eval = self.core.eval_launcher(&trimmed);
+                self.bottom_shade.launcher.eval_query = trimmed;
+                self.bottom_shade.launcher.eval_result = Some(eval);
                 self.bottom_shade
                     .launcher
                     .rebuild_search(&self.apps, &self.cfg);
-                iced::widget::operation::focus(launcher_search_id())
+                Task::batch([
+                    iced::widget::operation::focus(launcher_search_id()),
+                    iced::widget::operation::move_cursor_to_end(launcher_search_id()),
+                ])
             }
             LauncherRowKind::Calc => {
                 if row.value.is_empty() {
@@ -3186,8 +3268,21 @@ impl ShellApp {
         &mut self,
         key: iced::keyboard::Key,
         modifiers: iced::keyboard::Modifiers,
+        text: Option<String>,
+        captured: bool,
     ) -> Task<Message> {
         use iced::keyboard::{Key, key::Named};
+
+        let typed_char = || -> Option<char> {
+            if captured || modifiers.control() || modifiers.alt() || modifiers.logo() {
+                return None;
+            }
+            let raw = text.as_deref().or_else(|| match &key {
+                Key::Character(s) => Some(s.as_str()),
+                _ => None,
+            })?;
+            raw.chars().next().filter(|c| !c.is_control())
+        };
 
         if self.bottom_shade.is_open() {
             match self.bottom_shade.active {
@@ -3208,81 +3303,133 @@ impl ShellApp {
                         }
                     }
                 }
-                Some(BottomShadeKind::Launcher) => match key {
-                    Key::Named(Named::ArrowDown) => {
-                        self.bottom_shade.launcher.move_selection_vertical(1);
-                        if let Some(y) = self.bottom_shade.launcher.ensure_selected_visible() {
+                Some(BottomShadeKind::Launcher) => {
+                    let active_scroll_id = |l: &crate::views::bottom::launcher::LauncherState| {
+                        if l.is_search_mode() {
+                            launcher_search_scroll_id()
+                        } else if l.list_view_mode {
+                            launcher_list_scroll_id()
+                        } else {
+                            launcher_scroll_id()
+                        }
+                    };
+                    match key {
+                        Key::Named(Named::ArrowDown) => {
+                            self.bottom_shade.launcher.move_selection_vertical(1);
+                            if let Some(y) = self.bottom_shade.launcher.ensure_selected_visible() {
+                                let id = active_scroll_id(&self.bottom_shade.launcher);
+                                return iced::widget::operation::scroll_to(
+                                    id,
+                                    iced::widget::scrollable::AbsoluteOffset {
+                                        x: Some(0.0),
+                                        y: Some(y),
+                                    },
+                                );
+                            }
+                        }
+                        Key::Named(Named::ArrowUp) => {
+                            self.bottom_shade.launcher.move_selection_vertical(-1);
+                            if let Some(y) = self.bottom_shade.launcher.ensure_selected_visible() {
+                                let id = active_scroll_id(&self.bottom_shade.launcher);
+                                return iced::widget::operation::scroll_to(
+                                    id,
+                                    iced::widget::scrollable::AbsoluteOffset {
+                                        x: Some(0.0),
+                                        y: Some(y),
+                                    },
+                                );
+                            }
+                        }
+                        Key::Named(Named::ArrowRight)
+                            if self.bottom_shade.launcher.query.is_empty() =>
+                        {
+                            self.bottom_shade.launcher.move_selection_horizontal(1);
+                            if let Some(y) = self.bottom_shade.launcher.ensure_selected_visible() {
+                                let id = active_scroll_id(&self.bottom_shade.launcher);
+                                return iced::widget::operation::scroll_to(
+                                    id,
+                                    iced::widget::scrollable::AbsoluteOffset {
+                                        x: Some(0.0),
+                                        y: Some(y),
+                                    },
+                                );
+                            }
+                        }
+                        Key::Named(Named::ArrowLeft)
+                            if self.bottom_shade.launcher.query.is_empty() =>
+                        {
+                            self.bottom_shade.launcher.move_selection_horizontal(-1);
+                            if let Some(y) = self.bottom_shade.launcher.ensure_selected_visible() {
+                                let id = active_scroll_id(&self.bottom_shade.launcher);
+                                return iced::widget::operation::scroll_to(
+                                    id,
+                                    iced::widget::scrollable::AbsoluteOffset {
+                                        x: Some(0.0),
+                                        y: Some(y),
+                                    },
+                                );
+                            }
+                        }
+                        Key::Named(Named::Tab) if !self.bottom_shade.launcher.is_search_mode() => {
+                            self.bottom_shade.launcher.list_view_mode =
+                                !self.bottom_shade.launcher.list_view_mode;
+                            self.bottom_shade.launcher.scroll_y = 0.0;
+                            self.bottom_shade.launcher.sync_anim_targets();
+                            let target_y = self
+                                .bottom_shade
+                                .launcher
+                                .ensure_selected_visible()
+                                .unwrap_or(0.0);
+                            let id = active_scroll_id(&self.bottom_shade.launcher);
                             return iced::widget::operation::scroll_to(
-                                launcher_scroll_id(),
+                                id,
                                 iced::widget::scrollable::AbsoluteOffset {
                                     x: Some(0.0),
-                                    y: Some(y),
+                                    y: Some(target_y),
                                 },
                             );
                         }
-                    }
-                    Key::Named(Named::ArrowUp) => {
-                        self.bottom_shade.launcher.move_selection_vertical(-1);
-                        if let Some(y) = self.bottom_shade.launcher.ensure_selected_visible() {
-                            return iced::widget::operation::scroll_to(
-                                launcher_scroll_id(),
-                                iced::widget::scrollable::AbsoluteOffset {
-                                    x: Some(0.0),
-                                    y: Some(y),
-                                },
+                        Key::Named(Named::Enter) if modifiers.shift() => {
+                            return self.execute_launcher_selected(true);
+                        }
+                        Key::Named(Named::Enter) if !captured => {
+                            return self.execute_launcher_selected(false);
+                        }
+                        Key::Named(Named::Backspace)
+                            if !captured
+                                && !modifiers.control()
+                                && !modifiers.alt()
+                                && !modifiers.logo() =>
+                        {
+                            let mut next = self.bottom_shade.launcher.query.clone();
+                            next.pop();
+                            let _ = self.handle_bottom_shade_message(
+                                BottomShadeMessage::Launcher(LauncherMessage::QueryChanged(next)),
                             );
+                            return Task::batch([
+                                iced::widget::operation::focus(launcher_search_id()),
+                                iced::widget::operation::move_cursor_to_end(launcher_search_id()),
+                            ]);
+                        }
+                        _ => {
+                            if let Some(ch) = typed_char() {
+                                let mut next = self.bottom_shade.launcher.query.clone();
+                                next.push(ch);
+                                let _ = self.handle_bottom_shade_message(
+                                    BottomShadeMessage::Launcher(LauncherMessage::QueryChanged(
+                                        next,
+                                    )),
+                                );
+                                return Task::batch([
+                                    iced::widget::operation::focus(launcher_search_id()),
+                                    iced::widget::operation::move_cursor_to_end(
+                                        launcher_search_id(),
+                                    ),
+                                ]);
+                            }
                         }
                     }
-                    Key::Named(Named::ArrowRight)
-                        if self.bottom_shade.launcher.query.is_empty() =>
-                    {
-                        self.bottom_shade.launcher.move_selection_horizontal(1);
-                        if let Some(y) = self.bottom_shade.launcher.ensure_selected_visible() {
-                            return iced::widget::operation::scroll_to(
-                                launcher_scroll_id(),
-                                iced::widget::scrollable::AbsoluteOffset {
-                                    x: Some(0.0),
-                                    y: Some(y),
-                                },
-                            );
-                        }
-                    }
-                    Key::Named(Named::ArrowLeft)
-                        if self.bottom_shade.launcher.query.is_empty() =>
-                    {
-                        self.bottom_shade.launcher.move_selection_horizontal(-1);
-                        if let Some(y) = self.bottom_shade.launcher.ensure_selected_visible() {
-                            return iced::widget::operation::scroll_to(
-                                launcher_scroll_id(),
-                                iced::widget::scrollable::AbsoluteOffset {
-                                    x: Some(0.0),
-                                    y: Some(y),
-                                },
-                            );
-                        }
-                    }
-                    Key::Named(Named::Tab) if !self.bottom_shade.launcher.is_search_mode() => {
-                        self.bottom_shade.launcher.list_view_mode =
-                            !self.bottom_shade.launcher.list_view_mode;
-                        self.bottom_shade.launcher.scroll_y = 0.0;
-                        let target_y = self
-                            .bottom_shade
-                            .launcher
-                            .ensure_selected_visible()
-                            .unwrap_or(0.0);
-                        return iced::widget::operation::scroll_to(
-                            launcher_scroll_id(),
-                            iced::widget::scrollable::AbsoluteOffset {
-                                x: Some(0.0),
-                                y: Some(target_y),
-                            },
-                        );
-                    }
-                    Key::Named(Named::Enter) if modifiers.shift() => {
-                        return self.execute_launcher_selected(true);
-                    }
-                    _ => {}
-                },
+                }
                 _ => {}
             }
             return Task::none();
@@ -3298,7 +3445,42 @@ impl ShellApp {
                     self.clipboard_popup
                         .move_selection(-1, &self.clipboard_entries);
                 }
-                _ => {}
+                Key::Named(Named::Enter) if !captured => {
+                    let idx = self.clipboard_popup.selected_idx;
+                    let id = self
+                        .clipboard_popup
+                        .filtered(&self.clipboard_entries)
+                        .get(idx)
+                        .map(|e| e.id.clone());
+                    if let Some(id) = id {
+                        self.core.dispatch(CoreCommand::ClipboardPick(id));
+                    }
+                    let act = self.clipboard_popup.close();
+                    return self.apply_clipboard_action(act);
+                }
+                Key::Named(Named::Backspace)
+                    if !captured
+                        && !modifiers.control()
+                        && !modifiers.alt()
+                        && !modifiers.logo() =>
+                {
+                    self.clipboard_popup.query.pop();
+                    self.clipboard_popup.selected_idx = 0;
+                    return Task::batch([
+                        iced::widget::operation::focus(clipboard_search_id()),
+                        iced::widget::operation::move_cursor_to_end(clipboard_search_id()),
+                    ]);
+                }
+                _ => {
+                    if let Some(ch) = typed_char() {
+                        self.clipboard_popup.query.push(ch);
+                        self.clipboard_popup.selected_idx = 0;
+                        return Task::batch([
+                            iced::widget::operation::focus(clipboard_search_id()),
+                            iced::widget::operation::move_cursor_to_end(clipboard_search_id()),
+                        ]);
+                    }
+                }
             }
             return Task::none();
         }
@@ -3322,7 +3504,38 @@ impl ShellApp {
                     self.emoji_popup.move_selection_horizontal(-1);
                     moved = true;
                 }
-                _ => {}
+                Key::Named(Named::Enter) if !captured => {
+                    if let Some((ch, _, _)) = self.emoji_popup.selected_emoji() {
+                        return self.pick_emoji(ch);
+                    }
+                }
+                Key::Named(Named::Backspace)
+                    if !captured
+                        && !modifiers.control()
+                        && !modifiers.alt()
+                        && !modifiers.logo() =>
+                {
+                    self.emoji_popup.query.pop();
+                    self.emoji_popup.selected_idx = 0;
+                    self.emoji_popup.scroll_y = 0.0;
+                    self.emoji_popup.refresh_results(&self.core.emoji);
+                    return Task::batch([
+                        iced::widget::operation::focus(emoji_search_id()),
+                        iced::widget::operation::move_cursor_to_end(emoji_search_id()),
+                    ]);
+                }
+                _ => {
+                    if let Some(ch) = typed_char() {
+                        self.emoji_popup.query.push(ch);
+                        self.emoji_popup.selected_idx = 0;
+                        self.emoji_popup.scroll_y = 0.0;
+                        self.emoji_popup.refresh_results(&self.core.emoji);
+                        return Task::batch([
+                            iced::widget::operation::focus(emoji_search_id()),
+                            iced::widget::operation::move_cursor_to_end(emoji_search_id()),
+                        ]);
+                    }
+                }
             }
             if moved
                 && let Some(y) = self.emoji_popup.ensure_selected_visible()
@@ -3595,14 +3808,22 @@ impl ShellApp {
             || self.clipboard_popup.is_open()
             || self.emoji_popup.is_open()
         {
-            subs.push(iced::event::listen_with(|ev, _status, _id| match ev {
+            subs.push(iced::event::listen_with(|ev, status, _id| match ev {
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                     ..
                 }) => Some(Message::EscapePressed),
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                    key, modifiers, ..
-                }) => Some(Message::KeyPressed { key, modifiers }),
+                    key,
+                    modifiers,
+                    text,
+                    ..
+                }) => Some(Message::KeyPressed {
+                    key,
+                    modifiers,
+                    text: text.map(|s| s.to_string()),
+                    captured: status == iced::event::Status::Captured,
+                }),
                 _ => None,
             }));
         }
