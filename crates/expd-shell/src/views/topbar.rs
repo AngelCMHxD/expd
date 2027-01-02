@@ -920,13 +920,19 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> 
                     let wid = win.id.clone();
                     let icon_key = ctx
                         .apps
-                        .icon_for_app_id(&win.app_id)
+                        .icon_for_window(&win.app_id, win.pid)
                         .unwrap_or_else(|| win.app_id.clone());
+                    let fallback = ctx.apps.display_name_for_app_id(&win.app_id);
                     let icon_el = render_small_app_icon(
                         &icon_key,
-                        &win.app_id,
+                        if fallback.is_empty() {
+                            &win.app_id
+                        } else {
+                            &fallback
+                        },
                         14.0,
-                        c.on_primary_container,
+                        false,
+                        ctx.theme,
                         ctx.icon_cache,
                     );
                     icon_row = icon_row.push(
@@ -1014,20 +1020,20 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> 
             let hover_key = format!("sp:{}", sp.name);
             let hover_t = ctx.anim.pill_hover_t(&hover_key);
 
-            let chip_fg = expd_ui::theme::lerp_color(
-                c.on_surface_variant,
-                c.on_primary_container,
-                sp_t,
-            );
             let rest_bg = with_alpha(c.surface_container_highest, 0.75 * hover_t * (1.0 - sp_t));
             let active_bg = with_alpha(c.primary_container, sp_t);
             let chip_bg = if sp_t > 0.02 { active_bg } else { rest_bg };
 
             let mut sp_row = row![render_small_app_icon(
                 &icon_key,
-                &sp.app_id,
+                if display_name.is_empty() {
+                    &sp.app_id
+                } else {
+                    &display_name
+                },
                 14.0,
-                chip_fg,
+                sp.visible,
+                ctx.theme,
                 ctx.icon_cache
             )]
             .spacing(5)
@@ -1522,7 +1528,8 @@ fn render_tray<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>
                 &item.icon_name,
                 &item.id,
                 icon_sz,
-                c.on_surface,
+                false,
+                ctx.theme,
                 ctx.icon_cache,
             )
         };
@@ -1945,7 +1952,8 @@ fn render_small_app_icon<'a>(
     icon_key: &str,
     fallback_name: &str,
     size: f32,
-    tint: Color,
+    selected: bool,
+    theme: &ExpdTheme,
     cache: &RefCell<AppIconCache>,
 ) -> Element<'a, TopBarMessage> {
     match cache.borrow_mut().resolve(icon_key) {
@@ -1958,18 +1966,38 @@ fn render_small_app_icon<'a>(
             .height(Length::Fixed(size))
             .into(),
         ResolvedIcon::Missing => {
-            let initial = fallback_name
-                .chars()
-                .next()
-                .unwrap_or('•')
-                .to_ascii_uppercase()
-                .to_string();
-            container(text(initial).size((size * 0.72).max(9.0)).color(tint))
-                .width(Length::Fixed(size))
-                .height(Length::Fixed(size))
-                .center_x(Length::Fixed(size))
-                .center_y(Length::Fixed(size))
-                .into()
+            let initial = expd_core::desktop::initial_for_name(fallback_name);
+            let c = &theme.colors;
+            let bg = if selected {
+                c.primary
+            } else {
+                c.surface_container_highest
+            };
+            let fg = if selected { c.on_primary } else { c.primary };
+            let radius = (size * 0.285).round().clamp(3.0, 6.0);
+            let font_px = if size <= 15.0 { 9.0 } else { (size * 0.56).round() };
+            container(
+                text(initial)
+                    .size(font_px)
+                    .line_height(text::LineHeight::Relative(1.0))
+                    .font(theme.font_sans_bold)
+                    .color(fg)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .align_y(iced::alignment::Vertical::Center),
+            )
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(bg)),
+                border: Border {
+                    radius: radius.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
         }
     }
 }

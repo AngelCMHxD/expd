@@ -870,18 +870,21 @@ fn app_icon_widget<'a>(
             let fg = if selected {
                 theme.colors.on_primary
             } else {
-                theme.colors.on_surface
+                theme.colors.primary
             };
             container(
                 text(init)
                     .size(font_size)
+                    .line_height(text::LineHeight::Relative(1.0))
                     .font(theme.font_sans_bold)
-                    .color(fg),
+                    .color(fg)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .align_y(iced::alignment::Vertical::Center),
             )
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
-            .center_x(Length::Fixed(size))
-            .center_y(Length::Fixed(size))
             .style(move |_| container::Style {
                 background: Some(Background::Color(bg)),
                 border: Border {

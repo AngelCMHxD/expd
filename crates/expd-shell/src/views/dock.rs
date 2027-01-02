@@ -630,18 +630,21 @@ fn build_app_icon_element<'a>(
             let fg = if selected {
                 theme.colors.on_primary
             } else {
-                theme.colors.on_surface
+                theme.colors.primary
             };
             container(
                 text(initial)
                     .size(11)
+                    .line_height(text::LineHeight::Relative(1.0))
                     .font(theme.font_sans_bold)
-                    .color(fg),
+                    .color(fg)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .align_y(iced::alignment::Vertical::Center),
             )
             .width(Length::Fixed(24.0))
             .height(Length::Fixed(24.0))
-            .center_x(Length::Fixed(24.0))
-            .center_y(Length::Fixed(24.0))
             .style(move |_| container::Style {
                 background: Some(Background::Color(bg)),
                 border: Border {
@@ -1726,7 +1729,8 @@ impl<'a> Widget<DockMessage, iced::Theme, iced::Renderer> for DockCanvasWidget<'
                                 });
                             }
 
-                            // Top-right multi-window count badge (win_count > 1)
+                            // Top-right multi-window count badge (win_count > 1) — drawn in a nested
+                            // layer so its pill quad always renders strictly ON TOP of the app icon!
                             if slot.win_count > 1 {
                                 let label = if slot.win_count > 9 {
                                     "9+".to_string()
@@ -1751,36 +1755,44 @@ impl<'a> Widget<DockMessage, iced::Theme, iced::Renderer> for DockCanvasWidget<'
                                 } else {
                                     c.on_surface
                                 };
-                                renderer.fill_quad(
-                                    Quad {
-                                        bounds: badge_rect,
-                                        border: Border {
-                                            color: c.glass_border(),
-                                            width: 1.0,
-                                            radius: 7.5.into(),
+                                let layer_bounds = Rectangle {
+                                    x: badge_rect.x - 2.0,
+                                    y: badge_rect.y - 2.0,
+                                    width: badge_rect.width + 4.0,
+                                    height: badge_rect.height + 4.0,
+                                };
+                                renderer.with_layer(layer_bounds, |renderer| {
+                                    renderer.fill_quad(
+                                        Quad {
+                                            bounds: badge_rect,
+                                            border: Border {
+                                                color: c.glass_border(),
+                                                width: 1.0,
+                                                radius: 7.5.into(),
+                                            },
+                                            shadow: Shadow::default(),
+                                            snap: true,
                                         },
-                                        shadow: Shadow::default(),
-                                        snap: true,
-                                    },
-                                    Background::Color(badge_bg),
-                                );
-                                renderer.fill_text(
-                                    adv_text::Text {
-                                        content: label,
-                                        bounds: Size::new(bw, bh),
-                                        size: 9.0.into(),
-                                        line_height: adv_text::LineHeight::default(),
-                                        font: self.theme.font_sans_bold,
-                                        align_x: adv_text::Alignment::Center,
-                                        align_y: iced::alignment::Vertical::Center,
-                                        shaping: adv_text::Shaping::Basic,
-                                        wrapping: adv_text::Wrapping::None,
-                                        ellipsize: adv_text::Ellipsize::None,
-                                    },
-                                    Point::new(badge_rect.center_x(), badge_rect.center_y()),
-                                    badge_fg,
-                                    badge_rect,
-                                );
+                                        Background::Color(badge_bg),
+                                    );
+                                    renderer.fill_text(
+                                        adv_text::Text {
+                                            content: label,
+                                            bounds: Size::new(bw, bh),
+                                            size: 9.0.into(),
+                                            line_height: adv_text::LineHeight::default(),
+                                            font: self.theme.font_sans_bold,
+                                            align_x: adv_text::Alignment::Center,
+                                            align_y: iced::alignment::Vertical::Center,
+                                            shaping: adv_text::Shaping::Basic,
+                                            wrapping: adv_text::Wrapping::None,
+                                            ellipsize: adv_text::Ellipsize::None,
+                                        },
+                                        Point::new(badge_rect.center_x(), badge_rect.center_y()),
+                                        badge_fg,
+                                        badge_rect,
+                                    );
+                                });
                             }
                         });
 
