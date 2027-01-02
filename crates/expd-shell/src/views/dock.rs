@@ -497,6 +497,7 @@ pub fn target_pill_width(pinned_count: usize, unpinned_count: usize, viewport_w:
 #[derive(Debug, Clone)]
 struct DockSlotData {
     app_id: String,
+    pid: u32,
     display_name: String,
     tooltip_text: Option<String>,
     pinned: bool,
@@ -540,7 +541,18 @@ fn build_slot_data(
     } else {
         0
     };
-    let display_name = ctx.apps.display_name_for_app_id(app_id);
+    let pid = wins
+        .iter()
+        .find(|w| w.active || w.focused)
+        .or_else(|| wins.first())
+        .map(|w| w.pid)
+        .unwrap_or(0);
+    let display_name = ctx
+        .apps
+        .lookup_with_pid(app_id, pid)
+        .map(|a| a.name.clone())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| ctx.apps.display_name_for_app_id(app_id));
     let tooltip_text = match ctx.cfg.dock.tooltips.as_str() {
         "none" => None,
         "window" => {
@@ -570,6 +582,7 @@ fn build_slot_data(
     let win_ids = wins.iter().map(|w| w.id.clone()).collect();
     DockSlotData {
         app_id: app_id.to_string(),
+        pid,
         display_name,
         tooltip_text,
         pinned,
@@ -582,13 +595,14 @@ fn build_slot_data(
 
 fn build_app_icon_element<'a>(
     app_id: &str,
+    pid: u32,
     display_name: &str,
     selected: bool,
     apps: &AppCatalog,
     icon_cache: &RefCell<AppIconCache>,
     theme: &ExpdTheme,
 ) -> Element<'a, DockMessage> {
-    let icon_name = apps.icon_for_app_id(app_id);
+    let icon_name = apps.icon_for_window(app_id, pid);
     let resolved = icon_name
         .as_deref()
         .map(|n| icon_cache.borrow_mut().resolve(n))
@@ -665,6 +679,7 @@ pub fn view<'a>(ctx: &DockContext<'a>) -> Element<'a, DockMessage> {
         .map(|s| {
             build_app_icon_element(
                 &s.app_id,
+                s.pid,
                 &s.display_name,
                 s.focused,
                 ctx.apps,
@@ -678,6 +693,7 @@ pub fn view<'a>(ctx: &DockContext<'a>) -> Element<'a, DockMessage> {
         .map(|s| {
             build_app_icon_element(
                 &s.app_id,
+                s.pid,
                 &s.display_name,
                 s.focused,
                 ctx.apps,
@@ -1887,6 +1903,7 @@ mod tests {
         cfg.dock.suppress_apps = vec!["steam_app_123".into()];
         comp.windows.push(WindowInfo {
             id: "1".into(),
+            pid: 0,
             app_id: "Steam_App_123".into(),
             title: "Game".into(),
             output: "eDP-1".into(),
@@ -1922,6 +1939,7 @@ mod tests {
         let mut comp = UmbrielState::default();
         let mk = |id: &str, app: &str| WindowInfo {
             id: id.into(),
+            pid: 0,
             app_id: app.into(),
             title: app.into(),
             output: "eDP-1".into(),
