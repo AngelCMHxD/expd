@@ -682,7 +682,17 @@ impl<'a> Widget<ClipboardMessage, iced::Theme, iced::Renderer> for ClipboardHost
         );
 
         let state = tree.state.downcast_mut::<ClipboardHostState>();
-        if self.awaiting_surface_map && !state.notified_configured && layout.bounds().width > 100.0
+        if self.awaiting_surface_map
+            && !state.notified_configured
+            && layout.bounds().width > 100.0
+            && matches!(
+                event,
+                Event::Window(
+                    iced::window::Event::Opened { .. }
+                        | iced::window::Event::Resized(_)
+                        | iced::window::Event::RedrawRequested(_)
+                )
+            )
         {
             state.notified_configured = true;
             shell.publish(ClipboardMessage::SurfaceConfigured);
@@ -719,12 +729,15 @@ impl<'a> Widget<ClipboardMessage, iced::Theme, iced::Renderer> for ClipboardHost
         renderer: &iced::Renderer,
         operation: &mut dyn Operation,
     ) {
-        self.card.as_widget_mut().operate(
-            &mut tree.children[0],
-            layout.children().next().unwrap(),
-            renderer,
-            operation,
-        );
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            self.card.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout.children().next().unwrap(),
+                renderer,
+                operation,
+            );
+        });
     }
 
     fn draw(

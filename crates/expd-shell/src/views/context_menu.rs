@@ -1393,7 +1393,17 @@ impl<'a> Widget<ContextMenuMessage, iced::Theme, iced::Renderer> for ContextMenu
         );
 
         let state = tree.state.downcast_mut::<MenuHostState>();
-        if self.awaiting_surface_map && !state.notified_configured && layout.bounds().width > 100.0
+        if self.awaiting_surface_map
+            && !state.notified_configured
+            && layout.bounds().width > 100.0
+            && matches!(
+                event,
+                Event::Window(
+                    iced::window::Event::Opened { .. }
+                        | iced::window::Event::Resized(_)
+                        | iced::window::Event::RedrawRequested(_)
+                )
+            )
         {
             state.notified_configured = true;
             shell.publish(ContextMenuMessage::SurfaceConfigured);
