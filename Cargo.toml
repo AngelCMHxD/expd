@@ -17,7 +17,7 @@ bzip2 = "0.5"
 chrono = "0.4"
 dirs = "6"
 flate2 = "1"
-iced = { git = "https://github.com/AngelCMHxD/iced.git", rev = "898462a35667133b28132312862d4e57d5ee3b98", default-features = false, features = [
+iced = { git = "https://github.com/AngelCMHxD/iced.git", rev = "14fd43c218d58601239b00e197d5d11468d16f84", default-features = false, features = [
     "winit",
     "wayland",
     "wgpu",

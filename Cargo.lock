@@ -624,7 +624,7 @@ dependencies = [
 [[package]]
 name = "build_helpers"
 version = "0.14.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "cfg_aliases",
 ]
@@ -2095,7 +2095,7 @@ dependencies = [
 [[package]]
 name = "iced"
 version = "0.14.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "build_helpers",
  "dnd",
@@ -2117,7 +2117,7 @@ dependencies = [
 [[package]]
 name = "iced_accessibility"
 version = "0.1.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -2126,7 +2126,7 @@ dependencies = [
 [[package]]
 name = "iced_core"
 version = "0.14.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "bitflags 2.13.2",
  "build_helpers",
@@ -2151,7 +2151,7 @@ dependencies = [
 [[package]]
 name = "iced_debug"
 version = "0.14.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "iced_core",
  "iced_futures",
@@ -2161,7 +2161,7 @@ dependencies = [
 [[package]]
 name = "iced_futures"
 version = "0.14.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "futures",
  "iced_core",
@@ -2175,7 +2175,7 @@ dependencies = [
 [[package]]
 name = "iced_graphics"
 version = "0.14.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -2196,7 +2196,7 @@ dependencies = [
 [[package]]
 name = "iced_program"
 version = "0.14.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "iced_graphics",
  "iced_runtime",
@@ -2205,7 +2205,7 @@ dependencies = [
 [[package]]
 name = "iced_renderer"
 version = "0.14.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "iced_graphics",
  "iced_tiny_skia",
@@ -2217,7 +2217,7 @@ dependencies = [
 [[package]]
 name = "iced_runtime"
 version = "0.14.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "build_helpers",
  "bytes",
@@ -2233,7 +2233,7 @@ dependencies = [
 [[package]]
 name = "iced_tiny_skia"
 version = "0.14.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -2250,7 +2250,7 @@ dependencies = [
 [[package]]
 name = "iced_wgpu"
 version = "0.14.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "as-raw-xcb-connection",
  "bitflags 2.13.2",
@@ -2281,7 +2281,7 @@ dependencies = [
 [[package]]
 name = "iced_widget"
 version = "0.14.2"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "build_helpers",
  "cosmic-client-toolkit",
@@ -2300,7 +2300,7 @@ dependencies = [
 [[package]]
 name = "iced_winit"
 version = "0.14.0"
-source = "git+https://github.com/AngelCMHxD/iced.git?rev=898462a35667133b28132312862d4e57d5ee3b98#898462a35667133b28132312862d4e57d5ee3b98"
+source = "git+https://github.com/AngelCMHxD/iced.git?rev=14fd43c218d58601239b00e197d5d11468d16f84#14fd43c218d58601239b00e197d5d11468d16f84"
 dependencies = [
  "build_helpers",
  "cosmic-client-toolkit",
