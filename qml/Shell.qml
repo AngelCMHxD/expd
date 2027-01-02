@@ -564,6 +564,7 @@ QtObject {
     function openCapture(mode) {
         if (Core.config && Core.config.featureScreenshots === false) return;
         closeOverlay();
+        if (shadeWin) shadeWin.layerVisible = false;
         if (menuWin) menuWin.closeMenu();
         if (captureWins && captureWins.length > 0) {
             closeAllCapture();
@@ -917,6 +918,7 @@ QtObject {
                     obj.requestClose.connect(() => shellRoot.closeOverlay());
                     obj.requestOpenOverlay.connect(name => shellRoot.openOverlay(name));
                     obj.requestOpenSettings.connect(tab => shellRoot.openSettings(tab));
+                    obj.requestCapture.connect(mode => shellRoot.openCapture(mode));
                     obj.closedDone.connect(() => {
                         if (shellRoot.shadeWin === obj) shellRoot.shadeWin = null;
                         if (shellRoot.activeOverlay === "") shellRoot.pluginPopupSpec = null;

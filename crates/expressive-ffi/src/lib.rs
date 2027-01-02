@@ -5268,7 +5268,7 @@ fn es_core_dispatch_inner(
             }
         }
         "qs.saveLayout" => {
-            const KNOWN: [&str; 11] = [
+            const KNOWN: [&str; 12] = [
                 "wifi",
                 "bluetooth",
                 "mic",
@@ -5280,6 +5280,7 @@ fn es_core_dispatch_inner(
                 "visualizer",
                 "sounds",
                 "gamemode",
+                "screenshot",
             ];
             if let Ok(mut c) = core.cfg.lock() {
                 if let Some(arr) = payload.get("tiles").and_then(Value::as_array) {

@@ -49,6 +49,7 @@ Item {
             nightlight: { label: "Night Light",    icon: "moon",         group: "System & Power" },
             dnd:        { label: "Do Not Disturb", icon: "bell",         group: "System & Power" },
             gamemode:   { label: "Game Mode",      icon: "gamemode",     group: "System & Power" },
+            screenshot: { label: "Screen capture", icon: "screenshot",   group: "System & Power" },
             ppd:        { label: "Power",          icon: "powerProfile", group: "System & Power" }
         };
         for (let i = 0; i < pluginQsTiles.length; i++) {
@@ -59,10 +60,13 @@ Item {
     }
 
     readonly property var groups: {
+        const sysIds = ["theme", "nightlight", "dnd", "gamemode"];
+        if (qs.featureScreenshots) sysIds.push("screenshot");
+        if (qs.hasPowerProfiles) sysIds.push("ppd");
         const g = [
             { name: "Connectivity",   icon: "wifi",   ids: ["wifi", "bluetooth"] },
             { name: "Sound & Media",  icon: "volume", ids: ["audio", "mic", "visualizer", "sounds"] },
-            { name: "System & Power", icon: "settings", ids: qs.hasPowerProfiles ? ["theme", "nightlight", "dnd", "gamemode", "ppd"] : ["theme", "nightlight", "dnd", "gamemode"] }
+            { name: "System & Power", icon: "settings", ids: sysIds }
         ];
         if (pluginQsTiles.length > 0) {
             const pids = [];
@@ -86,7 +90,7 @@ Item {
     readonly property real colW: (gridInnerW - gridGap * (cols - 1)) / cols
 
     readonly property var allTileIds: {
-        const list = ["wifi", "bluetooth", "audio", "mic", "visualizer", "sounds", "theme", "nightlight", "dnd", "gamemode", "ppd"];
+        const list = ["wifi", "bluetooth", "audio", "mic", "visualizer", "sounds", "theme", "nightlight", "dnd", "gamemode", "screenshot", "ppd"];
         for (let i = 0; i < pluginQsTiles.length; i++) list.push(pluginQsTiles[i].id);
         return list;
     }
@@ -110,7 +114,7 @@ Item {
     function loadFromConfig() {
         const rawTiles = (Core.config && Core.config.qsTiles && Core.config.qsTiles.length !== undefined)
             ? Core.config.qsTiles
-            : ["wifi", "bluetooth", "mic", "theme", "dnd", "ppd", "audio", "visualizer"];
+            : ["wifi", "bluetooth", "mic", "theme", "dnd", "ppd", "screenshot", "audio", "visualizer"];
         const outTiles = [];
         for (let i = 0; i < rawTiles.length; i++) {
             const id = String(rawTiles[i]);

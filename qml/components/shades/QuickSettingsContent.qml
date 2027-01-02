@@ -16,6 +16,7 @@ Item {
     signal requestClose()
     signal openOverlay(string name)
     signal openSettings(string tab)
+    signal requestCapture(string mode)
     signal tooltipRequested(var target, string text)
     signal tooltipDismissed(var target, bool immediate)
 
@@ -26,7 +27,7 @@ Item {
     readonly property var qsTileOrder: {
         const raw = (Core.config && Core.config.qsTiles && Core.config.qsTiles.length !== undefined)
             ? Core.config.qsTiles
-            : ["wifi", "bluetooth", "mic", "theme", "dnd", "ppd", "audio", "visualizer"];
+            : ["wifi", "bluetooth", "mic", "theme", "dnd", "ppd", "screenshot", "audio", "visualizer"];
         const out = [];
         for (let i = 0; i < raw.length; i++) out.push(String(raw[i]));
         return out;
@@ -71,6 +72,7 @@ Item {
         for (let i = 0; i < qsTileOrder.length; i++) {
             const id = qsTileOrder[i];
             if (id === "ppd" && !hasPowerProfiles) continue;
+            if (id === "screenshot" && !featureScreenshots) continue;
             if (id.startsWith("plugin:") && !pluginQsTileSpec(id)) continue;
             const sp = qsTileSpan(id);
             if (col + sp > cols) {
@@ -84,6 +86,16 @@ Item {
     }
 
     readonly property bool isDark: Boolean(Core.config && Core.config.darkMode)
+    readonly property bool featureScreenshots: !Core.config || Core.config.featureScreenshots !== false
+    readonly property bool screenshotInstant: Boolean(Core.config && Core.config.screenshotInstant)
+    readonly property bool screenshotCopyClip: (Core.config && Core.config.screenshotCopyClipboard !== undefined) ? Boolean(Core.config.screenshotCopyClipboard) : true
+    readonly property bool screenshotWindowSnap: (Core.config && Core.config.screenshotWindowSnap !== undefined) ? Boolean(Core.config.screenshotWindowSnap) : true
+    readonly property int screenshotDelaySec: Number((Core.config && Core.config.screenshotDelaySec) || 0)
+    readonly property string screenshotFormat: String((Core.config && Core.config.screenshotFormat) || "png")
+    readonly property string screenshotMoveKey: String((Core.config && Core.config.screenshotMoveKey) || "shift")
+    readonly property bool screenshotShowCrosshair: (Core.config && Core.config.screenshotShowCrosshair !== undefined) ? Boolean(Core.config.screenshotShowCrosshair) : true
+    readonly property bool screenshotShowLoupe: (Core.config && Core.config.screenshotShowLoupe !== undefined) ? Boolean(Core.config.screenshotShowLoupe) : true
+    readonly property string screenshotDir: String((Core.config && Core.config.screenshotDir) || "~/Pictures/Screenshots")
     readonly property var nlState: Core.nightLight || ({})
     readonly property bool nightLightOn: nlState.enabled !== undefined ? Boolean(nlState.enabled) : Boolean(Core.config && Core.config.nightLightEnabled)
     readonly property int nightLightTemp: Number(nlState.currentKelvin || (nightLightOn ? ((Core.config && Core.config.nightLightTemp) || 4000) : 6500))
@@ -898,6 +910,7 @@ Item {
                         if (modelData === "audio") return "volume";
                         if (modelData === "sounds") return "sounds";
                         if (modelData === "gamemode") return "gamemode";
+                        if (modelData === "screenshot") return "screenshot";
                         return "visualizer";
                     }
                     readonly property bool isActive: {
@@ -912,6 +925,7 @@ Item {
                         if (modelData === "audio") return !qsRoot.muted;
                         if (modelData === "sounds") return qsRoot.soundsOn;
                         if (modelData === "gamemode") return qsRoot.gameModeOn;
+                        if (modelData === "screenshot") return qsRoot.screenshotInstant;
                         return qsRoot.vizOn;
                     }
                     readonly property string tileLabel: {
@@ -926,6 +940,7 @@ Item {
                         if (modelData === "audio") return "Sound";
                         if (modelData === "sounds") return "Shell Sounds";
                         if (modelData === "gamemode") return "Game Mode";
+                        if (modelData === "screenshot") return "Screen capture";
                         return "Visualizer";
                     }
                     readonly property string tileSublabel: {
@@ -942,11 +957,14 @@ Item {
                         if (modelData === "audio") return qsRoot.muted ? "Muted" : (Math.round(qsRoot.volume * 100) + "%");
                         if (modelData === "sounds") return qsRoot.soundsOn ? (qsRoot.soundsProfileLabel + " · " + Math.round(qsRoot.soundsVolume * 100) + "%") : "Off";
                         if (modelData === "gamemode") return qsRoot.gameModeOn ? "Dock suppressed" : "Off";
+                        if (modelData === "screenshot") return qsRoot.screenshotInstant
+                            ? (qsRoot.screenshotCopyClip ? "Instant · save & copy" : "Instant · save")
+                            : (qsRoot.screenshotDelaySec > 0 ? ("Region · " + qsRoot.screenshotDelaySec + "s delay") : "Region & full");
                         if (modelData === "visualizer") return qsRoot.vizOn ? "Top bar bars" : "Off";
                         return "";
                     }
                     readonly property bool isSplit: (isPlugin && Boolean(pTile && (pTile.style === "menu" || pTile.menuEntryUrl.length > 0)))
-                        || modelData === "wifi" || modelData === "bluetooth" || modelData === "audio" || modelData === "nightlight" || modelData === "sounds"
+                        || modelData === "wifi" || modelData === "bluetooth" || modelData === "audio" || modelData === "nightlight" || modelData === "sounds" || modelData === "screenshot"
 
                     function triggerToggle() {
                         if (isPlugin && pTile) {
@@ -967,6 +985,7 @@ Item {
                         else if (modelData === "audio") Core.dispatch("audio.toggleMute", {});
                         else if (modelData === "sounds") Core.dispatch("sound.setEnabled", { enabled: !qsRoot.soundsOn });
                         else if (modelData === "gamemode") Core.dispatch("dock.toggleGameMode", {});
+                        else if (modelData === "screenshot") qsRoot.requestCapture("screenshot");
                         else if (modelData === "visualizer") Core.dispatch("media.setVisualizer", { enabled: !qsRoot.vizOn });
                     }
 
@@ -1171,6 +1190,7 @@ Item {
                     if (qsRoot.activePage === "bluetooth") return "Bluetooth";
                     if (qsRoot.activePage === "nightlight") return "Night Light";
                     if (qsRoot.activePage === "sounds") return "Shell Sounds";
+                    if (qsRoot.activePage === "screenshot") return "Screen capture";
                     if (qsRoot.activePage === "sysmon") return "System";
                     return "Sound & Mixer";
                 }
@@ -4265,6 +4285,464 @@ Item {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Screen Capture Subpage ──
+        Flickable {
+            id: screenshotSubFlick
+            visible: qsRoot.activePage === "screenshot"
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(500, screenshotSubCol.implicitHeight)
+            contentHeight: screenshotSubCol.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            ColumnLayout {
+                id: screenshotSubCol
+                width: screenshotSubFlick.width
+                spacing: 8
+
+                // Quick launch actions (Screenshot / Record / Color picker)
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: [
+                            { mode: "screenshot", label: "Screenshot", primary: true },
+                            { mode: "record", label: "Record", primary: false },
+                            { mode: "colorpicker", label: "Pick color", primary: false }
+                        ]
+                        delegate: Rectangle {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            radius: 17
+                            color: modelData.primary
+                                ? (qsCapM.containsMouse ? Qt.lighter(Theme.primary, 1.08) : Theme.primary)
+                                : (qsCapM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh)
+                            scale: qsCapM.pressed ? 0.94 : 1.0
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            Behavior on scale { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                color: modelData.primary ? Theme.fgPrimary : Theme.fgSurface
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+                            MouseArea {
+                                id: qsCapM
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onEntered: Core.playSound("hover", 0)
+                                onClicked: {
+                                    Core.playSound("tileClick", 0);
+                                    qsRoot.requestCapture(modelData.mode);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Instant screenshot on release
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 44
+                    radius: 16
+                    color: Theme.surfaceContainerHigh
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Instant screenshot"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Rectangle {
+                            Layout.preferredWidth: 40
+                            Layout.preferredHeight: 22
+                            radius: 11
+                            color: qsRoot.screenshotInstant ? Theme.primary : Theme.surfaceContainerHighest
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            Rectangle {
+                                width: 16; height: 16; radius: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: qsRoot.screenshotInstant ? (parent.width - width - 3) : 3
+                                color: qsRoot.screenshotInstant ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                                Behavior on x { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                            }
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            const next = !qsRoot.screenshotInstant;
+                            Core.dispatch("config.set", { screenshotInstant: next });
+                            Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+                        }
+                    }
+                }
+
+                // Copy to clipboard
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 44
+                    radius: 16
+                    color: Theme.surfaceContainerHigh
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Copy to clipboard"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Rectangle {
+                            Layout.preferredWidth: 40
+                            Layout.preferredHeight: 22
+                            radius: 11
+                            color: qsRoot.screenshotCopyClip ? Theme.primary : Theme.surfaceContainerHighest
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            Rectangle {
+                                width: 16; height: 16; radius: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: qsRoot.screenshotCopyClip ? (parent.width - width - 3) : 3
+                                color: qsRoot.screenshotCopyClip ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                                Behavior on x { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                            }
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            const next = !qsRoot.screenshotCopyClip;
+                            Core.dispatch("config.set", { screenshotCopyClipboard: next });
+                            Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+                        }
+                    }
+                }
+
+                // Window snapping
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 44
+                    radius: 16
+                    color: Theme.surfaceContainerHigh
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Window snapping"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Rectangle {
+                            Layout.preferredWidth: 40
+                            Layout.preferredHeight: 22
+                            radius: 11
+                            color: qsRoot.screenshotWindowSnap ? Theme.primary : Theme.surfaceContainerHighest
+                            Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            Rectangle {
+                                width: 16; height: 16; radius: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: qsRoot.screenshotWindowSnap ? (parent.width - width - 3) : 3
+                                color: qsRoot.screenshotWindowSnap ? Theme.fgPrimary : Theme.fgSurfaceVariant
+                                Behavior on x { SpringAnimation { spring: Motion.spatialSpring; damping: Motion.spatialDamping } }
+                            }
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            const next = !qsRoot.screenshotWindowSnap;
+                            Core.dispatch("config.set", { screenshotWindowSnap: next });
+                            Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+                        }
+                    }
+                }
+
+                // Capture delay chips
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 44
+                    radius: 16
+                    color: Theme.surfaceContainerHigh
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 10
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Delay"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Repeater {
+                            model: [0, 2, 3, 5, 10]
+                            delegate: Rectangle {
+                                required property int modelData
+                                readonly property bool sel: qsRoot.screenshotDelaySec === modelData
+                                Layout.preferredHeight: 24
+                                Layout.preferredWidth: qsDlTxt.implicitWidth + 12
+                                radius: 12
+                                color: sel ? Theme.primaryContainer : Theme.surfaceContainerHighest
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                Text {
+                                    id: qsDlTxt
+                                    anchors.centerIn: parent
+                                    text: modelData === 0 ? "Off" : (modelData + "s")
+                                    color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    font.weight: sel ? Font.DemiBold : Font.Medium
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        Core.playSound("tileClick", 0);
+                                        Core.dispatch("config.set", { screenshotDelaySec: modelData });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Image format chips
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 44
+                    radius: 16
+                    color: Theme.surfaceContainerHigh
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 10
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Format"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Repeater {
+                            model: ["png", "jpg", "webp"]
+                            delegate: Rectangle {
+                                required property string modelData
+                                readonly property bool sel: qsRoot.screenshotFormat === modelData
+                                Layout.preferredHeight: 24
+                                Layout.preferredWidth: 46
+                                radius: 12
+                                color: sel ? Theme.primaryContainer : Theme.surfaceContainerHighest
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.toUpperCase()
+                                    color: sel ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    font.weight: sel ? Font.DemiBold : Font.Medium
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        Core.playSound("tileClick", 0);
+                                        Core.dispatch("config.set", { screenshotFormat: modelData });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Selection keys
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 44
+                    radius: 16
+                    color: Theme.surfaceContainerHigh
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 10
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Selection keys"
+                            color: Theme.fgSurface
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        Rectangle {
+                            Layout.preferredHeight: 24
+                            Layout.preferredWidth: qsMkTxt.implicitWidth + 16
+                            radius: 12
+                            color: Theme.primaryContainer
+                            Text {
+                                id: qsMkTxt
+                                anchors.centerIn: parent
+                                text: qsRoot.screenshotMoveKey === "ctrl" ? "Ctrl: Move · Shift: 1:1" : "Shift: Move · Ctrl: 1:1"
+                                color: Theme.fgPrimaryContainer
+                                font.family: Theme.fontMono
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    Core.playSound("tileClick", 0);
+                                    Core.dispatch("config.set", { screenshotMoveKey: qsRoot.screenshotMoveKey === "ctrl" ? "shift" : "ctrl" });
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Crosshair & Loupe compact toggles
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
+                        radius: 14
+                        color: qsRoot.screenshotShowCrosshair ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Text {
+                            anchors.centerIn: parent
+                            text: "Crosshair"
+                            color: qsRoot.screenshotShowCrosshair ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                const next = !qsRoot.screenshotShowCrosshair;
+                                Core.dispatch("config.set", { screenshotShowCrosshair: next });
+                                Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
+                        radius: 14
+                        color: qsRoot.screenshotShowLoupe ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                        Behavior on color { ColorAnimation { duration: Motion.fast } }
+                        Text {
+                            anchors.centerIn: parent
+                            text: "Pixel loupe"
+                            color: qsRoot.screenshotShowLoupe ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                const next = !qsRoot.screenshotShowLoupe;
+                                Core.dispatch("config.set", { screenshotShowLoupe: next });
+                                Core.playSound("toggleSwitch", next ? 1.0 : 0.0);
+                            }
+                        }
+                    }
+                }
+
+                // Save folder
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    radius: 14
+                    color: Theme.surfaceContainerHigh
+                    border.width: qsShotDirInput.activeFocus ? 1.5 : 1
+                    border.color: qsShotDirInput.activeFocus ? Theme.primary : Theme.alpha(Theme.outlineVariant, 0.35)
+                    TextInput {
+                        id: qsShotDirInput
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Theme.fgSurface
+                        font.family: Theme.fontMono
+                        font.pixelSize: 11
+                        clip: true
+                        text: qsRoot.screenshotDir
+                        onEditingFinished: {
+                            const v = text.trim();
+                            Core.dispatch("config.set", { screenshotDir: v.length > 0 ? v : "~/Pictures/Screenshots" });
+                        }
+                        Keys.onReturnPressed: {
+                            focus = false;
+                            editingFinished();
+                        }
+                    }
+                }
+
+                // Link to full Screenshots settings tab
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 34
+                    radius: 17
+                    color: qsMoreShotM.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
+                    Text {
+                        anchors.centerIn: parent
+                        text: "All screenshot settings →"
+                        color: Theme.primary
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        id: qsMoreShotM
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onEntered: Core.playSound("hover", 0)
+                        onClicked: {
+                            Core.playSound("tileClick", 0);
+                            qsRoot.openSettings("screenshots");
                         }
                     }
                 }

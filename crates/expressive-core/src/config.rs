@@ -613,6 +613,7 @@ impl Default for BarConfig {
             "mic".to_string(),
             "dnd".to_string(),
             "ppd".to_string(),
+            "screenshot".to_string(),
             "audio".to_string(),
             "visualizer".to_string(),
         ];

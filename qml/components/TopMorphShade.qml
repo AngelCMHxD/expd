@@ -18,6 +18,7 @@ LayerWindow {
     signal requestClose()
     signal requestOpenOverlay(string name)
     signal requestOpenSettings(string tab)
+    signal requestCapture(string mode)
     signal closedDone()
 
     property string renderedShade: ""
@@ -518,6 +519,7 @@ LayerWindow {
                     onRequestClose: shadeWin.requestClose()
                     onOpenOverlay: name => shadeWin.requestOpenOverlay(name)
                     onOpenSettings: tab => shadeWin.requestOpenSettings(tab)
+                    onRequestCapture: mode => shadeWin.requestCapture(mode)
                     onTooltipRequested: (target, text) => shadeWin.showTooltip(target, text)
                     onTooltipDismissed: (target, immediate) => shadeWin.hideTooltip(target, immediate)
                 }
