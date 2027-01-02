@@ -627,6 +627,23 @@ impl CoreRuntime {
         deps::deps_json("", "", "")
     }
 
+    /// Synchronous in-process math + DuckDuckGo bang evaluation (< 5 µs) for zero-flicker
+    /// keystroke updates in `Launcher`.
+    pub fn eval_launcher(&self, query: &str) -> LauncherEvalResult {
+        let math = bangs::eval_math(query);
+        let bang = self.bangs.parse(query);
+        let suggestions = if let Some(rest) = query.trim().strip_prefix('!') {
+            self.bangs.suggest(rest, 8)
+        } else {
+            Vec::new()
+        };
+        LauncherEvalResult {
+            math,
+            bang,
+            suggestions,
+        }
+    }
+
     /// Dispatch a strongly typed command directly into `CoreRuntime`.
     pub fn dispatch(self: &Arc<Self>, cmd: CoreCommand) {
         match cmd {
@@ -880,21 +897,10 @@ impl CoreRuntime {
             CoreCommand::LauncherRunTerminal(cmd) => desktop::launch_in_terminal(&cmd),
             CoreCommand::LauncherOpenUrl(url) => desktop::open_url(&url),
             CoreCommand::LauncherEvalBangOrMath(query) => {
-                let math = bangs::eval_math(&query);
-                let bang = self.bangs.parse(&query);
-                let suggestions = if let Some(rest) = query.trim().strip_prefix('!') {
-                    self.bangs.suggest(rest, 8)
-                } else {
-                    Vec::new()
-                };
-                let _ = self.signal_tx.send(CoreSignal::LauncherEvalReady {
-                    query,
-                    result: LauncherEvalResult {
-                        math,
-                        bang,
-                        suggestions,
-                    },
-                });
+                let result = self.eval_launcher(&query);
+                let _ = self
+                    .signal_tx
+                    .send(CoreSignal::LauncherEvalReady { query, result });
             }
 
             CoreCommand::ClipboardPick(id) => self.clipboard.pick(&id),
