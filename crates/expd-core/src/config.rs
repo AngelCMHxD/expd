@@ -579,12 +579,7 @@ impl Default for DockConfig {
             all_monitors: false,
             game_mode: false,
             suppress_apps: Vec::new(),
-            pinned_apps: vec![
-                "helium".to_string(),
-                "dev.zed.Zed".to_string(),
-                "md.obsidian.Obsidian".to_string(),
-                "spotify".to_string(),
-            ],
+            pinned_apps: Vec::new(),
         }
     }
 }
