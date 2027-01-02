@@ -28,6 +28,8 @@ pub struct Workspace {
 pub struct WindowInfo {
     pub id: String,
     #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
     pub app_id: String,
     #[serde(default)]
     pub title: String,
@@ -591,6 +593,7 @@ mod tests {
     fn make_test_window(id: &str, active: bool, focused: bool, scratchpad: &str) -> WindowInfo {
         WindowInfo {
             id: id.to_string(),
+            pid: 0,
             app_id: "test-app".to_string(),
             title: "Test".to_string(),
             output: "DP-1".to_string(),

@@ -599,6 +599,7 @@ pub fn icon_theme_search_dirs() -> Vec<PathBuf> {
     let home = home_dir();
     vec![
         home.join(".local/share/icons"),
+        home.join(".local/share/flatpak/exports/share/icons"),
         home.join(".icons"),
         PathBuf::from("/usr/local/share/icons"),
         PathBuf::from("/usr/share/icons"),

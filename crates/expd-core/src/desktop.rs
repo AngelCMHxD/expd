@@ -24,6 +24,8 @@ pub struct AppCatalog {
     by_id: HashMap<String, usize>,
     by_wm_class: HashMap<String, usize>,
     by_name: HashMap<String, usize>,
+    by_exec_name: HashMap<String, usize>,
+    by_exec_path: HashMap<PathBuf, usize>,
 }
 
 pub fn app_dirs() -> Vec<PathBuf> {
@@ -64,6 +66,9 @@ impl AppCatalog {
         if let Some(&idx) = self.by_name.get(stripped) {
             return self.apps.get(idx);
         }
+        if let Some(&idx) = self.by_exec_name.get(stripped) {
+            return self.apps.get(idx);
+        }
         // Last dot-segment fallback (e.g. `com.discord.libdiscord` -> `libdiscord`, `dev.zed.Zed` -> `zed`)
         if let Some(last) = stripped.rsplit('.').next() {
             if let Some(&idx) = self.by_id.get(last) {
@@ -75,36 +80,40 @@ impl AppCatalog {
             if let Some(&idx) = self.by_name.get(last) {
                 return self.apps.get(idx);
             }
+            if let Some(&idx) = self.by_exec_name.get(last) {
+                return self.apps.get(idx);
+            }
         }
         None
     }
 
-    /// Resolve a FreeDesktop icon name or absolute file path for an Umbriel `app_id`,
-    /// preserving the exact overrides from `services/Umbriel.qml`.
+    /// Resolve a `.desktop` entry for a live compositor window, falling back to exact
+    /// `/proc/<pid>/exe` canonical executable path matching when `app_id` alone doesn't match.
+    pub fn lookup_with_pid(&self, app_id: &str, pid: u32) -> Option<&DesktopApp> {
+        if let Some(app) = self.lookup(app_id) {
+            return Some(app);
+        }
+        if pid > 0
+            && let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe"))
+        {
+            if let Some(&idx) = self.by_exec_path.get(&exe) {
+                return self.apps.get(idx);
+            }
+            if let Ok(canon) = std::fs::canonicalize(&exe)
+                && let Some(&idx) = self.by_exec_path.get(&canon)
+            {
+                return self.apps.get(idx);
+            }
+        }
+        None
+    }
+
+    /// Resolve a FreeDesktop icon name or absolute file path for an Umbriel `app_id`.
     pub fn icon_for_app_id(&self, app_id: &str) -> Option<String> {
         let raw = app_id.trim();
         if raw.is_empty() {
             return None;
         }
-        let low = raw.to_lowercase();
-
-        // Exact overrides from `services/Umbriel.qml`
-        let override_icon = match low.as_str() {
-            "com.discord.libdiscord" | "discord" => Some("discord"),
-            "com.mitchellh.ghostty" => Some("com.mitchellh.ghostty"),
-            "helium" => Some("helium-browser"),
-            "dev.zed.zed" => Some("zed"),
-            "md.obsidian.obsidian" => Some("obsidian"),
-            "spotify" => Some("spotify-launcher"),
-            "slick" => Some("slack"),
-            "reaper" => Some("cockos-reaper"),
-            "sunbird" => Some("thunderbird"),
-            _ => None,
-        };
-        if let Some(ov) = override_icon {
-            return Some(ov.to_string());
-        }
-
         if let Some(app) = self.lookup(raw)
             && !app.icon.is_empty()
         {
@@ -112,12 +121,22 @@ impl AppCatalog {
         }
 
         // Direct fallback candidates
+        let low = raw.to_lowercase();
         if let Some(last) = low.rsplit('.').next()
             && !last.is_empty()
         {
             return Some(last.to_string());
         }
         Some(low)
+    }
+
+    pub fn icon_for_window(&self, app_id: &str, pid: u32) -> Option<String> {
+        if let Some(app) = self.lookup_with_pid(app_id, pid)
+            && !app.icon.is_empty()
+        {
+            return Some(app.icon.clone());
+        }
+        self.icon_for_app_id(app_id)
     }
 
     pub fn display_name_for_app_id(&self, app_id: &str) -> String {
@@ -177,7 +196,87 @@ fn scan_dir(dir: &Path, catalog: &mut AppCatalog) {
                     .entry(app.name.to_lowercase())
                     .or_insert(idx);
             }
+            index_exec_targets(&app.exec, idx, catalog);
             catalog.apps.push(app);
+        }
+    }
+}
+
+fn is_generic_launcher_bin(name: &str) -> bool {
+    matches!(
+        name,
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "env"
+            | "flatpak"
+            | "snap"
+            | "python"
+            | "python3"
+            | "perl"
+            | "ruby"
+            | "node"
+            | "java"
+            | "electron"
+            | "xdg-open"
+            | "gio"
+            | "wine"
+            | "wine64"
+            | "gamemoderun"
+            | "prime-run"
+            | "pkexec"
+    )
+}
+
+fn resolve_on_path(cmd: &str) -> Option<PathBuf> {
+    let p = Path::new(cmd);
+    if p.is_absolute() {
+        return p.exists().then(|| p.to_path_buf());
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(cmd);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn index_exec_targets(exec: &str, idx: usize, catalog: &mut AppCatalog) {
+    let argv = parse_exec_argv(exec, &[]);
+    let mut iter = argv.iter().peekable();
+    // Skip `env` wrapper and `KEY=VALUE` assignments
+    while let Some(tok) = iter.peek() {
+        let base = Path::new(tok.as_str())
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(tok.as_str());
+        if base == "env" || tok.contains('=') {
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    let Some(cmd) = iter.next() else {
+        return;
+    };
+    if let Some(raw_name) = Path::new(cmd).file_name().and_then(|s| s.to_str()) {
+        let lo = raw_name.to_lowercase();
+        if !lo.is_empty() && !is_generic_launcher_bin(&lo) {
+            catalog.by_exec_name.entry(lo).or_insert(idx);
+        }
+    }
+    if let Some(resolved) = resolve_on_path(cmd)
+        && let Ok(canon) = std::fs::canonicalize(&resolved)
+    {
+        if let Some(canon_name) = canon.file_name().and_then(|s| s.to_str()) {
+            let lo = canon_name.to_lowercase();
+            if !lo.is_empty() && !is_generic_launcher_bin(&lo) {
+                catalog.by_exec_name.entry(lo).or_insert(idx);
+                catalog.by_exec_path.entry(canon).or_insert(idx);
+            }
         }
     }
 }
