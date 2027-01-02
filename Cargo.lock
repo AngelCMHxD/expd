@@ -1392,6 +1392,7 @@ dependencies = [
  "anyhow",
  "bzip2",
  "chrono",
+ "cosmic-text",
  "dirs",
  "flate2",
  "image",

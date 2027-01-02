@@ -397,6 +397,14 @@ impl ClipboardHandle {
             }
         });
     }
+
+    pub fn copy_png_bytes(&self, bytes: Vec<u8>) {
+        self.inner.runtime.spawn_blocking(move || {
+            if !wl_copy_bytes("image/png", &bytes) {
+                warn!("clipboard: wl-copy failed for copy_png_bytes");
+            }
+        });
+    }
 }
 
 /// Copy a local file path to the Wayland clipboard as `text/uri-list` (`file://...`)

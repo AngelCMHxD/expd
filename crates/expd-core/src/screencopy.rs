@@ -203,6 +203,14 @@ pub fn capture_output_rgba(output_name: Option<&str>) -> Result<(u32, u32, Vec<u
     capture_output_raw(output_name, false, true)
 }
 
+/// Capture a specific Wayland output by name with explicit cursor overlay control.
+pub fn capture_output_rgba_ex(
+    output_name: Option<&str>,
+    overlay_cursor: bool,
+) -> Result<(u32, u32, Vec<u8>)> {
+    capture_output_raw(output_name, false, overlay_cursor)
+}
+
 fn capture_output_raw(output_name: Option<&str>, want_bgra: bool, overlay_cursor: bool) -> Result<(u32, u32, Vec<u8>)> {
     let conn = Connection::connect_to_env().context("failed to connect to Wayland")?;
     let mut eq = conn.new_event_queue::<ScreencopyState>();

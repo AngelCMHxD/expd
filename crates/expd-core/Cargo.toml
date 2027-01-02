@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 bzip2.workspace = true
 chrono.workspace = true
+cosmic-text.workspace = true
 dirs.workspace = true
 flate2.workspace = true
 image.workspace = true

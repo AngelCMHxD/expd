@@ -81,6 +81,11 @@ pub struct RecordingState {
     pub path: String,
     pub started_at_unix: u64,
     pub with_audio: bool,
+    pub output: String,
+    pub local_x: i32,
+    pub local_y: i32,
+    pub width: i32,
+    pub height: i32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -214,12 +219,28 @@ pub enum CoreCommand {
     LauncherOpenUrl(String),
     LauncherEvalBangOrMath(String),
 
-    // Clipboard & Screen Recording
+    // Clipboard, Capture & Screen Recording
     ClipboardPick(String),
     ClipboardDelete(String),
     ClipboardClear,
     ClipboardCopyText(String),
-    StartRecording { region: Option<String>, with_audio: bool },
+    ClipboardCopyPng(Vec<u8>),
+    CaptureNotify {
+        title: String,
+        body: String,
+    },
+    CaptureSetColorFormat(String),
+    CaptureAddRecentColor(String),
+    StartRecording {
+        region: Option<String>,
+        output: Option<String>,
+        dir: Option<String>,
+        with_audio: bool,
+        local_x: i32,
+        local_y: i32,
+        width: i32,
+        height: i32,
+    },
     StopRecording,
 
     // Lock, Polkit & Session
@@ -907,9 +928,54 @@ impl CoreRuntime {
             CoreCommand::ClipboardDelete(id) => self.clipboard.delete(&id),
             CoreCommand::ClipboardClear => self.clipboard.clear(),
             CoreCommand::ClipboardCopyText(text) => self.clipboard.copy_text(&text),
+            CoreCommand::ClipboardCopyPng(bytes) => self.clipboard.copy_png_bytes(bytes),
+            CoreCommand::CaptureNotify { title, body } => {
+                let notifs = Arc::clone(&self.notifications);
+                self.rt.spawn(async move {
+                    notifs
+                        .push_local("Expressive Capture", "camera-photo", &title, &body)
+                        .await;
+                });
+            }
+            CoreCommand::CaptureSetColorFormat(fmt) => {
+                let norm = match fmt.trim().to_ascii_lowercase().as_str() {
+                    "rgb" => "rgb",
+                    "hsl" => "hsl",
+                    _ => "hex",
+                };
+                self.mutate_config(|c| {
+                    c.screenshots.color_picker_format = norm.to_string();
+                });
+            }
+            CoreCommand::CaptureAddRecentColor(hex) => {
+                let trimmed = hex.trim().to_ascii_uppercase();
+                let valid = (trimmed.len() == 4 || trimmed.len() == 7)
+                    && trimmed.starts_with('#')
+                    && trimmed[1..].chars().all(|c| c.is_ascii_hexdigit());
+                if valid {
+                    self.mutate_config(|c| {
+                        c.screenshots
+                            .recent_colors
+                            .retain(|x| !x.eq_ignore_ascii_case(&trimmed));
+                        c.screenshots.recent_colors.insert(0, trimmed.clone());
+                        c.screenshots.recent_colors.truncate(6);
+                    });
+                }
+            }
 
-            CoreCommand::StartRecording { region, with_audio } => {
-                self.start_recording(region, with_audio);
+            CoreCommand::StartRecording {
+                region,
+                output,
+                dir,
+                with_audio,
+                local_x,
+                local_y,
+                width,
+                height,
+            } => {
+                self.start_recording(
+                    region, output, dir, with_audio, local_x, local_y, width, height,
+                );
             }
             CoreCommand::StopRecording => self.stop_recording(),
 
@@ -1092,15 +1158,31 @@ impl CoreRuntime {
     /// Start screen recording with `wf-recorder`:
     /// - Reads default PulseAudio monitor sink directly from `audio.state_rx` (no `pactl` shell-out!)
     /// - Tracks child PID directly so `stop_recording` sends `SIGINT` to our own child (no `pkill`!)
-    fn start_recording(self: &Arc<Self>, region: Option<String>, with_audio: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn start_recording(
+        self: &Arc<Self>,
+        region: Option<String>,
+        output: Option<String>,
+        dir_override: Option<String>,
+        with_audio: bool,
+        local_x: i32,
+        local_y: i32,
+        width: i32,
+        height: i32,
+    ) {
         if self.snapshots.recording.borrow().active {
             return;
         }
-        let dir = dirs::video_dir()
-            .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp")))
-            .join("Recordings");
+        let dir = dir_override
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| crate::util::expand_tilde(&s))
+            .unwrap_or_else(|| {
+                dirs::video_dir()
+                    .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp")))
+                    .join("Recordings")
+            });
         let _ = std::fs::create_dir_all(&dir);
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
         let out_path = dir
             .join(format!("recording-{stamp}.mp4"))
             .to_string_lossy()
@@ -1121,6 +1203,7 @@ impl CoreRuntime {
         let rec_tx = self.recording_tx.clone();
         let sig_tx = self.signal_tx.clone();
         let notifs = Arc::clone(&self.notifications);
+        let out_name = output.clone().unwrap_or_default();
 
         self.rt.spawn(async move {
             tokio::time::sleep(Duration::from_millis(120)).await;
@@ -1129,6 +1212,8 @@ impl CoreRuntime {
                 && !geom.trim().is_empty()
             {
                 cmd.args(["-g", geom.trim()]);
+            } else if !out_name.trim().is_empty() {
+                cmd.args(["-o", out_name.trim()]);
             }
             if let Some(src) = audio_arg.as_deref() {
                 if src.is_empty() {
@@ -1163,6 +1248,11 @@ impl CoreRuntime {
                 path: out_path.clone(),
                 started_at_unix: started_at,
                 with_audio,
+                output: out_name,
+                local_x,
+                local_y,
+                width,
+                height,
             });
             if let Ok(mut g) = recorder_slot.lock() {
                 *g = Some((child, out_path.clone()));
@@ -1196,10 +1286,14 @@ impl CoreRuntime {
                 };
                 if let Some((ok, path)) = exited {
                     let _ = rec_tx.send(RecordingState::default());
-                    if ok && std::path::Path::new(&path).is_file() {
+                    if ok
+                        && std::fs::metadata(&path)
+                            .map(|m| m.len() > 0)
+                            .unwrap_or(false)
+                    {
                         crate::clipboard::copy_file_uri(&path);
                         notifs
-                            .push_local("expd", "media-record", "Recording Saved", &path)
+                            .push_local("Screen Recorder", "media-record", "Recording saved", &path)
                             .await;
                     }
                     let _ = sig_tx.send(CoreSignal::RecordingFinished { path, ok });
