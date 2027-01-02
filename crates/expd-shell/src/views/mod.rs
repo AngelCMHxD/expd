@@ -3,6 +3,7 @@
 //! `Toasts`, `Tooltip`).
 
 pub mod bottom;
+pub mod capture;
 pub mod clipboard;
 pub mod context_menu;
 pub mod dock;

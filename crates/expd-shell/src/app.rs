@@ -21,6 +21,10 @@ use crate::views::bottom::{
     self, BottomShadeContext, BottomShadeKind, BottomShadeMessage, BottomShadeState,
     BottomShadeSurfaceAction,
 };
+use crate::views::capture::{
+    CaptureEffect, CaptureMessage, CaptureMode, CaptureOutputSlot, CaptureState,
+    CapturedDesktopData, RecordingPillAction, RecordingPillMessage, RecordingPillState,
+};
 use crate::views::clipboard::{
     self, ClipboardMessage, ClipboardPopupState, ClipboardSurfaceAction, clipboard_search_id,
 };
@@ -55,6 +59,7 @@ use expd_core::audio_viz::BAND_COUNT;
 use expd_core::backlight::BacklightState;
 use expd_core::bluetooth::BluetoothState;
 use expd_core::calendar::CalendarState;
+use expd_core::capture_image::{FrozenFrame, OutputCaptureInput, RectI32};
 use expd_core::clipboard::ClipboardEntryView;
 use expd_core::config::ShellConfig;
 use expd_core::desktop::AppCatalog;
@@ -62,7 +67,7 @@ use expd_core::mpris::MediaState;
 use expd_core::network::NetworkState;
 use expd_core::notifications::NotificationEntry;
 use expd_core::power_profiles::PowerProfileState;
-use expd_core::runtime::{CoreCommand, CoreRuntime, CoreSignal, MemoryStats};
+use expd_core::runtime::{CoreCommand, CoreRuntime, CoreSignal, MemoryStats, RecordingState};
 use expd_core::theme::Palette;
 use expd_core::tray::TrayItem;
 use expd_core::umbriel::UmbrielState;
@@ -109,6 +114,7 @@ pub enum Message {
     CalendarUpdated(CalendarState),
     AppsUpdated(Arc<AppCatalog>),
     ClipboardUpdated(Arc<Vec<ClipboardEntryView>>),
+    RecordingUpdated(RecordingState),
     MemoryUpdated(MemoryStats),
     CoreSignal(CoreSignal),
 
@@ -121,7 +127,17 @@ pub enum Message {
     ClipboardPopup(ClipboardMessage),
     EmojiPopup(EmojiMessage),
     ContextMenu(ContextMenuMessage),
+    Capture(CaptureMessage),
+    CaptureFreezeReady(Result<CapturedDesktopData, String>),
+    CaptureSaved {
+        saved_path: Option<String>,
+        copied: bool,
+        png_bytes: Option<Vec<u8>>,
+        err: Option<String>,
+    },
+    RecordingPill(RecordingPillMessage),
     Toast(ToastMessage),
+    ModifiersChanged(iced::keyboard::Modifiers),
     KeyPressed {
         key: iced::keyboard::Key,
         modifiers: iced::keyboard::Modifiers,
@@ -135,6 +151,7 @@ pub enum Message {
 #[derive(Debug, Clone)]
 struct OutputSurfaces {
     name: String,
+    logical_pos: (i32, i32),
     logical_size: (u32, u32),
     handle: crate::platform::wayland::OutputHandle,
     topbar_id: window::Id,
@@ -187,6 +204,8 @@ pub struct ShellApp {
     clipboard_popup: ClipboardPopupState,
     emoji_popup: EmojiPopupState,
     context_menu: ContextMenuState,
+    capture: CaptureState,
+    recording_pill: RecordingPillState,
     context_menu_bottom_margin: Option<i32>,
     pending_tray_menu: Option<(String, String, f32, Option<u32>)>,
 
@@ -332,6 +351,8 @@ impl ShellApp {
             clipboard_popup: ClipboardPopupState::default(),
             emoji_popup: EmojiPopupState::default(),
             context_menu: ContextMenuState::default(),
+            capture: CaptureState::default(),
+            recording_pill: RecordingPillState::default(),
             context_menu_bottom_margin: None,
             pending_tray_menu: None,
             topbar_anim,
@@ -387,6 +408,8 @@ impl ShellApp {
             || self.clipboard_popup.is_animating()
             || self.emoji_popup.is_animating()
             || self.context_menu.is_animating()
+            || self.capture.is_animating()
+            || self.recording_pill.is_animating()
             || self.docks.values().any(DockInstanceState::is_animating)
             || (!self.core.side_by_side && self.wallpaper.is_transitioning())
     }
@@ -795,6 +818,393 @@ impl ShellApp {
             tasks.push(iced::widget::operation::focus(emoji_search_id()));
         }
         Task::batch(tasks)
+    }
+
+    fn open_capture(&mut self, mode: CaptureMode) -> Task<Message> {
+        self.tooltip.hide(true);
+        let mut tasks = Vec::new();
+        let mut had_overlay = false;
+        if self.shade.is_open() {
+            had_overlay = true;
+            tasks.push(self.close_shade());
+        }
+        if self.bottom_shade.is_open() {
+            had_overlay = true;
+            tasks.push(self.close_bottom_shade());
+        }
+        if self.clipboard_popup.is_open() {
+            had_overlay = true;
+            let act = self.clipboard_popup.close();
+            tasks.push(self.apply_clipboard_action(act));
+        }
+        if self.emoji_popup.is_open() {
+            had_overlay = true;
+            let act = self.emoji_popup.close();
+            tasks.push(self.apply_emoji_action(act));
+        }
+        if self.context_menu.is_open() {
+            had_overlay = true;
+            let act = self.context_menu.close();
+            tasks.push(self.apply_context_menu_action(act));
+        }
+        if self.capture.is_open() {
+            let eff = self.capture.finish_close();
+            tasks.push(self.apply_capture_effect(eff));
+        }
+
+        // Enumerate monitors in deterministic order, picking primary (0,0) or focused output
+        let focused_name = self.compositor.focused_output().to_string();
+        let mut keys: Vec<u32> = self.outputs.keys().copied().collect();
+        keys.sort_unstable();
+        let primary_key = keys
+            .iter()
+            .copied()
+            .find(|k| self.outputs.get(k).is_some_and(|o| o.logical_pos == (0, 0)))
+            .or_else(|| {
+                keys.iter()
+                    .copied()
+                    .find(|k| self.outputs.get(k).is_some_and(|o| o.name == focused_name))
+            })
+            .or_else(|| keys.first().copied());
+
+        let slots: Vec<CaptureOutputSlot> = if keys.is_empty() {
+            vec![CaptureOutputSlot {
+                output_key: None,
+                output_name: focused_name,
+                surface_id: window::Id::unique(),
+                virtual_x: 0.0,
+                virtual_y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+                is_primary: true,
+                frozen_handle: None,
+            }]
+        } else {
+            keys.into_iter()
+                .filter_map(|k| {
+                    let o = self.outputs.get(&k)?;
+                    Some(CaptureOutputSlot {
+                        output_key: Some(k),
+                        output_name: o.name.clone(),
+                        surface_id: window::Id::unique(),
+                        virtual_x: o.logical_pos.0 as f32,
+                        virtual_y: o.logical_pos.1 as f32,
+                        width: o.logical_size.0.max(1) as f32,
+                        height: o.logical_size.1.max(1) as f32,
+                        is_primary: Some(k) == primary_key,
+                        frozen_handle: None,
+                    })
+                })
+                .collect()
+        };
+
+        let eff = self.capture.begin_session(mode, slots, &self.cfg);
+        if mode == CaptureMode::Record {
+            tasks.push(self.apply_capture_effect(eff));
+            tasks.push(self.open_capture_surfaces());
+        } else if had_overlay && matches!(eff, CaptureEffect::BeginFreezeNow) {
+            // Give closing shades/launcher surfaces ~220ms to unmap cleanly before screencopy
+            self.capture.freeze_in_flight = false;
+            self.capture.pending_freeze_at =
+                Some(Instant::now() + Duration::from_millis(220));
+        } else {
+            tasks.push(self.apply_capture_effect(eff));
+        }
+        Task::batch(tasks)
+    }
+
+    fn open_capture_surfaces(&mut self) -> Task<Message> {
+        // Assign fresh surface IDs if retaking (old IDs were closed)
+        let mut tasks = Vec::with_capacity(self.capture.outputs.len());
+        for slot in &mut self.capture.outputs {
+            let output = slot
+                .output_key
+                .and_then(|k| self.outputs.get(&k))
+                .map(|o| OutputTarget::Output(o.handle.clone()))
+                .unwrap_or(OutputTarget::Active);
+            let kb = if slot.is_primary {
+                KeyboardFocus::Exclusive
+            } else {
+                KeyboardFocus::OnDemand
+            };
+            tasks.push(PlatformSurface::open_layer(LayerSurfaceSpec {
+                id: slot.surface_id,
+                namespace: "expd-capture".into(),
+                layer: SurfaceLayer::Overlay,
+                output,
+                anchors: EdgeAnchors {
+                    top: true,
+                    bottom: true,
+                    left: true,
+                    right: true,
+                },
+                size: None,
+                exclusive_zone: -1,
+                margins: SurfaceMargins::default(),
+                keyboard: kb,
+                input_zones: None,
+            }));
+        }
+        Task::batch(tasks)
+    }
+
+    fn spawn_capture_freeze_task(&mut self) -> Task<Message> {
+        // Refresh surface IDs for retake so new Wayland layer surfaces open cleanly
+        for slot in &mut self.capture.outputs {
+            slot.surface_id = window::Id::unique();
+        }
+        let specs: Vec<(String, RectI32)> = self
+            .capture
+            .outputs
+            .iter()
+            .map(|o| {
+                (
+                    o.output_name.clone(),
+                    RectI32 {
+                        x: o.virtual_x.round() as i32,
+                        y: o.virtual_y.round() as i32,
+                        width: o.width.round().max(1.0) as i32,
+                        height: o.height.round().max(1.0) as i32,
+                    },
+                )
+            })
+            .collect();
+
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let mut raw_captures: Vec<(String, RectI32, u32, u32, Vec<u8>)> =
+                        Vec::with_capacity(specs.len());
+                    for (name, placement) in specs {
+                        let target = (!name.is_empty()).then_some(name.as_str());
+                        match expd_core::screencopy::capture_output_rgba_ex(target, false) {
+                            Ok((w, h, rgba)) => {
+                                raw_captures.push((name, placement, w, h, rgba));
+                            }
+                            Err(err) => {
+                                return Err(err.to_string());
+                            }
+                        }
+                    }
+
+                    // Build native-resolution virtual bounds scaled by each monitor's scale factor
+                    let mut inputs_storage: Vec<(RectI32, u32, u32)> =
+                        Vec::with_capacity(raw_captures.len());
+                    for (_, placement, w, h, _) in &raw_captures {
+                        // Use native pixel dimensions for single-monitor lossless capture,
+                        // or composite in physical pixels across monitors
+                        let sx = *w as f32 / placement.width.max(1) as f32;
+                        let sy = *h as f32 / placement.height.max(1) as f32;
+                        let nat_rect = RectI32 {
+                            x: (placement.x as f32 * sx).round() as i32,
+                            y: (placement.y as f32 * sy).round() as i32,
+                            width: *w as i32,
+                            height: *h as i32,
+                        };
+                        inputs_storage.push((nat_rect, *w, *h));
+                    }
+
+                    let mut logical_bounds = RectI32::default();
+                    for (_, placement, _, _, _) in &raw_captures {
+                        logical_bounds = logical_bounds.union(*placement);
+                    }
+
+                    let comp_inputs: Vec<OutputCaptureInput<'_>> = raw_captures
+                        .iter()
+                        .zip(inputs_storage.iter())
+                        .map(|((_, _, _, _, rgba), (nat_rect, w, h))| OutputCaptureInput {
+                            placement: *nat_rect,
+                            src_width: *w,
+                            src_height: *h,
+                            rgba: rgba.as_slice(),
+                        })
+                        .collect();
+
+                    let frozen = FrozenFrame::composite(&comp_inputs)
+                        .ok_or_else(|| "empty screencopy composite".to_string())?;
+
+                    let per_output: Vec<(String, iced::widget::image::Handle)> = raw_captures
+                        .into_iter()
+                        .map(|(name, _, w, h, rgba)| {
+                            (name, iced::widget::image::Handle::from_rgba(w, h, rgba))
+                        })
+                        .collect();
+
+                    Ok(CapturedDesktopData {
+                        virtual_bounds: logical_bounds,
+                        frozen: Arc::new(frozen),
+                        per_output,
+                    })
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("capture task join error: {e}")))
+            },
+            Message::CaptureFreezeReady,
+        )
+    }
+
+    fn apply_capture_effect(&mut self, eff: CaptureEffect) -> Task<Message> {
+        match eff {
+            CaptureEffect::None => Task::none(),
+            CaptureEffect::CloseSurfaces(ids) => Task::batch(
+                ids.into_iter()
+                    .map(PlatformSurface::close_layer),
+            ),
+            CaptureEffect::BeginFreezeNow => self.spawn_capture_freeze_task(),
+            CaptureEffect::FocusInput(id) => iced::widget::operation::focus(id),
+            CaptureEffect::CommitScreenshot { save, copy } => {
+                self.commit_capture_screenshot(save, copy)
+            }
+            CaptureEffect::CommitRecord => {
+                let (region, output, local_x, local_y, width, height) =
+                    self.capture.record_region_spec();
+                let close_eff = self.capture.finish_close();
+                let close_task = self.apply_capture_effect(close_eff);
+                self.core.dispatch(CoreCommand::StartRecording {
+                    region,
+                    output: Some(output),
+                    dir: Some(self.cfg.screenshots.dir.clone()),
+                    with_audio: true,
+                    local_x,
+                    local_y,
+                    width,
+                    height,
+                });
+                close_task
+            }
+            CaptureEffect::CopyColor {
+                hex,
+                formatted,
+                keep_open,
+            } => {
+                self.core
+                    .dispatch(CoreCommand::ClipboardCopyText(formatted.clone()));
+                self.core
+                    .dispatch(CoreCommand::CaptureAddRecentColor(hex.clone()));
+                self.core.dispatch(CoreCommand::CaptureNotify {
+                    title: format!("Copied {formatted}"),
+                    body: format!("{hex} added to recent colors"),
+                });
+                if keep_open {
+                    Task::none()
+                } else {
+                    let close_eff = self.capture.request_close();
+                    self.apply_capture_effect(close_eff)
+                }
+            }
+            CaptureEffect::PersistColorFormat(fmt) => {
+                self.core.dispatch(CoreCommand::CaptureSetColorFormat(fmt));
+                Task::none()
+            }
+        }
+    }
+
+    fn commit_capture_screenshot(&mut self, do_save: bool, do_copy_req: bool) -> Task<Message> {
+        self.capture.commit_text_input();
+        if !self.capture.has_selection || self.capture.sel_w < 2.0 || self.capture.sel_h < 2.0 {
+            self.capture.select_full_screen();
+        }
+        let Some(frozen) = self.capture.frozen_frame.clone() else {
+            let eff = self.capture.finish_close();
+            return self.apply_capture_effect(eff);
+        };
+        let do_copy = if do_save {
+            self.cfg.screenshots.copy_to_clipboard
+        } else {
+            do_copy_req
+        };
+        let crop = RectI32 {
+            x: self.capture.sel_x.round() as i32,
+            y: self.capture.sel_y.round() as i32,
+            width: self.capture.sel_w.round().max(1.0) as i32,
+            height: self.capture.sel_h.round().max(1.0) as i32,
+        };
+        let view_w = self.capture.virtual_w;
+        let view_h = self.capture.virtual_h;
+        let annotations = self.capture.annotations.clone();
+        let save_dir = self.cfg.screenshots.dir.clone();
+        let save_fmt = match self.cfg.screenshots.format.trim().to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" => "jpg".to_string(),
+            "webp" => "webp".to_string(),
+            _ => "png".to_string(),
+        };
+
+        let close_eff = self.capture.finish_close();
+        let close_task = self.apply_capture_effect(close_eff);
+
+        let save_task = Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let out_path = if do_save {
+                        let dir = expd_core::util::expand_tilde(&save_dir);
+                        let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+                        Some(dir.join(format!("screenshot-{stamp}.{save_fmt}")))
+                    } else {
+                        None
+                    };
+                    match frozen.save_cropped_format(
+                        crop,
+                        view_w,
+                        view_h,
+                        &annotations,
+                        out_path.as_deref(),
+                        &save_fmt,
+                        do_copy,
+                    ) {
+                        Ok(png_bytes) => (
+                            out_path.map(|p| p.to_string_lossy().to_string()),
+                            do_copy,
+                            png_bytes,
+                            None,
+                        ),
+                        Err(e) => (None, false, None, Some(e.to_string())),
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| (None, false, None, Some(e.to_string())))
+            },
+            |(saved_path, copied, png_bytes, err)| Message::CaptureSaved {
+                saved_path,
+                copied,
+                png_bytes,
+                err,
+            },
+        );
+        Task::batch([close_task, save_task])
+    }
+
+    fn apply_recording_pill_action(&mut self, act: RecordingPillAction) -> Task<Message> {
+        match act {
+            RecordingPillAction::None => Task::none(),
+            RecordingPillAction::Close(id) => PlatformSurface::close_layer(id),
+            RecordingPillAction::Open { output_name } => {
+                let id = window::Id::unique();
+                self.recording_pill.surface_id = Some(id);
+                let output = self
+                    .outputs
+                    .values()
+                    .find(|o| o.name == output_name)
+                    .map(|o| OutputTarget::Output(o.handle.clone()))
+                    .unwrap_or(OutputTarget::Active);
+                PlatformSurface::open_layer(LayerSurfaceSpec {
+                    id,
+                    namespace: "expd-recording".into(),
+                    layer: SurfaceLayer::Overlay,
+                    output,
+                    anchors: EdgeAnchors {
+                        top: true,
+                        bottom: true,
+                        left: true,
+                        right: true,
+                    },
+                    size: None,
+                    exclusive_zone: -1,
+                    margins: SurfaceMargins::default(),
+                    keyboard: KeyboardFocus::None,
+                    input_zones: Some(Vec::new()),
+                })
+            }
+        }
     }
 
     fn focused_output_key(&self) -> Option<u32> {
@@ -1244,6 +1654,7 @@ impl ShellApp {
                     key,
                     name,
                     handle,
+                    logical_pos,
                     logical_size,
                 } => {
                     if self.outputs.contains_key(&key) {
@@ -1276,6 +1687,7 @@ impl ShellApp {
                         key,
                         OutputSurfaces {
                             name,
+                            logical_pos,
                             logical_size,
                             handle,
                             topbar_id: bar_id,
@@ -1288,10 +1700,12 @@ impl ShellApp {
                 PlatformOutputEvent::Updated {
                     key,
                     name,
+                    logical_pos,
                     logical_size,
                 } => {
                     if let Some(o) = self.outputs.get_mut(&key) {
                         o.name = name.clone();
+                        o.logical_pos = logical_pos;
                         o.logical_size = logical_size;
                     }
                     if let Some(d) = self.docks.get_mut(&Some(key)) {
@@ -1408,6 +1822,9 @@ impl ShellApp {
                 if let Some(closed_menu) = self.context_menu.tick(now, dt, scale) {
                     tasks.push(PlatformSurface::close_layer(closed_menu));
                 }
+                let cap_eff = self.capture.tick(now, dt, scale);
+                tasks.push(self.apply_capture_effect(cap_eff));
+                self.recording_pill.tick(now);
                 let mut dock_changed = false;
                 for inst in self.docks.values_mut() {
                     dock_changed |= inst.tick(now, dt, scale);
@@ -1455,6 +1872,9 @@ impl ShellApp {
                 if let Some(closed_menu) = self.context_menu.tick(now, 0.0, scale) {
                     tasks.push(PlatformSurface::close_layer(closed_menu));
                 }
+                let cap_eff = self.capture.tick(now, 0.0, scale);
+                tasks.push(self.apply_capture_effect(cap_eff));
+                self.recording_pill.tick(now);
                 let mut dock_changed = false;
                 for inst in self.docks.values_mut() {
                     dock_changed |= inst.tick(now, 0.0, scale);
@@ -1710,6 +2130,10 @@ impl ShellApp {
             Message::ClipboardUpdated(entries) => {
                 self.clipboard_entries = entries;
                 Task::none()
+            }
+            Message::RecordingUpdated(rec) => {
+                let act = self.recording_pill.sync_from_core(&rec);
+                self.apply_recording_pill_action(act)
             }
             Message::MemoryUpdated(mem) => {
                 self.memory = mem;
@@ -2157,12 +2581,85 @@ impl ShellApp {
                 }
             },
 
+            Message::ModifiersChanged(mods) => {
+                self.capture.modifiers = mods;
+                Task::none()
+            }
+
+            Message::Capture(cmsg) => {
+                let eff = self
+                    .capture
+                    .handle_message(cmsg, &self.cfg, &self.compositor);
+                self.apply_capture_effect(eff)
+            }
+
+            Message::CaptureFreezeReady(res) => {
+                if !self.capture.is_open() {
+                    return Task::none();
+                }
+                self.capture.apply_freeze_result(res);
+                self.open_capture_surfaces()
+            }
+
+            Message::CaptureSaved {
+                saved_path,
+                copied,
+                png_bytes,
+                err,
+            } => {
+                if let Some(e) = err {
+                    self.core.dispatch(CoreCommand::CaptureNotify {
+                        title: "Screenshot failed".into(),
+                        body: e,
+                    });
+                    return Task::none();
+                }
+                if copied && let Some(bytes) = png_bytes {
+                    self.core.dispatch(CoreCommand::ClipboardCopyPng(bytes));
+                }
+                let body = match (saved_path, copied) {
+                    (Some(p), true) => format!("Saved & copied: {p}"),
+                    (Some(p), false) => format!("Saved: {p}"),
+                    (None, true) => "Copied screenshot to clipboard".to_string(),
+                    (None, false) => "Screenshot captured".to_string(),
+                };
+                self.core.dispatch(CoreCommand::CaptureNotify {
+                    title: "Screenshot captured".into(),
+                    body,
+                });
+                Task::none()
+            }
+
+            Message::RecordingPill(rmsg) => match rmsg {
+                RecordingPillMessage::StopClicked => {
+                    self.core.dispatch(CoreCommand::StopRecording);
+                    Task::none()
+                }
+                RecordingPillMessage::PillBoundsChanged(rect) => {
+                    if self.recording_pill.last_input_rect == Some(rect) {
+                        return Task::none();
+                    }
+                    self.recording_pill.last_input_rect = Some(rect);
+                    if let Some(id) = self.recording_pill.surface_id {
+                        PlatformSurface::set_input_zones(id, vec![rect])
+                    } else {
+                        Task::none()
+                    }
+                }
+            },
+
             Message::KeyPressed {
                 key,
                 modifiers,
                 text,
                 captured,
-            } => self.handle_overlay_key(key, modifiers, text, captured),
+            } => {
+                if self.capture.is_open() {
+                    let eff = self.capture.handle_key(key, modifiers, &self.cfg);
+                    return self.apply_capture_effect(eff);
+                }
+                self.handle_overlay_key(key, modifiers, text, captured)
+            }
 
             Message::ContextMenu(cmsg) => match cmsg {
                 ContextMenuMessage::SurfaceConfigured => {
@@ -2203,6 +2700,14 @@ impl ShellApp {
             },
 
             Message::EscapePressed => {
+                if self.capture.is_open() {
+                    let eff = self.capture.handle_key(
+                        iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                        self.capture.modifiers,
+                        &self.cfg,
+                    );
+                    return self.apply_capture_effect(eff);
+                }
                 if self.context_menu.is_open() {
                     if self.context_menu.pop_submenu() {
                         return Task::none();
@@ -3231,6 +3736,16 @@ impl ShellApp {
                 self.bottom_shade.output_key,
                 true,
             ),
+            "cmd:screenshot" => self.open_capture(CaptureMode::Screenshot),
+            "cmd:record" => {
+                if self.core.snapshots.recording.borrow().active {
+                    self.core.dispatch(CoreCommand::StopRecording);
+                    self.close_bottom_shade()
+                } else {
+                    self.open_capture(CaptureMode::Record)
+                }
+            }
+            "cmd:colorpicker" => self.open_capture(CaptureMode::ColorPicker),
             "cmd:dnd" => {
                 self.core.dispatch(CoreCommand::ToggleDnd);
                 self.close_bottom_shade()
@@ -3576,7 +4091,29 @@ impl ShellApp {
                     let act = self.emoji_popup.close();
                     tasks.push(self.apply_emoji_action(act));
                 }
+                if self.capture.is_open() {
+                    let eff = self.capture.finish_close();
+                    tasks.push(self.apply_capture_effect(eff));
+                }
                 Task::batch(tasks)
+            }
+            ["screenshot"] | ["toggle", "screenshot"] => {
+                self.open_capture(CaptureMode::Screenshot)
+            }
+            ["record"] | ["toggle", "record"] => {
+                if self.core.snapshots.recording.borrow().active {
+                    self.core.dispatch(CoreCommand::StopRecording);
+                    Task::none()
+                } else {
+                    self.open_capture(CaptureMode::Record)
+                }
+            }
+            ["stop-record"] => {
+                self.core.dispatch(CoreCommand::StopRecording);
+                Task::none()
+            }
+            ["colorpicker"] | ["toggle", "colorpicker"] | ["color"] => {
+                self.open_capture(CaptureMode::ColorPicker)
             }
             ["test-notification"] => {
                 self.core.dispatch(CoreCommand::SendTestNotification);
@@ -3642,6 +4179,18 @@ impl ShellApp {
     pub fn view(&self, id: window::Id) -> Element<'_, Message> {
         let ui_theme = &self.ui_theme;
 
+        if self.capture.owns_surface(id) {
+            return self
+                .capture
+                .view_for_surface(id, &self.cfg, ui_theme)
+                .map(Message::Capture);
+        }
+        if self.recording_pill.surface_id == Some(id) {
+            return self
+                .recording_pill
+                .view(ui_theme)
+                .map(Message::RecordingPill);
+        }
         if self.osd.surface_id == Some(id) {
             return self.osd.view(ui_theme);
         }
@@ -3793,6 +4342,7 @@ impl ShellApp {
             Subscription::run_with(CoreSub(18, Arc::clone(c)), calendar_stream),
             Subscription::run_with(CoreSub(14, Arc::clone(c)), apps_stream),
             Subscription::run_with(CoreSub(19, Arc::clone(c)), clipboard_stream),
+            Subscription::run_with(CoreSub(20, Arc::clone(c)), recording_stream),
             Subscription::run_with(CoreSub(15, Arc::clone(c)), memory_stream),
             Subscription::run_with(CoreSub(16, Arc::clone(c)), signal_stream),
             Subscription::run_with(
@@ -3807,8 +4357,12 @@ impl ShellApp {
             || self.bottom_shade.is_open()
             || self.clipboard_popup.is_open()
             || self.emoji_popup.is_open()
+            || self.capture.is_open()
         {
             subs.push(iced::event::listen_with(|ev, status, _id| match ev {
+                iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(mods)) => {
+                    Some(Message::ModifiersChanged(mods))
+                }
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                     ..
@@ -3828,11 +4382,12 @@ impl ShellApp {
             }));
         }
 
-        // Wake overlay timer ONLY while an OSD, toast, tooltip, dock hide grace, or emoji timer is pending.
+        // Wake overlay timer ONLY while an OSD, toast, tooltip, dock hide grace, emoji, or capture timer is pending.
         if self.osd.hide_deadline().is_some()
             || self.toasts.next_deadline().is_some()
             || self.tooltip.has_pending_timer()
             || self.emoji_popup.has_pending_timer()
+            || self.capture.has_pending_timer()
             || self.docks.values().any(DockInstanceState::has_pending_timer)
         {
             subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::OverlayTimerTick));
@@ -4001,6 +4556,7 @@ watch_stream!(tray_stream, tray, Message::TrayUpdated);
 watch_stream!(calendar_stream, calendar, Message::CalendarUpdated);
 watch_stream!(apps_stream, apps, Message::AppsUpdated);
 watch_stream!(clipboard_stream, clipboard, Message::ClipboardUpdated);
+watch_stream!(recording_stream, recording, Message::RecordingUpdated);
 watch_stream!(memory_stream, memory, Message::MemoryUpdated);
 
 fn signal_stream(sub: &CoreSub) -> impl iced::futures::Stream<Item = Message> + use<> {
