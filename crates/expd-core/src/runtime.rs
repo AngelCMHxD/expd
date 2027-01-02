@@ -371,6 +371,7 @@ impl CoreRuntime {
         let clipboard = ClipboardHandle::spawn(&rt, move |entries| {
             let _ = clip_tx_cb.send(Arc::new(entries));
         });
+        clipboard.emit_list();
 
         // Sysmon -> watch channel
         let (sysmon_tx, sysmon_rx) = watch::channel(Arc::new(Value::Null));
