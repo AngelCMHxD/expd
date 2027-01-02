@@ -270,12 +270,28 @@ impl IconName {
         )
         .into_bytes()
     }
+
+    pub fn cached_handle(self) -> svg::Handle {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+
+        static CACHE: OnceLock<Mutex<HashMap<IconName, svg::Handle>>> = OnceLock::new();
+        let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut guard = map.lock().unwrap();
+        guard
+            .entry(self)
+            .or_insert_with(|| svg::Handle::from_memory(self.svg_bytes()))
+            .clone()
+    }
 }
 
-/// Renders a crisp theme-tinted bundled SVG icon.
+/// Renders a crisp theme-tinted bundled SVG icon using a cached `svg::Handle`
+/// and GPU-side `.opacity()` so fade animations never re-rasterize SVGs on the CPU.
 pub fn vector_icon<'a>(icon: IconName, size: f32, color: Color) -> Svg<'a> {
-    svg(svg::Handle::from_memory(icon.svg_bytes()))
+    let rgb = Color { a: 1.0, ..color };
+    svg(icon.cached_handle())
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
-        .style(move |_theme, _status| svg::Style { color: Some(color) })
+        .opacity(color.a)
+        .style(move |_theme, _status| svg::Style { color: Some(rgb) })
 }
