@@ -7,6 +7,7 @@ use expd_ui::icons::{IconName, vector_icon};
 use expd_ui::motion::{MotionScale, Spring, SpringPreset};
 use expd_ui::theme::{ExpdTheme, with_alpha};
 use expd_ui::widgets::tile::smooth_pill_button;
+use iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
 use expd_ui::{UiInteractionEvent, emit_ui_interaction};
 use iced::advanced::layout::{Layout, Limits, Node};
 use iced::advanced::renderer;
@@ -496,7 +497,10 @@ pub fn view<'a>(
                             theme.font_sans
                         })
                         .color(fg)
-                        .width(Length::Fill),
+                        .width(Length::Fill)
+                        .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(
+                            if entry.is_image { 1 } else { 2 },
+                        ))),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center)

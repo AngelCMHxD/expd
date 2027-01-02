@@ -19,6 +19,7 @@ use expd_ui::theme::{ExpdTheme, with_alpha};
 use expd_ui::transform::AnchorHover;
 use expd_ui::widgets::marquee::MarqueeText;
 use expd_ui::widgets::tile::smooth_pill_button;
+use iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
 use iced::widget::{
     Id, Image, Space, Svg, column, container, mouse_area, rich_text, row, scrollable, span, stack,
     text, text_input,
@@ -1343,7 +1344,8 @@ fn view_browse_list<'a>(
                 .size(13)
                 .font(theme.font_sans_semibold)
                 .color(title_col)
-                .wrapping(text::Wrapping::None),
+                .wrapping(text::Wrapping::None)
+                .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
         ]
         .spacing(1)
         .width(Length::Fill);
@@ -1353,7 +1355,8 @@ fn view_browse_list<'a>(
                 text(item.subtitle.as_str())
                     .size(11)
                     .color(sub_col)
-                    .wrapping(text::Wrapping::None),
+                    .wrapping(text::Wrapping::None)
+                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
             );
         }
 
@@ -1458,6 +1461,7 @@ fn highlighted_title<'a>(
             .font(theme.font_sans_medium)
             .color(base_color)
             .wrapping(text::Wrapping::None)
+            .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
             .into();
     }
     let idx_set: HashSet<usize> = indices.iter().copied().collect();
@@ -1587,7 +1591,8 @@ fn view_search_results<'a>(
                 text(item.subtitle.as_str())
                     .size(11)
                     .color(sub_col)
-                    .wrapping(text::Wrapping::None),
+                    .wrapping(text::Wrapping::None)
+                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
             );
         }
 

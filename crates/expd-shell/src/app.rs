@@ -2030,15 +2030,16 @@ impl ShellApp {
                     iced::widget::operation::focus(emoji_search_id())
                 }
                 EmojiMessage::ToggleToneMenu => {
-                    self.emoji_popup.tone_menu_open = !self.emoji_popup.tone_menu_open;
+                    let next = !self.emoji_popup.tone_menu_open;
+                    self.emoji_popup.set_tone_menu_open(next);
                     Task::none()
                 }
                 EmojiMessage::CloseToneMenu => {
-                    self.emoji_popup.tone_menu_open = false;
+                    self.emoji_popup.set_tone_menu_open(false);
                     Task::none()
                 }
                 EmojiMessage::SetSkinTone(tone) => {
-                    self.emoji_popup.tone_menu_open = false;
+                    self.emoji_popup.set_tone_menu_open(false);
                     self.core.emoji.set_skin_tone(&tone);
                     self.emoji_popup.refresh_results(&self.core.emoji);
                     iced::widget::operation::focus(emoji_search_id())
@@ -2122,7 +2123,7 @@ impl ShellApp {
                 }
                 if self.emoji_popup.is_open() {
                     if self.emoji_popup.tone_menu_open {
-                        self.emoji_popup.tone_menu_open = false;
+                        self.emoji_popup.set_tone_menu_open(false);
                         return Task::none();
                     }
                     let act = self.emoji_popup.close();

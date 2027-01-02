@@ -12,6 +12,7 @@ use expd_core::wallpaper::WallpaperState;
 use expd_ui::icons::{IconName, vector_icon};
 use expd_ui::theme::{ExpdTheme, with_alpha};
 use expd_ui::widgets::tile::smooth_pill_button;
+use iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
 use iced::widget::{Image, Space, button, column, container, image, row, scrollable, stack, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
 use std::collections::{HashMap, HashSet};
@@ -379,7 +380,8 @@ fn thumb_card<'a>(
             .size(10)
             .font(theme.font_sans_medium)
             .color(Color::WHITE)
-            .wrapping(text::Wrapping::None),
+            .wrapping(text::Wrapping::None)
+            .ellipsize(Ellipsize::Middle(EllipsizeHeightLimit::Lines(1))),
     )
     .width(Length::Fill)
     .height(Length::Fixed(26.0))

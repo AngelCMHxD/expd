@@ -5,22 +5,40 @@
 
 use expd_core::emoji::{EmojiHandle, EmojiSearchResult};
 use expd_ui::icons::{IconName, vector_icon};
-use expd_ui::motion::{MotionScale, Spring, SpringPreset};
-use expd_ui::theme::{ExpdTheme, with_alpha};
-use expd_ui::widgets::tile::smooth_pill_button;
+use expd_ui::motion::{MotionScale, SPATIAL_FAST, Spring, SpringPreset};
+use expd_ui::theme::{ExpdTheme, intern_font_family, with_alpha};
+use expd_ui::widgets::tile::{smooth_pill_button, smooth_rounded_button};
 use expd_ui::{UiInteractionEvent, emit_ui_interaction};
 use iced::advanced::layout::{Layout, Limits, Node};
 use iced::advanced::renderer;
+use iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::widget::{
     Id, Space, column, container, mouse_area, row, scrollable, stack, text, text_input,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Event, Length, Padding, Point, Rectangle, Shadow,
-    Size, Transformation, Vector, mouse, window,
+    Alignment, Background, Border, Color, Element, Event, Font, Length, Padding, Point, Rectangle,
+    Shadow, Size, Transformation, Vector, mouse, window,
 };
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+fn emoji_font() -> Font {
+    static EMOJI_FONT: OnceLock<Font> = OnceLock::new();
+    *EMOJI_FONT.get_or_init(|| {
+        let detected = std::process::Command::new("fc-match")
+            .args(["--format=%{family}", "emoji"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.split(',').next().unwrap_or("").trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Noto Color Emoji".to_string());
+        Font::with_name(intern_font_family(&detected, "Noto Color Emoji"))
+    })
+}
 
 const CARD_W: f32 = 420.0;
 const CARD_H: f32 = 444.0;
@@ -158,6 +176,7 @@ pub struct EmojiPopupState {
     pub active_category: String,
     pub selected_idx: usize,
     pub tone_menu_open: bool,
+    tone_menu_spring: Spring,
     pub hovered_ch: String,
     pub hovered_kw: String,
     pub last_picked_ch: String,
@@ -186,6 +205,7 @@ impl Default for EmojiPopupState {
             active_category: "all".to_string(),
             selected_idx: 0,
             tone_menu_open: false,
+            tone_menu_spring: Spring::new_normalized(0.0, SPATIAL_FAST),
             hovered_ch: String::new(),
             hovered_kw: String::new(),
             last_picked_ch: String::new(),
@@ -277,6 +297,7 @@ impl EmojiPopupState {
         self.active_category = "all".to_string();
         self.selected_idx = 0;
         self.tone_menu_open = false;
+        self.tone_menu_spring.snap(0.0);
         self.hovered_ch.clear();
         self.hovered_kw.clear();
         self.session_buffer.clear();
@@ -317,11 +338,17 @@ impl EmojiPopupState {
         }
     }
 
+    pub fn set_tone_menu_open(&mut self, open: bool) {
+        self.tone_menu_open = open;
+        self.tone_menu_spring.set_target(if open { 1.0 } else { 0.0 });
+    }
+
     pub fn close(&mut self) -> EmojiSurfaceAction {
         if self.phase == EmojiPhase::Hidden && self.surface_id.is_none() {
             return EmojiSurfaceAction::None;
         }
         self.tone_menu_open = false;
+        self.tone_menu_spring.set_target(0.0);
         self.focus_restore_at = None;
         emit_ui_interaction(UiInteractionEvent::PanelClose);
         if self.surface_id.is_some() {
@@ -347,6 +374,7 @@ impl EmojiPopupState {
         self.opacity = 0.0;
         self.close_t = 0.0;
         self.open_spring.snap(0.0);
+        self.tone_menu_spring.snap(0.0);
         if let Some(id) = self.surface_id.take() {
             EmojiSurfaceAction::Close(id)
         } else {
@@ -359,6 +387,7 @@ impl EmojiPopupState {
             || self.phase == EmojiPhase::Closing
             || self.fade_in_at.is_some()
             || !self.open_spring.is_settled()
+            || !self.tone_menu_spring.is_settled()
     }
 
     pub fn move_selection_horizontal(&mut self, delta: i32) {
@@ -427,6 +456,7 @@ impl EmojiPopupState {
                 }
                 if dt > 0.0 {
                     let _ = self.open_spring.step(dt, scale);
+                    let _ = self.tone_menu_spring.step(dt, scale);
                 }
             }
             EmojiPhase::Closing => {
@@ -517,9 +547,13 @@ pub fn view<'a>(state: &'a EmojiPopupState, theme: &ExpdTheme) -> Element<'a, Em
     }
 
     // Skin tone trigger button
+    let efont = emoji_font();
     let tone_btn = smooth_pill_button(
         row![
-            text(active_tone_sample).size(13),
+            text(active_tone_sample)
+                .size(13)
+                .font(efont)
+                .shaping(text::Shaping::Advanced),
             text(if state.tone_menu_open { "▴" } else { "▾" })
                 .size(10)
                 .color(if state.tone_menu_open {
@@ -610,9 +644,9 @@ pub fn view<'a>(state: &'a EmojiPopupState, theme: &ExpdTheme) -> Element<'a, Em
     for cat in CATEGORIES {
         let active = state.active_category == cat.id;
         let is_all = cat.id == "all";
-        let btn = smooth_pill_button(
+        let cat_label = if is_all {
             text(cat.icon)
-                .size(if is_all { 10 } else { 14 })
+                .size(10)
                 .font(if active {
                     theme.font_sans_bold
                 } else {
@@ -622,7 +656,15 @@ pub fn view<'a>(state: &'a EmojiPopupState, theme: &ExpdTheme) -> Element<'a, Em
                     c.on_primary_container
                 } else {
                     c.on_surface_variant
-                }),
+                })
+        } else {
+            text(cat.icon)
+                .size(14)
+                .font(efont)
+                .shaping(text::Shaping::Advanced)
+        };
+        let btn = smooth_pill_button(
+            cat_label,
             Length::Fill,
             30.0,
             0.0,
@@ -760,12 +802,16 @@ pub fn view<'a>(state: &'a EmojiPopupState, theme: &ExpdTheme) -> Element<'a, Em
     };
 
     let footer = row![
-        text(preview_ch).size(15),
+        text(preview_ch)
+            .size(15)
+            .font(efont)
+            .shaping(text::Shaping::Advanced),
         text(preview_kw)
             .size(11)
             .color(c.on_surface_variant)
             .width(Length::Fill)
-            .wrapping(text::Wrapping::None),
+            .wrapping(text::Wrapping::None)
+            .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
         text("Esc to close")
             .size(9)
             .font(theme.font_mono)
@@ -782,12 +828,20 @@ pub fn view<'a>(state: &'a EmojiPopupState, theme: &ExpdTheme) -> Element<'a, Em
         .width(Length::Fill)
         .height(Length::Fill);
 
-    let card_content: Element<'a, EmojiMessage> = if state.tone_menu_open {
+    let tone_p = state.tone_menu_spring.value().clamp(0.0, 1.15);
+    let tone_visible = state.tone_menu_open || tone_p > 0.01;
+    let card_content: Element<'a, EmojiMessage> = if tone_visible {
+        let tone_op = tone_p.clamp(0.0, 1.0);
+        let tone_theme = theme.with_opacity(fade_p * tone_op);
+        let tc = &tone_theme.colors;
         let mut tone_col = column![].spacing(2).width(Length::Fill);
         for opt in SKIN_TONES {
             let sel = state.results.skin_tone == opt.id;
             let mut r = row![
-                text(opt.sample).size(15),
+                text(opt.sample)
+                    .size(15)
+                    .font(efont)
+                    .shaping(text::Shaping::Advanced),
                 text(opt.label)
                     .size(11)
                     .font(if sel {
@@ -796,9 +850,9 @@ pub fn view<'a>(state: &'a EmojiPopupState, theme: &ExpdTheme) -> Element<'a, Em
                         theme.font_sans
                     })
                     .color(if sel {
-                        c.on_primary_container
+                        tc.on_primary_container
                     } else {
-                        c.on_surface
+                        tc.on_surface
                     })
                     .width(Length::Fill),
             ]
@@ -806,29 +860,30 @@ pub fn view<'a>(state: &'a EmojiPopupState, theme: &ExpdTheme) -> Element<'a, Em
             .align_y(Alignment::Center)
             .width(Length::Fill);
             if sel {
-                r = r.push(vector_icon(IconName::Check, 11.0, c.on_primary_container));
+                r = r.push(vector_icon(IconName::Check, 11.0, tc.on_primary_container));
             }
-            tone_col = tone_col.push(smooth_pill_button(
+            tone_col = tone_col.push(smooth_rounded_button(
                 r,
                 Length::Fill,
                 30.0,
                 10.0,
+                10.0,
                 if sel {
-                    c.primary_container
+                    tc.primary_container
                 } else {
                     Color::TRANSPARENT
                 },
                 if sel {
-                    c.primary_container
+                    tc.primary_container
                 } else {
-                    with_alpha(c.on_surface, 0.08)
+                    with_alpha(tc.on_surface, 0.08)
                 },
                 EmojiMessage::SetSkinTone(opt.id.to_string()),
             ));
         }
 
-        let menu_bg = c.surface_container_highest;
-        let menu_border = c.glass_border();
+        let menu_bg = tc.surface_container_highest;
+        let menu_border = tc.glass_border();
         let tone_menu = container(tone_col)
             .width(Length::Fixed(158.0))
             .padding(Padding::from(6.0))
@@ -840,19 +895,20 @@ pub fn view<'a>(state: &'a EmojiPopupState, theme: &ExpdTheme) -> Element<'a, Em
                     radius: 16.0.into(),
                 },
                 shadow: Shadow {
-                    color: with_alpha(Color::BLACK, 0.25),
+                    color: with_alpha(Color::BLACK, 0.25 * fade_p * tone_op),
                     offset: Vector::new(0.0, 6.0),
                     blur_radius: 16.0,
                 },
                 ..Default::default()
             });
 
-        let dismiss_backdrop = mouse_area(
-            Space::new().width(Length::Fill).height(Length::Fill),
-        )
-        .on_press(EmojiMessage::CloseToneMenu);
+        let animated_menu = Element::new(ToneDropdownPop {
+            content: tone_menu.into(),
+            scale: 0.88 + 0.12 * tone_p,
+            dy: -6.0 * (1.0 - tone_p.clamp(0.0, 1.0)),
+        });
 
-        let positioned_menu = container(tone_menu)
+        let positioned_menu = container(animated_menu)
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(Padding {
@@ -864,10 +920,21 @@ pub fn view<'a>(state: &'a EmojiPopupState, theme: &ExpdTheme) -> Element<'a, Em
             .align_x(iced::alignment::Horizontal::Right)
             .align_y(iced::alignment::Vertical::Top);
 
-        stack![main_col, dismiss_backdrop, positioned_menu]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        if state.tone_menu_open {
+            let dismiss_backdrop = mouse_area(
+                Space::new().width(Length::Fill).height(Length::Fill),
+            )
+            .on_press(EmojiMessage::CloseToneMenu);
+            stack![main_col, dismiss_backdrop, positioned_menu]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            stack![main_col, positioned_menu]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
     } else {
         main_col.into()
     };
@@ -929,7 +996,12 @@ fn emoji_cell<'a>(
     };
     let ch_owned = ch.to_string();
     let ch_click = ch_owned.clone();
-    let cell = container(text(ch_owned.clone()).size(font_px as f32))
+    let cell = container(
+        text(ch_owned.clone())
+            .size(font_px as f32)
+            .font(emoji_font())
+            .shaping(text::Shaping::Advanced),
+    )
         .width(Length::Fill)
         .height(Length::Fixed(cell_h - 4.0))
         .center_x(Length::Fill)
@@ -957,6 +1029,137 @@ fn emoji_cell<'a>(
     .height(Length::Fixed(cell_h))
     .padding(Padding::from(2.0))
     .into()
+}
+
+struct ToneDropdownPop<'a> {
+    content: Element<'a, EmojiMessage>,
+    scale: f32,
+    dy: f32,
+}
+
+impl<'a> Widget<EmojiMessage, iced::Theme, iced::Renderer> for ToneDropdownPop<'a> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &Limits) -> Node {
+        let child = self
+            .content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits);
+        let sz = child.size();
+        Node::with_children(sz, vec![child])
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, EmojiMessage>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout.children().next().unwrap(),
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout.children().next().unwrap(),
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout.children().next().unwrap(),
+            renderer,
+            operation,
+        );
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+
+        let child_layout = layout.children().next().unwrap();
+        let b = child_layout.bounds();
+        let scale = self.scale.clamp(0.84, 1.06);
+        let dy = self.dy;
+
+        if (scale - 1.0).abs() > 0.002 || dy.abs() > 0.1 {
+            let pivot_x = b.x + b.width;
+            let pivot_y = b.y;
+            let tx = Transformation::translate(pivot_x, pivot_y + dy)
+                * Transformation::scale(scale)
+                * Transformation::translate(-pivot_x, -pivot_y);
+            renderer.with_transformation(tx, |renderer| {
+                self.content.as_widget().draw(
+                    &tree.children[0],
+                    renderer,
+                    theme,
+                    style,
+                    child_layout,
+                    cursor,
+                    viewport,
+                );
+            });
+        } else {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                child_layout,
+                cursor,
+                viewport,
+            );
+        }
+    }
 }
 
 #[derive(Default)]
