@@ -1,6 +1,12 @@
-//! Modular Phase 2+ shell surface views (`WallpaperLayer`, `TopBar`, `OsdPopup`, `Toasts`, `Tooltip`).
+//! Modular shell surface views (`WallpaperLayer`, `TopBar`, `BottomDock`, `TopMorphShade`,
+//! `BottomMorphShade`, `ContextMenu`, `ClipboardPopup`, `EmojiPickerPopup`, `OsdPopup`,
+//! `Toasts`, `Tooltip`).
 
+pub mod bottom;
+pub mod clipboard;
 pub mod context_menu;
+pub mod dock;
+pub mod emoji;
 pub mod osd;
 pub mod shades;
 pub mod toasts;

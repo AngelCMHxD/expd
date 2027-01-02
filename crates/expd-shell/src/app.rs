@@ -6,12 +6,33 @@
 //! - Lazy `ShellToolTip` (`Layer::Overlay`, click-through)
 
 use crate::platform::{
-    EdgeAnchors, KeyboardFocus, LayerSurfaceSpec, OutputTarget, PlatformOutputEvent,
+    EdgeAnchors, InputRect, KeyboardFocus, LayerSurfaceSpec, OutputTarget, PlatformOutputEvent,
     PlatformSurface, SurfaceLayer, SurfaceMargins,
+};
+use crate::views::bottom::launcher::{
+    LauncherMessage, LauncherRowKind, launcher_search_id,
+};
+use crate::views::bottom::session::{SessionAction, SessionOverlayMessage};
+use crate::views::bottom::wallpaper_picker::{
+    WallpaperPickerMessage, decode_thumbnail_blocking,
+};
+use crate::views::bottom::{
+    self, BottomShadeContext, BottomShadeKind, BottomShadeMessage, BottomShadeState,
+    BottomShadeSurfaceAction,
+};
+use crate::views::clipboard::{
+    self, ClipboardMessage, ClipboardPopupState, ClipboardSurfaceAction, clipboard_search_id,
 };
 use crate::views::context_menu::{
     ContextMenuItem, ContextMenuKind, ContextMenuMessage, ContextMenuRequest, ContextMenuState,
     ContextMenuSurfaceAction, ContextMenuTrigger,
+};
+use crate::views::dock::{
+    self, DOCK_ALWAYS_SURFACE_H, DOCK_POPUP_SURFACE_H, DockContext, DockInstanceState,
+    DockMessage, DockSharedState, target_pill_width,
+};
+use crate::views::emoji::{
+    self, EmojiMessage, EmojiPopupState, EmojiSurfaceAction, emoji_search_id,
 };
 use crate::views::osd::{OsdPayload, OsdState};
 use crate::views::shades::calendar::CalendarShadeMessage;
@@ -33,6 +54,7 @@ use expd_core::audio_viz::BAND_COUNT;
 use expd_core::backlight::BacklightState;
 use expd_core::bluetooth::BluetoothState;
 use expd_core::calendar::CalendarState;
+use expd_core::clipboard::ClipboardEntryView;
 use expd_core::config::ShellConfig;
 use expd_core::desktop::AppCatalog;
 use expd_core::mpris::MediaState;
@@ -84,14 +106,24 @@ pub enum Message {
     TrayUpdated(Vec<TrayItem>),
     CalendarUpdated(CalendarState),
     AppsUpdated(Arc<AppCatalog>),
+    ClipboardUpdated(Arc<Vec<ClipboardEntryView>>),
     MemoryUpdated(MemoryStats),
     CoreSignal(CoreSignal),
 
     // View messages
     TopBar(TopBarMessage),
+    Dock(DockMessage),
     Shade(ShadeMessage),
+    BottomShade(BottomShadeMessage),
+    WallpaperThumbDecoded(String, Option<iced::widget::image::Handle>),
+    ClipboardPopup(ClipboardMessage),
+    EmojiPopup(EmojiMessage),
     ContextMenu(ContextMenuMessage),
     Toast(ToastMessage),
+    KeyPressed {
+        key: iced::keyboard::Key,
+        modifiers: iced::keyboard::Modifiers,
+    },
     EscapePressed,
     Quit,
 }
@@ -99,6 +131,7 @@ pub enum Message {
 #[derive(Debug, Clone)]
 struct OutputSurfaces {
     name: String,
+    logical_size: (u32, u32),
     handle: crate::platform::wayland::OutputHandle,
     topbar_id: window::Id,
     wallpaper_id: Option<window::Id>,
@@ -129,18 +162,28 @@ pub struct ShellApp {
     tray: Vec<TrayItem>,
     calendar: CalendarState,
     apps: Arc<AppCatalog>,
+    clipboard_entries: Arc<Vec<ClipboardEntryView>>,
     memory: MemoryStats,
     now_local: chrono::DateTime<chrono::Local>,
 
     // Multi-monitor & lazy overlay surfaces
     fallback_topbar_id: Option<window::Id>,
     outputs: HashMap<u32, OutputSurfaces>,
+    dock_shared: DockSharedState,
+    docks: HashMap<Option<u32>, DockInstanceState>,
+    dock_mounted_mode: String,
+    dock_mounted_all_monitors: bool,
     wallpaper: WallpaperController,
     osd: OsdState,
     toasts: ToastsState,
     tooltip: TooltipState,
+    tooltip_margin_override: Option<i32>,
     shade: TopShadeState,
+    bottom_shade: BottomShadeState,
+    clipboard_popup: ClipboardPopupState,
+    emoji_popup: EmojiPopupState,
     context_menu: ContextMenuState,
+    context_menu_bottom_margin: Option<i32>,
     pending_tray_menu: Option<(String, String, f32, Option<u32>)>,
 
     // Transient UI state
@@ -170,7 +213,11 @@ impl ShellApp {
         let tray = core.snapshots.tray.borrow().clone();
         let calendar = core.snapshots.calendar.borrow().clone();
         let apps = core.snapshots.apps.borrow().clone();
+        let clipboard_entries = core.snapshots.clipboard.borrow().clone();
         let memory = *core.snapshots.memory.borrow();
+
+        let mut dock_shared = DockSharedState::default();
+        dock_shared.sync_from_compositor(&cfg, &compositor);
 
         let theme_anim = ThemeAnimator::new(&palette);
         let ui_theme =
@@ -213,6 +260,32 @@ impl ShellApp {
             ));
         }
 
+        let mut docks: HashMap<Option<u32>, DockInstanceState> = HashMap::new();
+        let dock_mounted_mode = cfg.dock.mode.clone();
+        let dock_mounted_all_monitors = cfg.dock.all_monitors;
+        if cfg.dock.mode != "off" {
+            let dock_id = window::Id::unique();
+            let is_popup = cfg.dock.mode == "popup";
+            let mut inst = DockInstanceState::new(dock_id, String::new(), (1920, 1080), is_popup);
+            let pill_w = target_pill_width(
+                cfg.dock.pinned_apps.len(),
+                dock_shared.unpinned_order.len(),
+                1920.0,
+            );
+            inst.sync_state(&cfg, &compositor, false, false, pill_w, Instant::now());
+            let zone = inst.compute_input_zone(&cfg, core.side_by_side, pill_w);
+            let _ = inst.take_input_zone_update(&cfg, core.side_by_side, pill_w);
+            tasks.push(open_dock_task(
+                dock_id,
+                OutputTarget::Active,
+                &cfg,
+                core.side_by_side,
+                inst.suppressed,
+                Some(zone),
+            ));
+            docks.insert(None, inst);
+        }
+
         let app = Self {
             core,
             theme_anim,
@@ -236,16 +309,26 @@ impl ShellApp {
             tray,
             calendar,
             apps,
+            clipboard_entries,
             memory,
             now_local: chrono::Local::now(),
             fallback_topbar_id: Some(bar_id),
             outputs: HashMap::new(),
+            dock_shared,
+            docks,
+            dock_mounted_mode,
+            dock_mounted_all_monitors,
             wallpaper: wp_ctrl,
             osd: OsdState::default(),
             toasts: ToastsState::default(),
             tooltip: TooltipState::default(),
+            tooltip_margin_override: None,
             shade: TopShadeState::default(),
+            bottom_shade: BottomShadeState::default(),
+            clipboard_popup: ClipboardPopupState::default(),
+            emoji_popup: EmojiPopupState::default(),
             context_menu: ContextMenuState::default(),
+            context_menu_bottom_margin: None,
             pending_tray_menu: None,
             topbar_anim,
             media_hovered: false,
@@ -296,7 +379,11 @@ impl ShellApp {
             || self.toasts.is_animating()
             || self.tooltip.is_animating()
             || self.shade.is_animating(self.media.is_playing)
+            || self.bottom_shade.is_animating()
+            || self.clipboard_popup.is_animating()
+            || self.emoji_popup.is_animating()
             || self.context_menu.is_animating()
+            || self.docks.values().any(DockInstanceState::is_animating)
             || (!self.core.side_by_side
                 && self
                     .wallpaper
@@ -392,14 +479,24 @@ impl ShellApp {
         {
             self.stop_bt_discovery_if_needed();
         }
-        // Dismiss tooltip and any open context menu whenever opening a shade
+        // Dismiss tooltip, context menu, bottom shade, clipboard, and emoji popups
         self.tooltip.hide(true);
-        let menu_close_task = if self.context_menu.is_open() {
+        let mut extra_tasks = Vec::new();
+        if self.context_menu.is_open() {
             let act = self.context_menu.close();
-            self.apply_context_menu_action(act)
-        } else {
-            Task::none()
-        };
+            extra_tasks.push(self.apply_context_menu_action(act));
+        }
+        if self.bottom_shade.is_open() {
+            extra_tasks.push(self.close_bottom_shade());
+        }
+        if self.clipboard_popup.is_open() {
+            let act = self.clipboard_popup.close();
+            extra_tasks.push(self.apply_clipboard_action(act));
+        }
+        if self.emoji_popup.is_open() {
+            let act = self.emoji_popup.close();
+            extra_tasks.push(self.apply_emoji_action(act));
+        }
         let prev_active = self.shade.active;
         let act = if force_open {
             self.shade.open(
@@ -427,7 +524,464 @@ impl ShellApp {
         if self.shade.active == Some(ShadeKind::Media) && prev_active != Some(ShadeKind::Media) {
             self.shade.media.sync_from_media(&self.media, true);
         }
-        Task::batch([menu_close_task, self.apply_shade_action(act)])
+        extra_tasks.push(self.apply_shade_action(act));
+        Task::batch(extra_tasks)
+    }
+
+    fn apply_bottom_shade_action(&mut self, action: BottomShadeSurfaceAction) -> Task<Message> {
+        match action {
+            BottomShadeSurfaceAction::None => Task::none(),
+            BottomShadeSurfaceAction::Close(id) => PlatformSurface::close_layer(id),
+            BottomShadeSurfaceAction::Open { output_key } => {
+                let id = window::Id::unique();
+                self.bottom_shade.surface_id = Some(id);
+                let dock_mode = self.cfg.dock.mode.as_str();
+                let base_bottom = match dock_mode {
+                    "off" => 0,
+                    "popup" => DOCK_POPUP_SURFACE_H as i32,
+                    _ => DOCK_ALWAYS_SURFACE_H as i32,
+                };
+                let margin_bottom = if self.core.side_by_side {
+                    base_bottom.max(34)
+                } else {
+                    base_bottom
+                };
+                let margin_top = if self.core.side_by_side { 0 } else { 34 };
+                let output = output_key
+                    .and_then(|k| self.outputs.get(&k))
+                    .map(|o| OutputTarget::Output(o.handle.clone()))
+                    .unwrap_or(OutputTarget::Active);
+                PlatformSurface::open_layer(LayerSurfaceSpec {
+                    id,
+                    namespace: "expd-launcher".into(),
+                    layer: SurfaceLayer::Overlay,
+                    output,
+                    anchors: EdgeAnchors {
+                        top: true,
+                        bottom: true,
+                        left: true,
+                        right: true,
+                    },
+                    size: None,
+                    exclusive_zone: -1,
+                    margins: SurfaceMargins {
+                        top: margin_top,
+                        right: 0,
+                        bottom: margin_bottom,
+                        left: 0,
+                    },
+                    keyboard: KeyboardFocus::Exclusive,
+                    input_zones: None,
+                })
+            }
+        }
+    }
+
+    fn close_bottom_shade(&mut self) -> Task<Message> {
+        let act = self.bottom_shade.close();
+        let close_task = self.apply_bottom_shade_action(act);
+        let dock_task = self.sync_all_docks(Instant::now());
+        Task::batch([close_task, dock_task])
+    }
+
+    fn open_or_toggle_bottom_shade(
+        &mut self,
+        kind: BottomShadeKind,
+        output_key: Option<u32>,
+        force_open: bool,
+    ) -> Task<Message> {
+        self.tooltip.hide(true);
+        let mut tasks = Vec::new();
+        if self.shade.is_open() {
+            tasks.push(self.close_shade());
+        }
+        if self.context_menu.is_open() {
+            let act = self.context_menu.close();
+            tasks.push(self.apply_context_menu_action(act));
+        }
+        if self.clipboard_popup.is_open() {
+            let act = self.clipboard_popup.close();
+            tasks.push(self.apply_clipboard_action(act));
+        }
+        if self.emoji_popup.is_open() {
+            let act = self.emoji_popup.close();
+            tasks.push(self.apply_emoji_action(act));
+        }
+
+        let target_out = output_key.or_else(|| self.focused_output_key());
+        let act = if force_open {
+            self.bottom_shade
+                .open(kind, target_out, &self.apps, &self.cfg)
+        } else {
+            self.bottom_shade
+                .toggle(kind, target_out, &self.apps, &self.cfg)
+        };
+        tasks.push(self.apply_bottom_shade_action(act));
+        tasks.push(self.sync_all_docks(Instant::now()));
+
+        if self.bottom_shade.active == Some(BottomShadeKind::Launcher) {
+            tasks.push(iced::widget::operation::focus(launcher_search_id()));
+        } else if self.bottom_shade.active == Some(BottomShadeKind::Wallpapers) {
+            self.core.dispatch(CoreCommand::WallpaperRefresh);
+            tasks.push(self.queue_wallpaper_thumb_batch(8));
+        }
+        Task::batch(tasks)
+    }
+
+    fn queue_wallpaper_thumb_batch(&mut self, batch: usize) -> Task<Message> {
+        if self.bottom_shade.active != Some(BottomShadeKind::Wallpapers) {
+            return Task::none();
+        }
+        let next = self
+            .bottom_shade
+            .wallpapers
+            .next_paths_to_decode(&self.wallpaper_state.wallpapers, batch);
+        if next.is_empty() {
+            return Task::none();
+        }
+        let tasks: Vec<Task<Message>> = next
+            .into_iter()
+            .map(|p| {
+                Task::perform(
+                    async move {
+                        let p2 = p.clone();
+                        let h = tokio::task::spawn_blocking(move || decode_thumbnail_blocking(&p2))
+                            .await
+                            .ok()
+                            .flatten();
+                        (p, h)
+                    },
+                    |(p, h)| Message::WallpaperThumbDecoded(p, h),
+                )
+            })
+            .collect();
+        Task::batch(tasks)
+    }
+
+    fn apply_clipboard_action(&mut self, action: ClipboardSurfaceAction) -> Task<Message> {
+        match action {
+            ClipboardSurfaceAction::None => Task::none(),
+            ClipboardSurfaceAction::Close(id) => PlatformSurface::close_layer(id),
+            ClipboardSurfaceAction::Open => {
+                let id = window::Id::unique();
+                self.clipboard_popup.surface_id = Some(id);
+                let output = self
+                    .focused_output_key()
+                    .and_then(|k| self.outputs.get(&k))
+                    .map(|o| OutputTarget::Output(o.handle.clone()))
+                    .unwrap_or(OutputTarget::Active);
+                PlatformSurface::open_layer(LayerSurfaceSpec {
+                    id,
+                    namespace: "expd-clipboard".into(),
+                    layer: SurfaceLayer::Overlay,
+                    output,
+                    anchors: EdgeAnchors {
+                        top: true,
+                        bottom: true,
+                        left: true,
+                        right: true,
+                    },
+                    size: None,
+                    exclusive_zone: -1,
+                    margins: SurfaceMargins::default(),
+                    keyboard: KeyboardFocus::Exclusive,
+                    input_zones: None,
+                })
+            }
+        }
+    }
+
+    fn toggle_clipboard_popup(&mut self) -> Task<Message> {
+        self.tooltip.hide(true);
+        let mut tasks = Vec::new();
+        if !self.clipboard_popup.is_open() {
+            if self.shade.is_open() {
+                tasks.push(self.close_shade());
+            }
+            if self.bottom_shade.is_open() {
+                tasks.push(self.close_bottom_shade());
+            }
+            if self.emoji_popup.is_open() {
+                let act = self.emoji_popup.close();
+                tasks.push(self.apply_emoji_action(act));
+            }
+            if self.context_menu.is_open() {
+                let act = self.context_menu.close();
+                tasks.push(self.apply_context_menu_action(act));
+            }
+        }
+        let act = self.clipboard_popup.toggle();
+        tasks.push(self.apply_clipboard_action(act));
+        if self.clipboard_popup.is_open() {
+            tasks.push(iced::widget::operation::focus(clipboard_search_id()));
+        }
+        Task::batch(tasks)
+    }
+
+    fn apply_emoji_action(&mut self, action: EmojiSurfaceAction) -> Task<Message> {
+        match action {
+            EmojiSurfaceAction::None => Task::none(),
+            EmojiSurfaceAction::Close(id) => PlatformSurface::close_layer(id),
+            EmojiSurfaceAction::SetKeyboard { id, exclusive } => {
+                let focus_task = PlatformSurface::set_keyboard_focus(
+                    id,
+                    if exclusive {
+                        KeyboardFocus::Exclusive
+                    } else {
+                        KeyboardFocus::None
+                    },
+                );
+                if exclusive {
+                    Task::batch([focus_task, iced::widget::operation::focus(emoji_search_id())])
+                } else {
+                    focus_task
+                }
+            }
+            EmojiSurfaceAction::Open => {
+                let id = window::Id::unique();
+                self.emoji_popup.surface_id = Some(id);
+                let output = self
+                    .focused_output_key()
+                    .and_then(|k| self.outputs.get(&k))
+                    .map(|o| OutputTarget::Output(o.handle.clone()))
+                    .unwrap_or(OutputTarget::Active);
+                PlatformSurface::open_layer(LayerSurfaceSpec {
+                    id,
+                    namespace: "expd-emoji".into(),
+                    layer: SurfaceLayer::Overlay,
+                    output,
+                    anchors: EdgeAnchors {
+                        top: true,
+                        bottom: true,
+                        left: true,
+                        right: true,
+                    },
+                    size: None,
+                    exclusive_zone: -1,
+                    margins: SurfaceMargins::default(),
+                    keyboard: KeyboardFocus::Exclusive,
+                    input_zones: None,
+                })
+            }
+        }
+    }
+
+    fn toggle_emoji_popup(&mut self) -> Task<Message> {
+        self.tooltip.hide(true);
+        let mut tasks = Vec::new();
+        if !self.emoji_popup.is_open() {
+            if self.shade.is_open() {
+                tasks.push(self.close_shade());
+            }
+            if self.bottom_shade.is_open() {
+                tasks.push(self.close_bottom_shade());
+            }
+            if self.clipboard_popup.is_open() {
+                let act = self.clipboard_popup.close();
+                tasks.push(self.apply_clipboard_action(act));
+            }
+            if self.context_menu.is_open() {
+                let act = self.context_menu.close();
+                tasks.push(self.apply_context_menu_action(act));
+            }
+        }
+        let act = self.emoji_popup.toggle(&self.core.emoji);
+        tasks.push(self.apply_emoji_action(act));
+        if self.emoji_popup.is_open() {
+            tasks.push(iced::widget::operation::focus(emoji_search_id()));
+        }
+        Task::batch(tasks)
+    }
+
+    fn focused_output_key(&self) -> Option<u32> {
+        let focused = self.compositor.focused_output();
+        if !focused.is_empty()
+            && let Some((&k, _)) = self.outputs.iter().find(|(_, o)| o.name == focused)
+        {
+            return Some(k);
+        }
+        self.outputs.keys().min().copied()
+    }
+
+    fn primary_output_key(&self) -> Option<u32> {
+        self.outputs.keys().min().copied()
+    }
+
+    fn rebuild_dock_surfaces(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for (_, inst) in self.docks.drain() {
+            tasks.push(PlatformSurface::close_layer(inst.surface_id));
+        }
+        self.dock_mounted_mode = self.cfg.dock.mode.clone();
+        self.dock_mounted_all_monitors = self.cfg.dock.all_monitors;
+
+        if self.cfg.dock.mode == "off" {
+            return Task::batch(tasks);
+        }
+
+        let is_popup = self.cfg.dock.mode == "popup";
+        let now = Instant::now();
+        let target_keys: Vec<Option<u32>> = if self.outputs.is_empty() {
+            vec![None]
+        } else if self.cfg.dock.all_monitors {
+            let mut ks: Vec<Option<u32>> = self.outputs.keys().copied().map(Some).collect();
+            ks.sort();
+            ks
+        } else {
+            vec![self.primary_output_key()]
+        };
+
+        for out_key in target_keys {
+            let dock_id = window::Id::unique();
+            let (name, logical_size, target) = match out_key.and_then(|k| self.outputs.get(&k)) {
+                Some(o) => (
+                    o.name.clone(),
+                    o.logical_size,
+                    OutputTarget::Output(o.handle.clone()),
+                ),
+                None => (String::new(), (1920, 1080), OutputTarget::Active),
+            };
+            let mut inst = DockInstanceState::new(dock_id, name, logical_size, is_popup);
+            let pill_w = target_pill_width(
+                self.cfg.dock.pinned_apps.len(),
+                self.dock_shared.unpinned_order.len(),
+                logical_size.0 as f32,
+            );
+            let bot_open = self.bottom_shade.is_open_on(out_key);
+            let sup_hov = self.core.side_by_side && self.shade.is_open();
+            inst.sync_state(&self.cfg, &self.compositor, bot_open, sup_hov, pill_w, now);
+            let zone = inst.compute_input_zone(&self.cfg, self.core.side_by_side, pill_w);
+            let _ = inst.take_input_zone_update(&self.cfg, self.core.side_by_side, pill_w);
+            tasks.push(open_dock_task(
+                dock_id,
+                target,
+                &self.cfg,
+                self.core.side_by_side,
+                inst.suppressed,
+                Some(zone),
+            ));
+            self.docks.insert(out_key, inst);
+        }
+        Task::batch(tasks)
+    }
+
+    fn sync_all_docks(&mut self, now: Instant) -> Task<Message> {
+        let mut tasks = Vec::new();
+        let sup_hov = self.core.side_by_side && self.shade.is_open();
+        let pinned_n = self.cfg.dock.pinned_apps.len();
+        let unpinned_n = self.dock_shared.unpinned_order.len();
+        for (&out_key, inst) in &mut self.docks {
+            let bot_open = self.bottom_shade.is_open_on(out_key);
+            let pill_w = target_pill_width(pinned_n, unpinned_n, inst.logical_size.0 as f32);
+            inst.sync_state(&self.cfg, &self.compositor, bot_open, sup_hov, pill_w, now);
+            if let Some(zone) =
+                inst.take_input_zone_update(&self.cfg, self.core.side_by_side, pill_w)
+            {
+                let rects = if zone.width <= 0 || zone.height <= 0 {
+                    Vec::new()
+                } else {
+                    vec![zone]
+                };
+                tasks.push(PlatformSurface::set_input_zones(inst.surface_id, rects));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn open_dock_app_menu(
+        &mut self,
+        app_id: String,
+        pinned: bool,
+        win_ids: Vec<String>,
+        anchor_x: f32,
+        output_key: Option<u32>,
+    ) -> Task<Message> {
+        let mut items = vec![ContextMenuItem {
+            id: 0,
+            action_id: "launch".into(),
+            app_id: app_id.clone(),
+            win_ids: Vec::new(),
+            label: "New Window".into(),
+            icon: Some(IconName::ExternalLink),
+            icon_name: String::new(),
+            enabled: true,
+            is_separator: false,
+            checked: false,
+            is_radio: false,
+            danger: false,
+            children: Vec::new(),
+        }];
+        if pinned {
+            items.push(ContextMenuItem {
+                id: 0,
+                action_id: "unpin".into(),
+                app_id: app_id.clone(),
+                win_ids: Vec::new(),
+                label: "Unpin from taskbar".into(),
+                icon: Some(IconName::PinOff),
+                icon_name: String::new(),
+                enabled: true,
+                is_separator: false,
+                checked: false,
+                is_radio: false,
+                danger: false,
+                children: Vec::new(),
+            });
+        } else {
+            items.push(ContextMenuItem {
+                id: 0,
+                action_id: "pin".into(),
+                app_id: app_id.clone(),
+                win_ids: Vec::new(),
+                label: "Pin to taskbar".into(),
+                icon: Some(IconName::Pin),
+                icon_name: String::new(),
+                enabled: true,
+                is_separator: false,
+                checked: false,
+                is_radio: false,
+                danger: false,
+                children: Vec::new(),
+            });
+        }
+        if !win_ids.is_empty() {
+            items.push(ContextMenuItem::separator());
+            let close_label = if win_ids.len() > 1 {
+                format!("Close all ({})", win_ids.len())
+            } else {
+                "Close window".into()
+            };
+            items.push(ContextMenuItem {
+                id: 0,
+                action_id: "closeAll".into(),
+                app_id,
+                win_ids,
+                label: close_label,
+                icon: Some(IconName::Close),
+                icon_name: String::new(),
+                enabled: true,
+                is_separator: false,
+                checked: false,
+                is_radio: false,
+                danger: true,
+                children: Vec::new(),
+            });
+        }
+        let dock_margin = match self.cfg.dock.mode.as_str() {
+            "popup" => 68,
+            "always" => 56,
+            _ => 18,
+        };
+        self.context_menu_bottom_margin = Some(dock_margin);
+        self.show_context_menu(ContextMenuRequest {
+            kind: ContextMenuKind::Custom,
+            items,
+            anchor_x,
+            anchor_y: 0.0,
+            point_mode: false,
+            from_bottom: true,
+            output_key,
+        })
     }
 
     fn apply_context_menu_action(&mut self, action: ContextMenuSurfaceAction) -> Task<Message> {
@@ -448,10 +1002,14 @@ impl ShellApp {
             let margins = if point_mode {
                 SurfaceMargins::default()
             } else {
+                let bottom_m = this
+                    .context_menu_bottom_margin
+                    .unwrap_or(bar_h)
+                    + sbs_extra;
                 SurfaceMargins {
                     top: if from_bottom { 0 } else { bar_h },
                     right: 0,
-                    bottom: if from_bottom { bar_h + sbs_extra } else { 0 },
+                    bottom: if from_bottom { bottom_m } else { 0 },
                     left: 0,
                 }
             };
@@ -496,13 +1054,16 @@ impl ShellApp {
 
     fn show_context_menu(&mut self, req: ContextMenuRequest) -> Task<Message> {
         self.tooltip.hide(true);
-        let shade_task = if self.shade.is_open() {
-            self.close_shade()
-        } else {
-            Task::none()
-        };
+        let mut tasks = Vec::new();
+        if self.shade.is_open() {
+            tasks.push(self.close_shade());
+        }
+        if self.bottom_shade.is_open() {
+            tasks.push(self.close_bottom_shade());
+        }
         let act = self.context_menu.open(req);
-        Task::batch([shade_task, self.apply_context_menu_action(act)])
+        tasks.push(self.apply_context_menu_action(act));
+        Task::batch(tasks)
     }
 
     fn handle_custom_context_action(&mut self, entry: ContextMenuItem) {
@@ -569,7 +1130,7 @@ impl ShellApp {
                         top: if from_bottom { 0 } else { bar_h + 4 },
                         right: 0,
                         bottom: if from_bottom {
-                            bar_h + 4 + sbs_extra
+                            self.tooltip_margin_override.unwrap_or(bar_h + 4) + sbs_extra
                         } else {
                             0
                         },
@@ -679,7 +1240,7 @@ impl ShellApp {
                     key,
                     name,
                     handle,
-                    ..
+                    logical_size,
                 } => {
                     if self.outputs.contains_key(&key) {
                         return Task::none();
@@ -711,18 +1272,29 @@ impl ShellApp {
                         key,
                         OutputSurfaces {
                             name,
+                            logical_size,
                             handle,
                             topbar_id: bar_id,
                             wallpaper_id,
                         },
                     );
+                    tasks.push(self.rebuild_dock_surfaces());
                     Task::batch(tasks)
                 }
-                PlatformOutputEvent::Updated { key, name, .. } => {
+                PlatformOutputEvent::Updated {
+                    key,
+                    name,
+                    logical_size,
+                } => {
                     if let Some(o) = self.outputs.get_mut(&key) {
-                        o.name = name;
+                        o.name = name.clone();
+                        o.logical_size = logical_size;
                     }
-                    Task::none()
+                    if let Some(d) = self.docks.get_mut(&Some(key)) {
+                        d.output_name = name;
+                        d.logical_size = logical_size;
+                    }
+                    self.sync_all_docks(Instant::now())
                 }
                 PlatformOutputEvent::Removed { key } => {
                     if let Some(old) = self.outputs.remove(&key) {
@@ -730,6 +1302,7 @@ impl ShellApp {
                         if let Some(wp) = old.wallpaper_id {
                             tasks.push(PlatformSurface::close_layer(wp));
                         }
+                        tasks.push(self.rebuild_dock_surfaces());
                         return Task::batch(tasks);
                     }
                     Task::none()
@@ -777,8 +1350,21 @@ impl ShellApp {
                 tasks.push(self.apply_tooltip_action(tip_act));
                 let shade_act = self.shade.tick(now, dt, &self.media, &self.notifications, scale);
                 tasks.push(self.apply_shade_action(shade_act));
+                let bot_act = self.bottom_shade.tick(now, dt, scale);
+                tasks.push(self.apply_bottom_shade_action(bot_act));
+                let clip_act = self.clipboard_popup.tick(now, dt, scale);
+                tasks.push(self.apply_clipboard_action(clip_act));
+                let emo_act = self.emoji_popup.tick(now, dt, scale);
+                tasks.push(self.apply_emoji_action(emo_act));
                 if let Some(closed_menu) = self.context_menu.tick(now, dt, scale) {
                     tasks.push(PlatformSurface::close_layer(closed_menu));
+                }
+                let mut dock_changed = false;
+                for inst in self.docks.values_mut() {
+                    dock_changed |= inst.tick(now, dt, scale);
+                }
+                if dock_changed {
+                    tasks.push(self.sync_all_docks(now));
                 }
                 if !self.has_active_animations() {
                     self.last_frame_at = None;
@@ -802,8 +1388,21 @@ impl ShellApp {
                 tasks.push(self.apply_tooltip_action(tip_act));
                 let shade_act = self.shade.tick(now, 0.0, &self.media, &self.notifications, scale);
                 tasks.push(self.apply_shade_action(shade_act));
+                let bot_act = self.bottom_shade.tick(now, 0.0, scale);
+                tasks.push(self.apply_bottom_shade_action(bot_act));
+                let clip_act = self.clipboard_popup.tick(now, 0.0, scale);
+                tasks.push(self.apply_clipboard_action(clip_act));
+                let emo_act = self.emoji_popup.tick(now, 0.0, scale);
+                tasks.push(self.apply_emoji_action(emo_act));
                 if let Some(closed_menu) = self.context_menu.tick(now, 0.0, scale) {
                     tasks.push(PlatformSurface::close_layer(closed_menu));
+                }
+                let mut dock_changed = false;
+                for inst in self.docks.values_mut() {
+                    dock_changed |= inst.tick(now, 0.0, scale);
+                }
+                if dock_changed {
+                    tasks.push(self.sync_all_docks(now));
                 }
                 Task::batch(tasks)
             }
@@ -817,6 +1416,8 @@ impl ShellApp {
                 self.icon_cache
                     .borrow_mut()
                     .set_theme(cfg.appearance.icon_theme.clone());
+                let dock_layout_changed = cfg.dock.mode != self.dock_mounted_mode
+                    || cfg.dock.all_monitors != self.dock_mounted_all_monitors;
                 self.cfg = cfg;
                 self.ui_theme = self.theme_anim.theme_with_fonts(
                     &self.cfg.appearance.font_sans,
@@ -829,7 +1430,14 @@ impl ShellApp {
                     self.cfg.media.visualizer_enabled,
                     false,
                 );
-                Task::none()
+                self.dock_shared
+                    .sync_from_compositor(&self.cfg, &self.compositor);
+                self.bottom_shade.launcher.rebuild_all(&self.apps, &self.cfg);
+                if dock_layout_changed {
+                    self.rebuild_dock_surfaces()
+                } else {
+                    self.sync_all_docks(Instant::now())
+                }
             }
 
             Message::PaletteUpdated(pal) => {
@@ -850,7 +1458,9 @@ impl ShellApp {
                     self.cfg.media.visualizer_enabled,
                     false,
                 );
-                Task::none()
+                self.dock_shared
+                    .sync_from_compositor(&self.cfg, &self.compositor);
+                self.sync_all_docks(Instant::now())
             }
 
             Message::AudioUpdated(next) => {
@@ -979,12 +1589,13 @@ impl ShellApp {
             Message::WallpaperUpdated(st) => {
                 let next_path = st.current.clone();
                 self.wallpaper_state = st;
+                let mut tasks = Vec::new();
                 if !self.core.side_by_side
                     && !next_path.is_empty()
                     && next_path != self.wallpaper.requested_path
                 {
                     self.wallpaper.requested_path = next_path.clone();
-                    return Task::perform(
+                    tasks.push(Task::perform(
                         async move {
                             let p = next_path.clone();
                             let decoded =
@@ -995,9 +1606,12 @@ impl ShellApp {
                             (next_path, decoded)
                         },
                         |(p, d)| Message::WallpaperDecoded(p, d),
-                    );
+                    ));
                 }
-                Task::none()
+                if self.bottom_shade.active == Some(BottomShadeKind::Wallpapers) {
+                    tasks.push(self.queue_wallpaper_thumb_batch(8));
+                }
+                Task::batch(tasks)
             }
             Message::WallpaperDecoded(path, decoded) => {
                 if path == self.wallpaper.requested_path
@@ -1029,6 +1643,11 @@ impl ShellApp {
             }
             Message::AppsUpdated(apps) => {
                 self.apps = apps;
+                self.bottom_shade.launcher.rebuild_all(&self.apps, &self.cfg);
+                Task::none()
+            }
+            Message::ClipboardUpdated(entries) => {
+                self.clipboard_entries = entries;
                 Task::none()
             }
             Message::MemoryUpdated(mem) => {
@@ -1087,6 +1706,7 @@ impl ShellApp {
                         _ => (0.0, None),
                     };
                     let from_bottom = self.core.side_by_side || self.cfg.bar.position == "bottom";
+                    self.context_menu_bottom_margin = None;
                     let menu_items = ContextMenuItem::from_tray_entries(&items);
                     self.show_context_menu(ContextMenuRequest {
                         kind: ContextMenuKind::Tray { service, menu_path },
@@ -1097,6 +1717,12 @@ impl ShellApp {
                         from_bottom,
                         output_key,
                     })
+                }
+                CoreSignal::LauncherEvalReady { query, result } => {
+                    self.bottom_shade
+                        .launcher
+                        .set_eval_result(query, result, &self.apps, &self.cfg);
+                    Task::none()
                 }
                 _ => Task::none(),
             },
@@ -1215,6 +1841,7 @@ impl ShellApp {
                     output_key,
                 } => {
                     self.topbar_anim.set_hovered_tray(Some(key));
+                    self.tooltip_margin_override = None;
                     let bottom_bar = self.core.side_by_side || self.cfg.bar.position == "bottom";
                     self.tooltip.show(label, anchor_x, bottom_bar, output_key);
                     Task::none()
@@ -1230,7 +1857,218 @@ impl ShellApp {
                 }
             },
 
+            Message::Dock(dmsg) => match dmsg {
+                DockMessage::ToggleLauncher { output_key } => {
+                    self.open_or_toggle_bottom_shade(BottomShadeKind::Launcher, output_key, false)
+                }
+                DockMessage::ActivateApp { app_id } => {
+                    self.core
+                        .dispatch(CoreCommand::DockActivateApp { app_id, exec: None });
+                    Task::none()
+                }
+                DockMessage::LaunchNewWindow { app_id } => {
+                    self.core.dispatch(CoreCommand::LauncherLaunch {
+                        app_id,
+                        desktop_path: None,
+                    });
+                    Task::none()
+                }
+                DockMessage::AppRightClicked {
+                    app_id,
+                    pinned,
+                    win_ids,
+                    anchor_x,
+                    output_key,
+                } => self.open_dock_app_menu(app_id, pinned, win_ids, anchor_x, output_key),
+                DockMessage::ReorderPinned {
+                    app_id,
+                    from_idx,
+                    to_idx,
+                } => {
+                    let dispatch_idx = if to_idx > from_idx { to_idx + 1 } else { to_idx };
+                    self.core.dispatch(CoreCommand::DockPinAppAt {
+                        app_id,
+                        index: dispatch_idx,
+                    });
+                    Task::none()
+                }
+                DockMessage::ReorderUnpinned { from_idx, to_idx } => {
+                    self.dock_shared.reorder_unpinned(from_idx, to_idx);
+                    Task::none()
+                }
+                DockMessage::PointerEnter { output_key } => {
+                    if let Some(inst) = self.docks.get_mut(&output_key) {
+                        inst.on_pointer_enter();
+                    }
+                    self.sync_all_docks(Instant::now())
+                }
+                DockMessage::PointerLeave { output_key } => {
+                    let now = Instant::now();
+                    if let Some(inst) = self.docks.get_mut(&output_key) {
+                        inst.on_pointer_leave(now);
+                    }
+                    Task::none()
+                }
+                DockMessage::DragStateChanged { output_key, active } => {
+                    let now = Instant::now();
+                    if let Some(inst) = self.docks.get_mut(&output_key) {
+                        inst.on_drag_changed(active, now);
+                    }
+                    self.sync_all_docks(now)
+                }
+                DockMessage::TooltipHover {
+                    label,
+                    anchor_x,
+                    output_key,
+                } => {
+                    let dock_margin = match self.cfg.dock.mode.as_str() {
+                        "popup" => 70,
+                        "always" => 58,
+                        _ => 16,
+                    };
+                    self.tooltip_margin_override = Some(dock_margin);
+                    self.tooltip.show(label, anchor_x, true, output_key);
+                    Task::none()
+                }
+                DockMessage::TooltipLeave => {
+                    self.tooltip.hide(false);
+                    Task::none()
+                }
+                DockMessage::ViewportWidthChanged { output_key, width } => {
+                    if let Some(inst) = self.docks.get_mut(&output_key) {
+                        inst.logical_size.0 = width.round().max(1.0) as u32;
+                    }
+                    self.sync_all_docks(Instant::now())
+                }
+            },
+
             Message::Shade(smsg) => self.handle_shade_message(smsg),
+
+            Message::BottomShade(bmsg) => self.handle_bottom_shade_message(bmsg),
+
+            Message::WallpaperThumbDecoded(path, handle) => {
+                self.bottom_shade.wallpapers.store_thumb(path, handle);
+                self.queue_wallpaper_thumb_batch(4)
+            }
+
+            Message::ClipboardPopup(cmsg) => match cmsg {
+                ClipboardMessage::SurfaceConfigured => {
+                    self.clipboard_popup.on_surface_configured();
+                    iced::widget::operation::focus(clipboard_search_id())
+                }
+                ClipboardMessage::BackdropClicked => {
+                    let act = self.clipboard_popup.close();
+                    self.apply_clipboard_action(act)
+                }
+                ClipboardMessage::QueryChanged(q) => {
+                    self.clipboard_popup.query = q;
+                    self.clipboard_popup.selected_idx = 0;
+                    Task::none()
+                }
+                ClipboardMessage::HoverIndex(idx) => {
+                    self.clipboard_popup.selected_idx = idx;
+                    Task::none()
+                }
+                ClipboardMessage::PickIndex(idx) => {
+                    let id = self
+                        .clipboard_popup
+                        .filtered(&self.clipboard_entries)
+                        .get(idx)
+                        .map(|e| e.id.clone());
+                    if let Some(id) = id {
+                        self.core.dispatch(CoreCommand::ClipboardPick(id));
+                    }
+                    let act = self.clipboard_popup.close();
+                    self.apply_clipboard_action(act)
+                }
+                ClipboardMessage::PickSelected => {
+                    let idx = self.clipboard_popup.selected_idx;
+                    let id = self
+                        .clipboard_popup
+                        .filtered(&self.clipboard_entries)
+                        .get(idx)
+                        .map(|e| e.id.clone());
+                    if let Some(id) = id {
+                        self.core.dispatch(CoreCommand::ClipboardPick(id));
+                    }
+                    let act = self.clipboard_popup.close();
+                    self.apply_clipboard_action(act)
+                }
+                ClipboardMessage::DeleteEntry(id) => {
+                    self.core.dispatch(CoreCommand::ClipboardDelete(id));
+                    Task::none()
+                }
+                ClipboardMessage::ClearAll => {
+                    self.core.dispatch(CoreCommand::ClipboardClear);
+                    Task::none()
+                }
+            },
+
+            Message::EmojiPopup(emsg) => match emsg {
+                EmojiMessage::SurfaceConfigured => {
+                    self.emoji_popup.on_surface_configured();
+                    iced::widget::operation::focus(emoji_search_id())
+                }
+                EmojiMessage::BackdropClicked | EmojiMessage::CloseClicked => {
+                    let act = self.emoji_popup.close();
+                    self.apply_emoji_action(act)
+                }
+                EmojiMessage::QueryChanged(q) => {
+                    self.emoji_popup.query = q;
+                    self.emoji_popup.selected_idx = 0;
+                    self.emoji_popup.hovered_ch.clear();
+                    self.emoji_popup.hovered_kw.clear();
+                    self.emoji_popup.refresh_results(&self.core.emoji);
+                    Task::none()
+                }
+                EmojiMessage::SelectCategory(cat) => {
+                    self.emoji_popup.active_category = cat;
+                    self.emoji_popup.selected_idx = 0;
+                    self.emoji_popup.hovered_ch.clear();
+                    self.emoji_popup.hovered_kw.clear();
+                    self.emoji_popup.refresh_results(&self.core.emoji);
+                    iced::widget::operation::focus(emoji_search_id())
+                }
+                EmojiMessage::ToggleToneMenu => {
+                    self.emoji_popup.tone_menu_open = !self.emoji_popup.tone_menu_open;
+                    Task::none()
+                }
+                EmojiMessage::CloseToneMenu => {
+                    self.emoji_popup.tone_menu_open = false;
+                    Task::none()
+                }
+                EmojiMessage::SetSkinTone(tone) => {
+                    self.emoji_popup.tone_menu_open = false;
+                    self.core.emoji.set_skin_tone(&tone);
+                    self.emoji_popup.refresh_results(&self.core.emoji);
+                    iced::widget::operation::focus(emoji_search_id())
+                }
+                EmojiMessage::HoverCell {
+                    combined_idx,
+                    ch,
+                    kw,
+                } => {
+                    self.emoji_popup.selected_idx = combined_idx;
+                    self.emoji_popup.hovered_ch = ch;
+                    self.emoji_popup.hovered_kw = kw;
+                    Task::none()
+                }
+                EmojiMessage::PickEmoji(ch) => self.pick_emoji(ch),
+                EmojiMessage::PickSelected => {
+                    if let Some((ch, _, _)) = self.emoji_popup.selected_emoji() {
+                        self.pick_emoji(ch)
+                    } else {
+                        Task::none()
+                    }
+                }
+                EmojiMessage::DragDelta(dx, dy) => {
+                    self.emoji_popup.drag_off_x += dx;
+                    self.emoji_popup.drag_off_y += dy;
+                    Task::none()
+                }
+            },
+
+            Message::KeyPressed { key, modifiers } => self.handle_overlay_key(key, modifiers),
 
             Message::ContextMenu(cmsg) => match cmsg {
                 ContextMenuMessage::SurfaceConfigured => {
@@ -1277,6 +2115,31 @@ impl ShellApp {
                     }
                     let act = self.context_menu.close();
                     return self.apply_context_menu_action(act);
+                }
+                if self.clipboard_popup.is_open() {
+                    let act = self.clipboard_popup.close();
+                    return self.apply_clipboard_action(act);
+                }
+                if self.emoji_popup.is_open() {
+                    if self.emoji_popup.tone_menu_open {
+                        self.emoji_popup.tone_menu_open = false;
+                        return Task::none();
+                    }
+                    let act = self.emoji_popup.close();
+                    return self.apply_emoji_action(act);
+                }
+                if self.bottom_shade.is_open() {
+                    if self.bottom_shade.active == Some(BottomShadeKind::Launcher)
+                        && !self.bottom_shade.launcher.query.is_empty()
+                    {
+                        self.bottom_shade.launcher.query.clear();
+                        self.bottom_shade.launcher.eval_query.clear();
+                        self.bottom_shade.launcher.eval_result = None;
+                        self.bottom_shade.launcher.search_items.clear();
+                        self.bottom_shade.launcher.selected_idx = 0;
+                        return iced::widget::operation::focus(launcher_search_id());
+                    }
+                    return self.close_bottom_shade();
                 }
                 if self.shade.active == Some(ShadeKind::Calendar) && self.shade.calendar.composer_open
                 {
@@ -1655,11 +2518,11 @@ impl ShellApp {
                     let act = self.shade.sync_keyboard_mode();
                     self.apply_shade_action(act)
                 }
-                QsMessage::OpenWallpapers => {
-                    // Phase 4 BottomMorphShade will open WallpaperPicker here; random next for now or toast
-                    self.core.dispatch(CoreCommand::WallpaperRandom);
-                    self.close_shade()
-                }
+                QsMessage::OpenWallpapers => self.open_or_toggle_bottom_shade(
+                    BottomShadeKind::Wallpapers,
+                    self.shade.output_key,
+                    true,
+                ),
                 QsMessage::OpenSettings => {
                     self.core.dispatch(CoreCommand::PresentSettingsWindow);
                     self.close_shade()
@@ -1668,10 +2531,11 @@ impl ShellApp {
                     self.core.dispatch(CoreCommand::SessionLock);
                     self.close_shade()
                 }
-                QsMessage::OpenPowerSession => {
-                    // Phase 4 BottomMorphShade will host SessionOverlay
-                    self.close_shade()
-                }
+                QsMessage::OpenPowerSession => self.open_or_toggle_bottom_shade(
+                    BottomShadeKind::Session,
+                    self.shade.output_key,
+                    true,
+                ),
                 QsMessage::SetBrightness(v) => {
                     self.core.dispatch(CoreCommand::SetBacklight(v as f64));
                     Task::none()
@@ -1956,6 +2820,355 @@ impl ShellApp {
         }
     }
 
+    fn pick_emoji(&mut self, ch: String) -> Task<Message> {
+        if ch.is_empty() {
+            return Task::none();
+        }
+        self.core.emoji.record_recent(&ch);
+        self.emoji_popup.last_picked_ch = ch.clone();
+        self.emoji_popup.session_buffer.push_str(&ch);
+        self.emoji_popup.badge_until = Some(Instant::now() + Duration::from_millis(1200));
+        self.emoji_popup.refresh_results(&self.core.emoji);
+
+        if self.emoji_popup.results.has_wtype {
+            // Yield keyboard focus briefly so `wtype` pastes into the underlying app cleanly
+            expd_core::emoji::prepare_paste(&ch, &self.core.clipboard);
+            expd_core::emoji::type_emoji(&ch, &self.core.clipboard);
+            self.emoji_popup.focus_restore_at = Some(Instant::now() + Duration::from_millis(85));
+            if let Some(id) = self.emoji_popup.surface_id {
+                return PlatformSurface::set_keyboard_focus(id, KeyboardFocus::None);
+            }
+        } else {
+            self.core.dispatch(CoreCommand::ClipboardCopyText(
+                self.emoji_popup.session_buffer.clone(),
+            ));
+        }
+        Task::none()
+    }
+
+    fn handle_bottom_shade_message(&mut self, msg: BottomShadeMessage) -> Task<Message> {
+        match msg {
+            BottomShadeMessage::SurfaceConfigured => {
+                self.bottom_shade.on_surface_configured();
+                if self.bottom_shade.active == Some(BottomShadeKind::Launcher) {
+                    return iced::widget::operation::focus(launcher_search_id());
+                }
+                Task::none()
+            }
+            BottomShadeMessage::BackdropClicked => self.close_bottom_shade(),
+
+            BottomShadeMessage::Session(SessionOverlayMessage::Run(action)) => {
+                let close = self.close_bottom_shade();
+                match action {
+                    SessionAction::Lock => self.core.dispatch(CoreCommand::SessionLock),
+                    SessionAction::Suspend => self.core.dispatch(CoreCommand::SessionSuspend),
+                    SessionAction::Reboot => self.core.dispatch(CoreCommand::SessionReboot),
+                    SessionAction::PowerOff => self.core.dispatch(CoreCommand::SessionPoweroff),
+                }
+                close
+            }
+
+            BottomShadeMessage::Wallpapers(wmsg) => match wmsg {
+                WallpaperPickerMessage::Apply(path) => {
+                    self.core.dispatch(CoreCommand::WallpaperApply(path));
+                    Task::none()
+                }
+                WallpaperPickerMessage::ToggleAnimate => {
+                    self.core.dispatch(CoreCommand::WallpaperToggleAnimate);
+                    Task::none()
+                }
+                WallpaperPickerMessage::ToggleAutoRotate => {
+                    self.core.dispatch(CoreCommand::WallpaperToggleAutoRotate);
+                    Task::none()
+                }
+                WallpaperPickerMessage::Random => {
+                    self.core.dispatch(CoreCommand::WallpaperRandom);
+                    Task::none()
+                }
+                WallpaperPickerMessage::Refresh => {
+                    self.core.dispatch(CoreCommand::WallpaperRefresh);
+                    self.queue_wallpaper_thumb_batch(8)
+                }
+            },
+
+            BottomShadeMessage::Launcher(lmsg) => match lmsg {
+                LauncherMessage::QueryChanged(q) => {
+                    self.bottom_shade.launcher.query = q;
+                    let trimmed = self.bottom_shade.launcher.trimmed_query().to_string();
+                    if !trimmed.is_empty() && !trimmed.starts_with('>') && !trimmed.starts_with('?')
+                    {
+                        self.core
+                            .dispatch(CoreCommand::LauncherEvalBangOrMath(trimmed));
+                    } else {
+                        self.bottom_shade.launcher.eval_query.clear();
+                        self.bottom_shade.launcher.eval_result = None;
+                    }
+                    self.bottom_shade
+                        .launcher
+                        .rebuild_search(&self.apps, &self.cfg);
+                    Task::none()
+                }
+                LauncherMessage::ClearQuery => {
+                    self.bottom_shade.launcher.query.clear();
+                    self.bottom_shade.launcher.eval_query.clear();
+                    self.bottom_shade.launcher.eval_result = None;
+                    self.bottom_shade.launcher.search_items.clear();
+                    self.bottom_shade.launcher.selected_idx = 0;
+                    iced::widget::operation::focus(launcher_search_id())
+                }
+                LauncherMessage::SelectCategory(cat) => {
+                    self.bottom_shade.launcher.active_category = cat;
+                    self.bottom_shade.launcher.selected_idx = 0;
+                    self.bottom_shade
+                        .launcher
+                        .rebuild_browse(&self.apps, &self.cfg);
+                    iced::widget::operation::focus(launcher_search_id())
+                }
+                LauncherMessage::HoverIndex(idx) => {
+                    self.bottom_shade.launcher.selected_idx = idx;
+                    Task::none()
+                }
+                LauncherMessage::ActivateIndex { index, shift } => {
+                    self.bottom_shade.launcher.selected_idx = index;
+                    self.execute_launcher_selected(shift)
+                }
+                LauncherMessage::ActivateSelected { shift } => {
+                    self.execute_launcher_selected(shift)
+                }
+                LauncherMessage::AppRightClicked {
+                    app_id,
+                    pinned,
+                    anchor_x,
+                } => {
+                    let out = self.bottom_shade.output_key;
+                    self.open_dock_app_menu(app_id, pinned, Vec::new(), anchor_x, out)
+                }
+                LauncherMessage::QuickCommand(cid) => self.execute_launcher_system_command(&cid),
+                LauncherMessage::Noop => Task::none(),
+            },
+        }
+    }
+
+    fn execute_launcher_selected(&mut self, shift_held: bool) -> Task<Message> {
+        let Some(row) = self.bottom_shade.launcher.selected_row().cloned() else {
+            return Task::none();
+        };
+        match row.kind {
+            LauncherRowKind::App => {
+                let close = self.close_bottom_shade();
+                self.core.dispatch(CoreCommand::LauncherLaunch {
+                    app_id: row.item_id,
+                    desktop_path: None,
+                });
+                close
+            }
+            LauncherRowKind::Shell => {
+                if row.value.is_empty() {
+                    return Task::none();
+                }
+                let close = self.close_bottom_shade();
+                if shift_held {
+                    self.core
+                        .dispatch(CoreCommand::LauncherRunTerminal(row.value));
+                } else {
+                    self.core.dispatch(CoreCommand::LauncherRunShell(row.value));
+                }
+                close
+            }
+            LauncherRowKind::Url => {
+                if row.url.is_empty() {
+                    return Task::none();
+                }
+                let close = self.close_bottom_shade();
+                self.core.dispatch(CoreCommand::LauncherOpenUrl(row.url));
+                close
+            }
+            LauncherRowKind::BangSuggest => {
+                self.bottom_shade.launcher.query = row.value.clone();
+                self.core
+                    .dispatch(CoreCommand::LauncherEvalBangOrMath(row.value));
+                self.bottom_shade
+                    .launcher
+                    .rebuild_search(&self.apps, &self.cfg);
+                iced::widget::operation::focus(launcher_search_id())
+            }
+            LauncherRowKind::Calc => {
+                if row.value.is_empty() {
+                    return Task::none();
+                }
+                self.core
+                    .dispatch(CoreCommand::ClipboardCopyText(row.value));
+                self.close_bottom_shade()
+            }
+            LauncherRowKind::Cmd => self.execute_launcher_system_command(&row.item_id),
+        }
+    }
+
+    fn execute_launcher_system_command(&mut self, cid: &str) -> Task<Message> {
+        match cid {
+            "cmd:settings" => {
+                self.core.dispatch(CoreCommand::PresentSettingsWindow);
+                self.close_bottom_shade()
+            }
+            "cmd:wallpapers" => self.open_or_toggle_bottom_shade(
+                BottomShadeKind::Wallpapers,
+                self.bottom_shade.output_key,
+                true,
+            ),
+            "cmd:session" => self.open_or_toggle_bottom_shade(
+                BottomShadeKind::Session,
+                self.bottom_shade.output_key,
+                true,
+            ),
+            "cmd:qs" => self.open_or_toggle_shade(
+                ShadeKind::QuickSettings,
+                None,
+                None,
+                self.bottom_shade.output_key,
+                true,
+            ),
+            "cmd:notifications" => self.open_or_toggle_shade(
+                ShadeKind::Notifications,
+                None,
+                None,
+                self.bottom_shade.output_key,
+                true,
+            ),
+            "cmd:media" => self.open_or_toggle_shade(
+                ShadeKind::Media,
+                None,
+                None,
+                self.bottom_shade.output_key,
+                true,
+            ),
+            "cmd:calendar" => self.open_or_toggle_shade(
+                ShadeKind::Calendar,
+                None,
+                None,
+                self.bottom_shade.output_key,
+                true,
+            ),
+            "cmd:dnd" => {
+                self.core.dispatch(CoreCommand::ToggleDnd);
+                self.close_bottom_shade()
+            }
+            "cmd:dock" => {
+                let next = match self.cfg.dock.mode.as_str() {
+                    "popup" => "always",
+                    "always" => "off",
+                    _ => "popup",
+                };
+                self.core.dispatch(CoreCommand::DockSetMode(next.into()));
+                self.close_bottom_shade()
+            }
+            "cmd:lock" => {
+                self.core.dispatch(CoreCommand::SessionLock);
+                self.close_bottom_shade()
+            }
+            "cmd:suspend" => {
+                self.core.dispatch(CoreCommand::SessionSuspend);
+                self.close_bottom_shade()
+            }
+            "cmd:reboot" => {
+                self.core.dispatch(CoreCommand::SessionReboot);
+                self.close_bottom_shade()
+            }
+            "cmd:poweroff" => {
+                self.core.dispatch(CoreCommand::SessionPoweroff);
+                self.close_bottom_shade()
+            }
+            _ => self.close_bottom_shade(),
+        }
+    }
+
+    fn handle_overlay_key(
+        &mut self,
+        key: iced::keyboard::Key,
+        modifiers: iced::keyboard::Modifiers,
+    ) -> Task<Message> {
+        use iced::keyboard::{Key, key::Named};
+
+        if self.bottom_shade.is_open() {
+            match self.bottom_shade.active {
+                Some(BottomShadeKind::Session) => {
+                    if let Key::Character(ref ch) = key {
+                        let s = ch.to_ascii_lowercase();
+                        let act = match s.as_str() {
+                            "1" | "l" => Some(SessionAction::Lock),
+                            "2" | "s" => Some(SessionAction::Suspend),
+                            "3" | "r" => Some(SessionAction::Reboot),
+                            "4" | "p" => Some(SessionAction::PowerOff),
+                            _ => None,
+                        };
+                        if let Some(a) = act {
+                            return self.handle_bottom_shade_message(BottomShadeMessage::Session(
+                                SessionOverlayMessage::Run(a),
+                            ));
+                        }
+                    }
+                }
+                Some(BottomShadeKind::Launcher) => match key {
+                    Key::Named(Named::ArrowDown) => {
+                        self.bottom_shade.launcher.move_selection_vertical(1);
+                    }
+                    Key::Named(Named::ArrowUp) => {
+                        self.bottom_shade.launcher.move_selection_vertical(-1);
+                    }
+                    Key::Named(Named::ArrowRight)
+                        if self.bottom_shade.launcher.query.is_empty() =>
+                    {
+                        self.bottom_shade.launcher.move_selection_horizontal(1);
+                    }
+                    Key::Named(Named::ArrowLeft)
+                        if self.bottom_shade.launcher.query.is_empty() =>
+                    {
+                        self.bottom_shade.launcher.move_selection_horizontal(-1);
+                    }
+                    Key::Named(Named::Tab) if !self.bottom_shade.launcher.is_search_mode() => {
+                        self.bottom_shade.launcher.list_view_mode =
+                            !self.bottom_shade.launcher.list_view_mode;
+                    }
+                    Key::Named(Named::Enter) if modifiers.shift() => {
+                        return self.execute_launcher_selected(true);
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+            return Task::none();
+        }
+
+        if self.clipboard_popup.is_open() {
+            match key {
+                Key::Named(Named::ArrowDown) => {
+                    self.clipboard_popup
+                        .move_selection(1, &self.clipboard_entries);
+                }
+                Key::Named(Named::ArrowUp) => {
+                    self.clipboard_popup
+                        .move_selection(-1, &self.clipboard_entries);
+                }
+                _ => {}
+            }
+            return Task::none();
+        }
+
+        if self.emoji_popup.is_open() {
+            match key {
+                Key::Named(Named::ArrowDown) => self.emoji_popup.move_selection_vertical(1),
+                Key::Named(Named::ArrowUp) => self.emoji_popup.move_selection_vertical(-1),
+                Key::Named(Named::ArrowRight) if self.emoji_popup.query.is_empty() => {
+                    self.emoji_popup.move_selection_horizontal(1);
+                }
+                Key::Named(Named::ArrowLeft) if self.emoji_popup.query.is_empty() => {
+                    self.emoji_popup.move_selection_horizontal(-1);
+                }
+                _ => {}
+            }
+        }
+        Task::none()
+    }
+
     fn handle_ipc(&mut self, cmd: String) -> Task<Message> {
         info!("shell: IPC command '{cmd}'");
         let parts: Vec<&str> = cmd.split_whitespace().collect();
@@ -1967,15 +3180,60 @@ impl ShellApp {
             }
             ["close"] => {
                 self.tooltip.hide(true);
-                self.close_shade()
+                let mut tasks = vec![self.close_shade(), self.close_bottom_shade()];
+                if self.context_menu.is_open() {
+                    let act = self.context_menu.close();
+                    tasks.push(self.apply_context_menu_action(act));
+                }
+                if self.clipboard_popup.is_open() {
+                    let act = self.clipboard_popup.close();
+                    tasks.push(self.apply_clipboard_action(act));
+                }
+                if self.emoji_popup.is_open() {
+                    let act = self.emoji_popup.close();
+                    tasks.push(self.apply_emoji_action(act));
+                }
+                Task::batch(tasks)
             }
             ["test-notification"] => {
                 self.core.dispatch(CoreCommand::SendTestNotification);
                 Task::none()
             }
+            ["launcher"] | ["toggle", "launcher"] => {
+                self.open_or_toggle_bottom_shade(BottomShadeKind::Launcher, None, false)
+            }
+            ["wallpapers"] | ["toggle", "wallpapers"] => {
+                self.open_or_toggle_bottom_shade(BottomShadeKind::Wallpapers, None, false)
+            }
+            ["session"] | ["toggle", "session"] => {
+                self.open_or_toggle_bottom_shade(BottomShadeKind::Session, None, false)
+            }
+            ["clipboard"] | ["toggle", "clipboard"] => self.toggle_clipboard_popup(),
+            ["emoji"] | ["toggle", "emoji"] => self.toggle_emoji_popup(),
+            ["dock"] | ["toggle", "dock"] => {
+                let next = match self.cfg.dock.mode.as_str() {
+                    "popup" => "always",
+                    "always" => "off",
+                    _ => "popup",
+                };
+                self.core.dispatch(CoreCommand::DockSetMode(next.into()));
+                Task::none()
+            }
+            ["dock-mode", mode] => {
+                self.core
+                    .dispatch(CoreCommand::DockSetMode((*mode).to_string()));
+                Task::none()
+            }
+            ["game-mode"] | ["gamemode"] | ["toggle", "game-mode"] | ["toggle", "gamemode"] => {
+                self.core.dispatch(CoreCommand::DockToggleGameMode);
+                Task::none()
+            }
             ["toggle", target] => {
                 if let Some(kind) = ShadeKind::from_name(target) {
                     return self.open_or_toggle_shade(kind, None, None, None, false);
+                }
+                if let Some(kind) = BottomShadeKind::from_name(target) {
+                    return self.open_or_toggle_bottom_shade(kind, None, false);
                 }
                 Task::none()
             }
@@ -2018,6 +3276,42 @@ impl ShellApp {
                 .context_menu
                 .view(ui_theme, &self.icon_cache, self.motion_scale())
                 .map(Message::ContextMenu);
+        }
+        if self.clipboard_popup.surface_id == Some(id) {
+            return clipboard::view(&self.clipboard_popup, &self.clipboard_entries, ui_theme)
+                .map(Message::ClipboardPopup);
+        }
+        if self.emoji_popup.surface_id == Some(id) {
+            return emoji::view(&self.emoji_popup, ui_theme).map(Message::EmojiPopup);
+        }
+        if self.bottom_shade.surface_id == Some(id) {
+            let ctx = BottomShadeContext {
+                state: &self.bottom_shade,
+                cfg: &self.cfg,
+                theme: ui_theme,
+                apps: &self.apps,
+                wallpaper: &self.wallpaper_state,
+                icon_cache: &self.icon_cache,
+                motion_scale: self.motion_scale(),
+            };
+            return bottom::view(&ctx).map(Message::BottomShade);
+        }
+        for (&out_key, inst) in &self.docks {
+            if inst.surface_id == id {
+                let ctx = DockContext {
+                    output_key: out_key,
+                    inst,
+                    shared: &self.dock_shared,
+                    cfg: &self.cfg,
+                    theme: ui_theme,
+                    compositor: &self.compositor,
+                    apps: &self.apps,
+                    icon_cache: &self.icon_cache,
+                    side_by_side: self.core.side_by_side,
+                    motion_scale: self.motion_scale(),
+                };
+                return dock::view(&ctx).map(Message::Dock);
+            }
         }
         if self.shade.surface_id == Some(id) {
             let ctx = TopShadeContext {
@@ -2115,6 +3409,7 @@ impl ShellApp {
             Subscription::run_with(CoreSub(13, Arc::clone(c)), tray_stream),
             Subscription::run_with(CoreSub(18, Arc::clone(c)), calendar_stream),
             Subscription::run_with(CoreSub(14, Arc::clone(c)), apps_stream),
+            Subscription::run_with(CoreSub(19, Arc::clone(c)), clipboard_stream),
             Subscription::run_with(CoreSub(15, Arc::clone(c)), memory_stream),
             Subscription::run_with(CoreSub(16, Arc::clone(c)), signal_stream),
             Subscription::run_with(
@@ -2124,20 +3419,30 @@ impl ShellApp {
             window::open_events().map(Message::WindowOpened),
         ];
 
-        if self.shade.is_open() || self.context_menu.is_open() {
+        if self.shade.is_open()
+            || self.context_menu.is_open()
+            || self.bottom_shade.is_open()
+            || self.clipboard_popup.is_open()
+            || self.emoji_popup.is_open()
+        {
             subs.push(iced::event::listen_with(|ev, _status, _id| match ev {
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                     ..
                 }) => Some(Message::EscapePressed),
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key, modifiers, ..
+                }) => Some(Message::KeyPressed { key, modifiers }),
                 _ => None,
             }));
         }
 
-        // Wake overlay timer ONLY while an OSD, toast, or tooltip deadline is pending.
+        // Wake overlay timer ONLY while an OSD, toast, tooltip, dock hide grace, or emoji timer is pending.
         if self.osd.hide_deadline().is_some()
             || self.toasts.next_deadline().is_some()
             || self.tooltip.has_pending_timer()
+            || self.emoji_popup.has_pending_timer()
+            || self.docks.values().any(DockInstanceState::has_pending_timer)
         {
             subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::OverlayTimerTick));
         }
@@ -2181,6 +3486,54 @@ fn open_topbar_task(
         },
         keyboard: KeyboardFocus::None,
         input_zones: None,
+    })
+}
+
+fn open_dock_task(
+    id: window::Id,
+    output: OutputTarget,
+    cfg: &ShellConfig,
+    side_by_side: bool,
+    suppressed: bool,
+    zone: Option<InputRect>,
+) -> Task<Message> {
+    let is_popup = cfg.dock.mode == "popup";
+    let h = if is_popup {
+        DOCK_POPUP_SURFACE_H
+    } else {
+        DOCK_ALWAYS_SURFACE_H
+    };
+    let exclusive = if !side_by_side && cfg.dock.mode == "always" && !suppressed {
+        DOCK_ALWAYS_SURFACE_H as i32
+    } else {
+        -1
+    };
+    let input_zones = zone.map(|r| {
+        if r.width <= 0 || r.height <= 0 {
+            Vec::new()
+        } else {
+            vec![r]
+        }
+    });
+    PlatformSurface::open_layer(LayerSurfaceSpec {
+        id,
+        namespace: "expd-dock".into(),
+        layer: SurfaceLayer::Overlay,
+        output,
+        anchors: EdgeAnchors {
+            top: false,
+            bottom: true,
+            left: true,
+            right: true,
+        },
+        size: Some((None, Some(h))),
+        exclusive_zone: exclusive,
+        margins: SurfaceMargins {
+            bottom: if side_by_side { 34 } else { 0 },
+            ..Default::default()
+        },
+        keyboard: KeyboardFocus::None,
+        input_zones,
     })
 }
 
@@ -2249,6 +3602,7 @@ watch_stream!(dnd_stream, dnd, Message::DndUpdated);
 watch_stream!(tray_stream, tray, Message::TrayUpdated);
 watch_stream!(calendar_stream, calendar, Message::CalendarUpdated);
 watch_stream!(apps_stream, apps, Message::AppsUpdated);
+watch_stream!(clipboard_stream, clipboard, Message::ClipboardUpdated);
 watch_stream!(memory_stream, memory, Message::MemoryUpdated);
 
 fn signal_stream(sub: &CoreSub) -> impl iced::futures::Stream<Item = Message> + use<> {
