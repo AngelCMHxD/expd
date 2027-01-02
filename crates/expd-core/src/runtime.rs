@@ -206,6 +206,7 @@ pub enum CoreCommand {
     DockActivateApp { app_id: String, exec: Option<String> },
     DockPinAppAt { app_id: String, index: usize },
     DockUnpinApp(String),
+    DockSetMode(String),
     DockToggleGameMode,
     LauncherLaunch { app_id: String, desktop_path: Option<String> },
     LauncherRunShell(String),
@@ -841,6 +842,14 @@ impl CoreRuntime {
                         .pinned_apps
                         .retain(|p| !p.eq_ignore_ascii_case(&app_id));
                 });
+            }
+            CoreCommand::DockSetMode(mode) => {
+                let norm = match mode.trim().to_ascii_lowercase().as_str() {
+                    "always" => "always",
+                    "off" => "off",
+                    _ => "popup",
+                };
+                self.mutate_config(|c| c.dock.mode = norm.to_string());
             }
             CoreCommand::DockToggleGameMode => {
                 self.mutate_config(|c| c.dock.game_mode = !c.dock.game_mode);
