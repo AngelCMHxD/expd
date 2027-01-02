@@ -5268,26 +5268,20 @@ fn es_core_dispatch_inner(
             }
         }
         "qs.saveLayout" => {
-            const KNOWN: [&str; 12] = [
-                "wifi",
-                "bluetooth",
-                "mic",
-                "theme",
-                "nightlight",
-                "dnd",
-                "ppd",
-                "audio",
-                "visualizer",
-                "sounds",
-                "gamemode",
-                "screenshot",
-            ];
+            let is_valid_tile = |id: &str| {
+                plugins::parse_slot_ref(id).is_some()
+                    || (!id.is_empty()
+                        && id.len() <= 64
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'))
+            };
             if let Ok(mut c) = core.cfg.lock() {
                 if let Some(arr) = payload.get("tiles").and_then(Value::as_array) {
                     let mut next = Vec::new();
                     for item in arr {
                         if let Some(id) = item.as_str()
-                            && (KNOWN.contains(&id) || plugins::parse_slot_ref(id).is_some())
+                            && is_valid_tile(id)
                             && !next.iter().any(|s: &String| s == id)
                         {
                             next.push(id.to_string());
@@ -5299,7 +5293,7 @@ fn es_core_dispatch_inner(
                 }
                 if let Some(obj) = payload.get("spans").and_then(Value::as_object) {
                     for (k, v) in obj {
-                        if (KNOWN.contains(&k.as_str()) || plugins::parse_slot_ref(k).is_some())
+                        if is_valid_tile(k.as_str())
                             && let Some(sp) = v.as_u64()
                         {
                             c.bar

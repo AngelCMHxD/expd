@@ -152,9 +152,9 @@ Item {
     }
 
     function persist() {
-        Core.dispatch("qs.saveLayout", {
-            tiles: activeTiles,
-            spans: tileSpans
+        Core.dispatch("config.set", {
+            qsTiles: activeTiles,
+            qsTileSpans: tileSpans
         });
     }
 
