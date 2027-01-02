@@ -26,7 +26,10 @@ use expd_ui::widgets::MarqueeText;
 use iced::gradient::Linear;
 use iced::widget::canvas::{self, Canvas, Geometry, Path};
 use iced::widget::{Space, container, image, mouse_area, row, stack, svg, text};
-use iced::{Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
+use iced::{
+    Alignment, Background, Border, Color, Element, Event, Length, Point, Rectangle, Renderer,
+    Shadow, Size, Theme, Transformation, mouse,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -64,6 +67,38 @@ pub enum TopBarMessage {
     TrayExit(String),
 }
 
+/// Per-window spring animation state inside an active workspace pill (glide on reorder,
+/// pop-in on open, shrink-out on close — matching `v2.1.0` `TopBarCenterPill.qml`).
+#[derive(Debug, Clone)]
+pub struct WsWindowAnim {
+    pub id: String,
+    pub app_id: String,
+    pub pid: u32,
+    pub x: Spring,
+    pub scale: Spring,
+    pub opacity: Spring,
+    pub exiting: bool,
+}
+
+impl WsWindowAnim {
+    fn is_animating(&self) -> bool {
+        self.exiting
+            || !self.x.is_settled()
+            || !self.scale.is_settled()
+            || !self.opacity.is_settled()
+    }
+}
+
+/// Recently removed workspace dot kept mounted until its shrink spring reaches `0px`.
+#[derive(Debug, Clone)]
+pub struct ExitingWsDot {
+    pub id: String,
+    pub index: i32,
+    pub output: String,
+    pub w: Spring,
+    pub h: Spring,
+}
+
 /// Live spring animation state for `TopBar` elements (0% idle CPU when settled).
 pub struct TopBarAnimState {
     pub bat_fill: Spring,
@@ -71,10 +106,16 @@ pub struct TopBarAnimState {
     pub media_viz_opacity: Spring,
     /// Per-workspace smooth morph progress (`0.0` dot -> `1.0` active pill).
     ws_morph: HashMap<String, Spring>,
-    /// Per-workspace smooth pill width in pixels (`6`/`8` dot -> `max(26, content+10)`).
+    /// Per-workspace smooth pill width in pixels (`0` -> `6`/`8` dot -> `max(26, content+10)`).
     ws_width: HashMap<String, Spring>,
-    /// Per-workspace smooth pill height in pixels (`6`/`8` dot -> `22`).
+    /// Per-workspace smooth pill height in pixels (`0` -> `6`/`8` dot -> `22`).
     ws_height: HashMap<String, Spring>,
+    /// Last known `(index, output)` per workspace ID so removed workspaces shrink out in-place.
+    ws_meta: HashMap<String, (i32, String)>,
+    /// Workspaces currently shrinking out after removal.
+    ws_exiting: Vec<ExitingWsDot>,
+    /// Per-workspace animated window icon slots (reorder glide + open/close pop).
+    ws_windows: HashMap<String, Vec<WsWindowAnim>>,
     /// Smooth outer workspace-container edge padding (`2.0` when edge pill active <-> `9.0`).
     ws_pad_left: Spring,
     ws_pad_right: Spring,
@@ -100,6 +141,9 @@ impl Default for TopBarAnimState {
             ws_morph: HashMap::new(),
             ws_width: HashMap::new(),
             ws_height: HashMap::new(),
+            ws_meta: HashMap::new(),
+            ws_exiting: Vec::new(),
+            ws_windows: HashMap::new(),
             ws_pad_left: Spring::new(9.0, SPATIAL_DEFAULT),
             ws_pad_right: Spring::new(9.0, SPATIAL_DEFAULT),
             sp_morph: HashMap::new(),
@@ -195,9 +239,13 @@ impl TopBarAnimState {
         }
 
         // Sync workspace morph, pixel width/height & gliding window focus halo springs.
+        let had_any_ws = !self.ws_width.is_empty();
         let mut live_ids = std::collections::HashSet::with_capacity(compositor.workspaces.len());
         for ws in &compositor.workspaces {
             live_ids.insert(ws.id.clone());
+            self.ws_exiting.retain(|e| e.id != ws.id);
+            self.ws_meta
+                .insert(ws.id.clone(), (ws.index, ws.output.clone()));
             let is_active = ws.active || ws.focused;
             let target_t = if is_active { 1.0 } else { 0.0 };
             let wins = compositor.windows_in_workspace(&ws.id);
@@ -213,9 +261,11 @@ impl TopBarAnimState {
             let target_w = if is_active { active_w } else { dot_sz };
             let target_h = if is_active { 22.0 } else { dot_sz };
 
-            let init_t = if snap_initial { target_t } else { 0.0 };
-            let init_w = if snap_initial { target_w } else { dot_sz };
-            let init_h = if snap_initial { target_h } else { dot_sz };
+            // Brand-new workspaces appearing dynamically pop in from `0×0`!
+            let instant_spawn = snap_initial || !had_any_ws;
+            let init_t = if instant_spawn { target_t } else { 0.0 };
+            let init_w = if instant_spawn { target_w } else { 0.0 };
+            let init_h = if instant_spawn { target_h } else { 0.0 };
 
             let entry = self
                 .ws_morph
@@ -229,7 +279,7 @@ impl TopBarAnimState {
                 .ws_height
                 .entry(ws.id.clone())
                 .or_insert_with(|| Spring::new(init_h, SPATIAL_DEFAULT));
-            if snap_initial {
+            if instant_spawn {
                 entry.snap(target_t);
                 w_entry.snap(target_w);
                 h_entry.snap(target_h);
@@ -253,10 +303,101 @@ impl TopBarAnimState {
                     }
                 }
             }
+
+            // Sync per-window reorder glide + open/close pop springs.
+            let was_tracked = self.ws_windows.contains_key(&ws.id);
+            let slot_list = self.ws_windows.entry(ws.id.clone()).or_default();
+            let shown: Vec<_> = wins.iter().take(6).collect();
+            let live_win_ids: std::collections::HashSet<&str> =
+                shown.iter().map(|w| w.id.as_str()).collect();
+
+            if snap_initial || !is_active {
+                slot_list.retain(|s| live_win_ids.contains(s.id.as_str()));
+            } else {
+                for slot in slot_list.iter_mut() {
+                    if !live_win_ids.contains(slot.id.as_str()) && !slot.exiting {
+                        slot.exiting = true;
+                        slot.scale.set_target(0.35);
+                        slot.opacity.set_target(0.0);
+                    }
+                }
+            }
+
+            for (idx, w) in shown.iter().enumerate() {
+                let target_x = idx as f32 * 22.0;
+                if let Some(existing) = slot_list.iter_mut().find(|s| s.id == w.id) {
+                    existing.app_id = w.app_id.clone();
+                    existing.pid = w.pid;
+                    existing.exiting = false;
+                    if snap_initial || !is_active {
+                        existing.x.snap(target_x);
+                        existing.scale.snap(1.0);
+                        existing.opacity.snap(1.0);
+                    } else {
+                        existing.x.set_target(target_x);
+                        existing.scale.set_target(1.0);
+                        existing.opacity.set_target(1.0);
+                    }
+                } else {
+                    let instant = snap_initial || !was_tracked || !is_active;
+                    let mut sc =
+                        Spring::new_normalized(if instant { 1.0 } else { 0.4 }, SPATIAL_DEFAULT);
+                    let mut op =
+                        Spring::new_normalized(if instant { 1.0 } else { 0.0 }, EFFECTS_FAST);
+                    if !instant {
+                        sc.set_target(1.0);
+                        op.set_target(1.0);
+                    }
+                    slot_list.push(WsWindowAnim {
+                        id: w.id.clone(),
+                        app_id: w.app_id.clone(),
+                        pid: w.pid,
+                        x: Spring::new(target_x, SPATIAL_DEFAULT),
+                        scale: sc,
+                        opacity: op,
+                        exiting: false,
+                    });
+                }
+            }
+        }
+        if !snap_initial {
+            for (old_id, (idx, out)) in &self.ws_meta {
+                if !live_ids.contains(old_id)
+                    && !self.ws_exiting.iter().any(|e| &e.id == old_id)
+                {
+                    let cur_w = self
+                        .ws_width
+                        .get(old_id)
+                        .map(|s| s.value())
+                        .unwrap_or(6.0);
+                    let cur_h = self
+                        .ws_height
+                        .get(old_id)
+                        .map(|s| s.value())
+                        .unwrap_or(6.0);
+                    if cur_w > 0.5 || cur_h > 0.5 {
+                        let mut sw = Spring::new(cur_w, SPATIAL_DEFAULT);
+                        let mut sh = Spring::new(cur_h, SPATIAL_DEFAULT);
+                        sw.set_target(0.0);
+                        sh.set_target(0.0);
+                        self.ws_exiting.push(ExitingWsDot {
+                            id: old_id.clone(),
+                            index: *idx,
+                            output: out.clone(),
+                            w: sw,
+                            h: sh,
+                        });
+                    }
+                }
+            }
+        } else {
+            self.ws_exiting.clear();
         }
         self.ws_morph.retain(|k, _| live_ids.contains(k));
         self.ws_width.retain(|k, _| live_ids.contains(k));
         self.ws_height.retain(|k, _| live_ids.contains(k));
+        self.ws_meta.retain(|k, _| live_ids.contains(k));
+        self.ws_windows.retain(|k, _| live_ids.contains(k));
         self.focus_halo_x.retain(|k, _| live_ids.contains(k));
 
         // Sync scratchpad pill morph & pixel-width springs (exact v2.1.0 TopBarCenterPill parity).
@@ -317,6 +458,11 @@ impl TopBarAnimState {
             || self.ws_morph.values().any(|s| !s.is_settled())
             || self.ws_width.values().any(|s| !s.is_settled())
             || self.ws_height.values().any(|s| !s.is_settled())
+            || !self.ws_exiting.is_empty()
+            || self
+                .ws_windows
+                .values()
+                .any(|list| list.iter().any(WsWindowAnim::is_animating))
             || self.sp_morph.values().any(|s| !s.is_settled())
             || self.sp_width.values().any(|s| !s.is_settled())
             || self.focus_halo_x.values().any(|s| !s.is_settled())
@@ -339,6 +485,12 @@ impl TopBarAnimState {
         for s in self.ws_height.values_mut() {
             s.step(dt, scale);
         }
+        for ex in &mut self.ws_exiting {
+            ex.w.step(dt, scale);
+            ex.h.step(dt, scale);
+        }
+        self.ws_exiting
+            .retain(|ex| ex.w.value() > 0.35 || ex.h.value() > 0.35);
         for s in self.sp_morph.values_mut() {
             s.step(dt, scale);
         }
@@ -347,6 +499,18 @@ impl TopBarAnimState {
         }
         for s in self.focus_halo_x.values_mut() {
             s.step(dt, scale);
+        }
+        for list in self.ws_windows.values_mut() {
+            for slot in list.iter_mut() {
+                slot.x.step(dt, scale);
+                slot.scale.step(dt, scale);
+                slot.opacity.step(dt, scale);
+            }
+            list.retain(|s| {
+                !s.exiting
+                    || (s.opacity.value() > 0.02
+                        && !(s.opacity.is_settled() && s.scale.is_settled()))
+            });
         }
         for s in self.pill_hover.values_mut() {
             s.step(dt, scale);
@@ -373,14 +537,23 @@ impl TopBarAnimState {
         let w = self
             .ws_width
             .get(ws_id)
-            .map(|s| s.value().max(4.0))
+            .map(|s| s.value().max(0.0))
             .unwrap_or(fallback_w);
         let h = self
             .ws_height
             .get(ws_id)
-            .map(|s| s.value().max(4.0))
+            .map(|s| s.value().max(0.0))
             .unwrap_or(fallback_h);
         (w, h)
+    }
+
+    pub fn ws_exiting_for_output<'a>(
+        &'a self,
+        output_name: &'a str,
+    ) -> impl Iterator<Item = &'a ExitingWsDot> + 'a {
+        self.ws_exiting
+            .iter()
+            .filter(move |e| output_name.is_empty() || e.output.is_empty() || e.output == output_name)
     }
 
     pub fn sp_anim(&self, name: &str, visible: bool) -> (f32, f32) {
@@ -407,6 +580,13 @@ impl TopBarAnimState {
             self.ws_pad_left.value().clamp(1.0, 12.0),
             self.ws_pad_right.value().clamp(1.0, 12.0),
         )
+    }
+
+    pub fn ws_windows(&self, ws_id: &str) -> &[WsWindowAnim] {
+        self.ws_windows
+            .get(ws_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub fn halo_x(&self, ws_id: &str, fallback_idx: usize) -> f32 {
@@ -802,29 +982,203 @@ fn render_pss<'a>(ctx: &TopBarContext<'a>) -> Option<Element<'a, TopBarMessage>>
     )
 }
 
-/// Gliding circular `18x18` focus halo rendered behind the active workspace's window icons.
-struct FocusHaloProgram {
-    halo_x: f32,
-    color: Color,
+struct WsIconSlot<'a> {
+    win_id: String,
+    x: f32,
+    scale: f32,
+    exiting: bool,
+    child: Element<'a, TopBarMessage>,
 }
 
-impl<Message> canvas::Program<Message> for FocusHaloProgram {
-    type State = ();
+/// Custom animated row for active-workspace window icons:
+/// - Glides icons smoothly horizontally via per-window `x` springs on reorder/open/close
+/// - Pops new windows in (`scale 0.4 -> 1.0`) and shrinks closed windows out (`1.0 -> 0.35`)
+/// - Renders the gliding `18×18` focus halo behind the focused icon
+struct AnimatedWsWindowRow<'a> {
+    width: f32,
+    halo: Option<(f32, Color)>,
+    slots: Vec<WsIconSlot<'a>>,
+}
+
+impl<'a> iced::advanced::Widget<TopBarMessage, Theme, Renderer> for AnimatedWsWindowRow<'a> {
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        self.slots
+            .iter()
+            .map(|s| iced::advanced::widget::Tree::new(&s.child))
+            .collect()
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        if tree.children.len() != self.slots.len() {
+            tree.children = self.children();
+            return;
+        }
+        for (i, s) in self.slots.iter_mut().enumerate() {
+            tree.children[i].diff(&mut s.child);
+        }
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(self.width), Length::Fixed(22.0))
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &Renderer,
+        _limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        let ic_lim = iced::advanced::layout::Limits::new(Size::ZERO, Size::new(14.0, 14.0));
+        let mut nodes = Vec::with_capacity(self.slots.len());
+        for (i, s) in self.slots.iter_mut().enumerate() {
+            let mut n = s
+                .child
+                .as_widget_mut()
+                .layout(&mut tree.children[i], renderer, &ic_lim);
+            let sz = n.size();
+            n.move_to_mut(Point::new(
+                s.x + (18.0 - sz.width) * 0.5,
+                (22.0 - sz.height) * 0.5,
+            ));
+            nodes.push(n);
+        }
+        iced::advanced::layout::Node::with_children(Size::new(self.width, 22.0), nodes)
+    }
+
+    fn update(
+        &mut self,
+        _tree: &mut iced::advanced::widget::Tree,
+        event: &Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, TopBarMessage>,
+        _viewport: &Rectangle,
+    ) {
+        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event
+            && let Some(pos) = cursor.position()
+        {
+            let b = layout.bounds();
+            for s in &self.slots {
+                if s.exiting {
+                    continue;
+                }
+                let r = Rectangle {
+                    x: b.x + s.x,
+                    y: b.y + 2.0,
+                    width: 18.0,
+                    height: 18.0,
+                };
+                if r.contains(pos) {
+                    shell.publish(TopBarMessage::FocusWindow(s.win_id.clone()));
+                    shell.capture_event();
+                    return;
+                }
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        if let Some(pos) = cursor.position() {
+            let b = layout.bounds();
+            for s in &self.slots {
+                if s.exiting {
+                    continue;
+                }
+                let r = Rectangle {
+                    x: b.x + s.x,
+                    y: b.y + 2.0,
+                    width: 18.0,
+                    height: 18.0,
+                };
+                if r.contains(pos) {
+                    return mouse::Interaction::Pointer;
+                }
+            }
+        }
+        mouse::Interaction::default()
+    }
 
     fn draw(
         &self,
-        _state: &Self::State,
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let cy = bounds.height * 0.5;
-        let cx = self.halo_x + 9.0;
-        let circle = Path::circle(Point::new(cx, cy), 9.0);
-        frame.fill(&circle, self.color);
-        vec![frame.into_geometry()]
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+
+        let b = layout.bounds();
+
+        // 1. Gliding circular 18x18 focus halo behind the focused app icon
+        if let Some((hx, col)) = self.halo
+            && col.a > 0.005
+        {
+            renderer.fill_quad(
+                iced::advanced::renderer::Quad {
+                    bounds: Rectangle {
+                        x: b.x + hx,
+                        y: b.y + 2.0,
+                        width: 18.0,
+                        height: 18.0,
+                    },
+                    border: Border {
+                        radius: 9.0.into(),
+                        ..Default::default()
+                    },
+                    shadow: Shadow::default(),
+                    snap: true,
+                },
+                Background::Color(col),
+            );
+        }
+
+        // 2. Animated window icons (scaled around each icon's center!)
+        for (i, (slot, child_layout)) in self.slots.iter().zip(layout.children()).enumerate() {
+            let sc = slot.scale.clamp(0.0, 1.25);
+            if sc <= 0.02 {
+                continue;
+            }
+            if (sc - 1.0).abs() > 0.003 {
+                let cx = b.x + slot.x + 9.0;
+                let cy = b.y + 11.0;
+                let tx = Transformation::translate(cx, cy)
+                    * Transformation::scale(sc)
+                    * Transformation::translate(-cx, -cy);
+                renderer.with_transformation(tx, |renderer| {
+                    slot.child.as_widget().draw(
+                        &tree.children[i],
+                        renderer,
+                        theme,
+                        style,
+                        child_layout,
+                        cursor,
+                        viewport,
+                    );
+                });
+            } else {
+                slot.child.as_widget().draw(
+                    &tree.children[i],
+                    renderer,
+                    theme,
+                    style,
+                    child_layout,
+                    cursor,
+                    viewport,
+                );
+            }
+        }
     }
 }
 
@@ -849,7 +1203,7 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> 
     };
     let (pad_left, pad_right) = ctx.anim.ws_edge_pads();
 
-    let mut items = row![].spacing(6).align_y(Alignment::Center);
+    let mut items = row![].spacing(0).align_y(Alignment::Center);
 
     if ws_list.is_empty() {
         items = items.push(
@@ -863,7 +1217,57 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> 
             }),
         );
     } else {
-        for ws in ws_list {
+        enum WsSlotEntry<'b> {
+            Live(&'b expd_core::umbriel::Workspace),
+            Exiting(&'b ExitingWsDot),
+        }
+        let mut ordered: Vec<(i32, u8, WsSlotEntry<'_>)> = ws_list
+            .into_iter()
+            .map(|w| (w.index, 0, WsSlotEntry::Live(w)))
+            .collect();
+        for ex in ctx.anim.ws_exiting_for_output(ctx.output_name) {
+            let ew = ex.w.value().max(0.0);
+            let eh = ex.h.value().max(0.0);
+            if ew > 0.35 || eh > 0.35 {
+                ordered.push((ex.index, 1, WsSlotEntry::Exiting(ex)));
+            }
+        }
+        ordered.sort_by_key(|(idx, kind, _)| (*idx, *kind));
+
+        for (ws_pos, (_, _, entry)) in ordered.into_iter().enumerate() {
+            let ws = match entry {
+                WsSlotEntry::Live(w) => w,
+                WsSlotEntry::Exiting(ex) => {
+                    let ew = ex.w.value().max(0.0);
+                    let eh = ex.h.value().max(0.0);
+                    let op = (eh / 6.0).clamp(0.0, 1.0);
+                    if ws_pos > 0 {
+                        let gap = 6.0 * (ew / 6.0).clamp(0.0, 1.0);
+                        if gap > 0.05 {
+                            items = items.push(Space::new().width(Length::Fixed(gap)));
+                        }
+                    }
+                    let dot_col = with_alpha(c.on_surface_variant, 0.35 * op);
+                    items = items.push(
+                        container(
+                            container(Space::new())
+                                .width(Length::Fixed(ew))
+                                .height(Length::Fixed(eh))
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(dot_col)),
+                                    border: Border {
+                                        radius: 999.0.into(),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                }),
+                        )
+                        .height(Length::Fixed(26.0))
+                        .center_y(Length::Fixed(26.0)),
+                    );
+                    continue;
+                }
+            };
             let is_active = ws.active || ws.focused;
             let ws_index = ws.index;
             let ws_output = ws.output.clone();
@@ -891,11 +1295,16 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> 
             } else {
                 with_alpha(c.on_surface_variant, 0.35)
             };
-            let pill_bg = expd_ui::theme::lerp_color(inactive_col, c.primary_container, t);
+            let spawn_op = (pill_h / dot_sz.max(1.0)).clamp(0.0, 1.0);
+            let pill_bg = with_alpha(
+                expd_ui::theme::lerp_color(inactive_col, c.primary_container, t),
+                expd_ui::theme::lerp_color(inactive_col, c.primary_container, t).a * spawn_op,
+            );
 
+            let anim_slots = ctx.anim.ws_windows(&ws.id);
             let inner: Element<'a, TopBarMessage> = if t <= 0.12 && !is_active {
                 Space::new().width(Length::Fill).height(Length::Fill).into()
-            } else if shown_wins.is_empty() {
+            } else if shown_wins.is_empty() && anim_slots.is_empty() {
                 let lbl = if ws.name.is_empty() {
                     ws.index.to_string()
                 } else {
@@ -912,64 +1321,83 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> 
                 .into()
             } else {
                 let focused_idx = shown_wins.iter().position(|w| w.focused);
-                let total_w = (shown_wins.len() as f32) * 18.0
-                    + ((shown_wins.len().saturating_sub(1)) as f32) * 4.0;
+                let container_scale = 0.45 + 0.55 * t;
 
-                let mut icon_row = row![].spacing(4).align_y(Alignment::Center);
-                for win in &shown_wins {
-                    let wid = win.id.clone();
-                    let icon_key = ctx
-                        .apps
-                        .icon_for_window(&win.app_id, win.pid)
-                        .unwrap_or_else(|| win.app_id.clone());
-                    let fallback = ctx.apps.display_name_for_app_id(&win.app_id);
-                    let icon_el = render_small_app_icon(
-                        &icon_key,
-                        if fallback.is_empty() {
-                            &win.app_id
-                        } else {
-                            &fallback
-                        },
-                        14.0,
-                        false,
-                        ctx.theme,
-                        ctx.icon_cache,
-                    );
-                    icon_row = icon_row.push(
-                        mouse_area(
-                            container(icon_el)
-                                .width(Length::Fixed(18.0))
-                                .height(Length::Fixed(18.0))
-                                .center_x(Length::Fixed(18.0))
-                                .center_y(Length::Fixed(18.0)),
-                        )
-                        .on_press(TopBarMessage::FocusWindow(wid))
-                        .interaction(mouse::Interaction::Pointer),
-                    );
+                let mut slots: Vec<WsIconSlot<'a>> = Vec::with_capacity(anim_slots.len());
+                if !anim_slots.is_empty() {
+                    for s in anim_slots {
+                        let op = (s.opacity.value().clamp(0.0, 1.0) * t).clamp(0.0, 1.0);
+                        let icon_key = ctx
+                            .apps
+                            .icon_for_window(&s.app_id, s.pid)
+                            .unwrap_or_else(|| s.app_id.clone());
+                        let fallback = ctx.apps.display_name_for_app_id(&s.app_id);
+                        let faded_theme = ctx.theme.with_opacity(op);
+                        let icon_el = render_small_app_icon(
+                            &icon_key,
+                            if fallback.is_empty() {
+                                &s.app_id
+                            } else {
+                                &fallback
+                            },
+                            14.0,
+                            false,
+                            &faded_theme,
+                            ctx.icon_cache,
+                        );
+                        slots.push(WsIconSlot {
+                            win_id: s.id.clone(),
+                            x: s.x.value(),
+                            scale: s.scale.value() * container_scale,
+                            exiting: s.exiting,
+                            child: icon_el,
+                        });
+                    }
+                } else {
+                    for (idx, win) in shown_wins.iter().enumerate() {
+                        let icon_key = ctx
+                            .apps
+                            .icon_for_window(&win.app_id, win.pid)
+                            .unwrap_or_else(|| win.app_id.clone());
+                        let fallback = ctx.apps.display_name_for_app_id(&win.app_id);
+                        let icon_el = render_small_app_icon(
+                            &icon_key,
+                            if fallback.is_empty() {
+                                &win.app_id
+                            } else {
+                                &fallback
+                            },
+                            14.0,
+                            false,
+                            ctx.theme,
+                            ctx.icon_cache,
+                        );
+                        slots.push(WsIconSlot {
+                            win_id: win.id.clone(),
+                            x: idx as f32 * 22.0,
+                            scale: container_scale,
+                            exiting: false,
+                            child: icon_el,
+                        });
+                    }
                 }
 
-                let body: Element<'a, TopBarMessage> = if let Some(fidx) = focused_idx {
-                    let halo_x = ctx.anim.halo_x(&ws.id, fidx);
-                    stack![
-                        Canvas::new(FocusHaloProgram {
-                            halo_x,
-                            color: with_alpha(c.primary, 0.36 * t),
-                        })
-                        .width(Length::Fixed(total_w))
-                        .height(Length::Fixed(22.0)),
-                        container(icon_row)
-                            .height(Length::Fixed(22.0))
-                            .center_y(Length::Fixed(22.0)),
-                    ]
-                    .into()
-                } else {
-                    icon_row.into()
-                };
+                let halo = focused_idx.map(|fidx| {
+                    (
+                        ctx.anim.halo_x(&ws.id, fidx),
+                        with_alpha(c.primary, 0.36 * t),
+                    )
+                });
 
-                container(body)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                    .into()
+                let row_w = (pill_w - 10.0).max(18.0);
+                container(Element::new(AnimatedWsWindowRow {
+                    width: row_w,
+                    halo,
+                    slots,
+                }))
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into()
             };
 
             let pill_box = container(inner)
@@ -987,6 +1415,12 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> 
                     ..Default::default()
                 });
 
+            if ws_pos > 0 {
+                let gap = 6.0 * (pill_w / dot_sz.max(1.0)).clamp(0.0, 1.0);
+                if gap > 0.05 {
+                    items = items.push(Space::new().width(Length::Fixed(gap)));
+                }
+            }
             items = items.push(
                 mouse_area(
                     container(pill_box)
@@ -1003,6 +1437,7 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> 
     }
 
     if !pads.is_empty() {
+        items = items.push(Space::new().width(Length::Fixed(6.0)));
         items = items.push(
             container(Space::new().width(1.0).height(12.0)).style(move |_| container::Style {
                 background: Some(Background::Color(with_alpha(c.outline_variant, 0.7))),
@@ -1010,6 +1445,7 @@ fn render_workspaces<'a>(ctx: &TopBarContext<'a>) -> Element<'a, TopBarMessage> 
             }),
         );
         for sp in pads {
+            items = items.push(Space::new().width(Length::Fixed(6.0)));
             let sp_name = sp.name.clone();
             let display_name = capitalize_name(&sp.name);
             let icon_key = ctx
