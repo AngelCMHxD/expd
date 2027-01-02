@@ -95,35 +95,53 @@ fn resolve_icon_path(icon_key: &str, active_theme: &str) -> Option<PathBuf> {
     if lower != icon_key {
         names.push(lower);
     }
-    names.push("preferences-system".to_string());
-    names.push("applications-system".to_string());
 
     let mut themes = Vec::new();
     if !active_theme.is_empty() {
         themes.push(active_theme.to_string());
     }
-    themes.push("Adwaita".to_string());
-    themes.push("Papirus".to_string());
-    themes.push("breeze".to_string());
-    themes.push("hicolor".to_string());
+    for fallback in ["Adwaita", "Papirus", "breeze", "Pop", "hicolor"] {
+        if !themes.iter().any(|t| t.eq_ignore_ascii_case(fallback)) {
+            themes.push(fallback.to_string());
+        }
+    }
 
     let bases = expd_core::system_theme::icon_theme_search_dirs();
     let size_dirs = [
         "scalable/apps",
-        "scalable/categories",
-        "scalable/status",
+        "apps/scalable",
         "64x64/apps",
         "48x48/apps",
-        "32x32/apps",
         "128x128/apps",
         "256x256/apps",
+        "512x512/apps",
+        "1024x1024/apps",
+        "192x192/apps",
+        "96x96/apps",
+        "72x72/apps",
+        "32x32/apps",
+        "36x36/apps",
+        "24x24/apps",
+        "22x22/apps",
+        "16x16/apps",
+        "apps/64",
+        "apps/48",
+        "apps/128",
+        "apps/256",
+        "apps/512",
+        "apps/32",
+        "apps/64x64",
+        "apps/48x48",
+        "apps/32x32",
+        "scalable/categories",
+        "scalable/status",
         "symbolic/apps",
     ];
-    let exts = ["svg", "png", "webp"];
+    let exts = ["svg", "png", "webp", "xpm", "ico"];
 
     for name in &names {
-        for base in &bases {
-            for theme in &themes {
+        for theme in &themes {
+            for base in &bases {
                 let theme_root = base.join(theme);
                 if !theme_root.is_dir() {
                     continue;
@@ -139,12 +157,27 @@ fn resolve_icon_path(icon_key: &str, active_theme: &str) -> Option<PathBuf> {
                 }
             }
         }
-        // Fallback: `/usr/share/pixmaps`
-        let pixmaps = Path::new("/usr/share/pixmaps");
-        for ext in &exts {
-            let cand = pixmaps.join(format!("{name}.{ext}"));
-            if cand.is_file() {
-                return Some(cand);
+        // Loose icons directly inside icon roots or pixmaps dirs
+        for base in &bases {
+            for ext in &exts {
+                let cand = base.join(format!("{name}.{ext}"));
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+        let mut pixmap_dirs = vec![PathBuf::from("/usr/share/pixmaps")];
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+            pixmap_dirs.push(PathBuf::from(xdg).join("pixmaps"));
+        } else if let Some(home) = std::env::var_os("HOME") {
+            pixmap_dirs.push(PathBuf::from(home).join(".local/share/pixmaps"));
+        }
+        for pixmaps in &pixmap_dirs {
+            for ext in &exts {
+                let cand = pixmaps.join(format!("{name}.{ext}"));
+                if cand.is_file() {
+                    return Some(cand);
+                }
             }
         }
     }
