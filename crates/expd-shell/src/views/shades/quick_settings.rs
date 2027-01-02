@@ -16,7 +16,7 @@ use expd_core::power_profiles::PowerProfileState;
 use expd_core::runtime::MemoryStats;
 use expd_core::upower::BatteryState;
 use expd_ui::icons::{IconName, vector_icon};
-use expd_ui::motion::MotionScale;
+use expd_ui::motion::{MotionScale, Spring, SpringPreset};
 use expd_ui::theme::{ExpdTheme, with_alpha};
 use expd_ui::widgets::{
     TileEditorItem, a17_slider, available_tile_button, compact_tile, m3_switch, smooth_pill_button,
@@ -27,12 +27,21 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
-use iced::{Alignment, Background, Border, Element, Event, Length, Rectangle, Size, Transformation, mouse};
+use iced::{
+    Alignment, Background, Border, Element, Event, Length, Point, Rectangle, Size, Transformation,
+    mouse,
+};
 use std::collections::HashMap;
 use std::time::Instant;
 
 const QS_PAGE_SLIDE_MS: f32 = 210.0;
 const QS_PAGE_FADE_MS: f32 = 170.0;
+/// Matches `v2.1.0` `dynamicQsGrid` `SpringAnimation { spring: Motion.spatialSpring; damping: 0.72 }`:
+/// critically-damped left-to-right tile unfurl with zero overshoot.
+const QS_TILE_UNFURL: SpringPreset = SpringPreset {
+    stiffness: 220.0,
+    damping: 30.5,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QsPage {
@@ -141,6 +150,8 @@ pub struct QsShadeState {
     page_slide_dir: f32,
     pub page_slide_x: f32,
     pub page_opacity: f32,
+    // Left-to-right tile unfurl spring (`0.0 -> 1.0`) when opening QS
+    pub tile_reveal: Spring,
     // Wi-Fi password prompt
     pub wifi_pw_target: Option<(String, String)>, // (ap_path, ssid)
     pub wifi_pw_input: String,
@@ -166,6 +177,7 @@ impl Default for QsShadeState {
             page_slide_dir: 1.0,
             page_slide_x: 0.0,
             page_opacity: 1.0,
+            tile_reveal: Spring::new_normalized(1.0, QS_TILE_UNFURL),
             wifi_pw_target: None,
             wifi_pw_input: String::new(),
             hotspot_form_open: false,
@@ -201,11 +213,23 @@ impl QsShadeState {
         self.page_opacity = 0.0;
     }
 
-    pub fn is_animating(&self) -> bool {
-        self.page_slide_at.is_some()
+    pub fn prepare_tile_reveal(&mut self) {
+        self.tile_reveal.snap(0.0);
     }
 
-    pub fn tick(&mut self, now: Instant, scale: MotionScale) {
+    pub fn start_tile_reveal(&mut self) {
+        self.tile_reveal.snap(0.0);
+        self.tile_reveal.set_target(1.0);
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.page_slide_at.is_some() || !self.tile_reveal.is_settled()
+    }
+
+    pub fn tick(&mut self, now: Instant, dt: f32, scale: MotionScale) {
+        if dt > 0.0 && !self.tile_reveal.is_settled() {
+            self.tile_reveal.step(dt, scale);
+        }
         if let Some(t0) = self.page_slide_at {
             let ms = now.saturating_duration_since(t0).as_secs_f32() * 1000.0;
             let s_dur = if scale.reduce_motion {
@@ -531,6 +555,186 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for QsSlideClip<'
     }
 }
 
+// ───────────────────── Animated 4-Column QS Tile Grid ─────────────────────
+
+struct QsTileSlot<'a> {
+    row: usize,
+    col: u8,
+    span: u8,
+    child: Element<'a, QsMessage>,
+}
+
+/// 4-column Quick Settings tile grid matching `v2.1.0` `dynamicQsGrid`:
+/// animates each tile's `x` and `width` left-to-right from `0` to its target slot
+/// as `reveal` progresses `0.0 -> 1.0`.
+struct QsTileGrid<'a> {
+    slots: Vec<QsTileSlot<'a>>,
+    rows: usize,
+    reveal: f32,
+}
+
+impl<'a> Widget<QsMessage, iced::Theme, iced::Renderer> for QsTileGrid<'a> {
+    fn children(&self) -> Vec<Tree> {
+        self.slots.iter().map(|s| Tree::new(&s.child)).collect()
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        let mut elems: Vec<&mut Element<'a, QsMessage>> =
+            self.slots.iter_mut().map(|s| &mut s.child).collect();
+        tree.diff_children(&mut elems);
+    }
+
+    fn size(&self) -> Size<Length> {
+        const GAP: f32 = 10.0;
+        const ROW_H: f32 = 58.0;
+        let h = if self.rows == 0 {
+            0.0
+        } else {
+            self.rows as f32 * ROW_H + (self.rows - 1) as f32 * GAP
+        };
+        Size::new(Length::Fill, Length::Fixed(h))
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &Limits) -> Node {
+        const GAP: f32 = 10.0;
+        const ROW_H: f32 = 58.0;
+        let h = if self.rows == 0 {
+            0.0
+        } else {
+            self.rows as f32 * ROW_H + (self.rows - 1) as f32 * GAP
+        };
+        let sz = limits.resolve(Length::Fill, Length::Fixed(h), Size::new(340.0, h));
+        let col_w = ((sz.width - GAP * 3.0) / 4.0).max(1.0);
+        let p = self.reveal.clamp(0.0, 1.0);
+
+        let mut children = Vec::with_capacity(self.slots.len());
+        for (slot, ch_tree) in self.slots.iter_mut().zip(tree.children.iter_mut()) {
+            let span = slot.span.max(1) as f32;
+            let target_x = slot.col as f32 * (col_w + GAP);
+            let target_w = span * col_w + (span - 1.0) * GAP;
+            let cur_x = target_x * p;
+            let cur_w = (target_w * p).max(1.0);
+            let y = slot.row as f32 * (ROW_H + GAP);
+
+            let child_limits = Limits::new(Size::new(cur_w, ROW_H), Size::new(cur_w, ROW_H));
+            let mut node = slot
+                .child
+                .as_widget_mut()
+                .layout(ch_tree, renderer, &child_limits);
+            node.move_to_mut(Point::new(cur_x, y));
+            children.push(node);
+        }
+
+        Node::with_children(sz, children)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, QsMessage>,
+        viewport: &Rectangle,
+    ) {
+        for ((slot, ch_tree), ch_layout) in self
+            .slots
+            .iter_mut()
+            .zip(tree.children.iter_mut())
+            .zip(layout.children())
+        {
+            slot.child.as_widget_mut().update(
+                ch_tree, event, ch_layout, cursor, renderer, clipboard, shell, viewport,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        for ((slot, ch_tree), ch_layout) in self
+            .slots
+            .iter()
+            .zip(tree.children.iter())
+            .zip(layout.children())
+        {
+            let inter = slot
+                .child
+                .as_widget()
+                .mouse_interaction(ch_tree, ch_layout, cursor, viewport, renderer);
+            if inter != mouse::Interaction::default() {
+                return inter;
+            }
+        }
+        mouse::Interaction::default()
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        for ((slot, ch_tree), ch_layout) in self
+            .slots
+            .iter_mut()
+            .zip(tree.children.iter_mut())
+            .zip(layout.children())
+        {
+            slot.child
+                .as_widget_mut()
+                .operate(ch_tree, ch_layout, renderer, operation);
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+
+        let animating = (self.reveal - 1.0).abs() > 0.005;
+        if animating && self.reveal < 0.015 {
+            return;
+        }
+
+        for ((slot, ch_tree), ch_layout) in self
+            .slots
+            .iter()
+            .zip(tree.children.iter())
+            .zip(layout.children())
+        {
+            if animating {
+                if let Some(clip) = ch_layout.bounds().intersection(viewport) {
+                    renderer.with_layer(clip, |renderer| {
+                        slot.child.as_widget().draw(
+                            ch_tree, renderer, theme, style, ch_layout, cursor, &clip,
+                        );
+                    });
+                }
+            } else {
+                slot.child.as_widget().draw(
+                    ch_tree, renderer, theme, style, ch_layout, cursor, viewport,
+                );
+            }
+        }
+    }
+}
+
 // ───────────────────── Main Page ─────────────────────
 
 fn header_circle<'a>(
@@ -714,20 +918,27 @@ fn view_main<'a>(ctx: &QsContext<'a, '_>) -> Element<'a, QsMessage> {
         rows_of_tiles.push(cur_row);
     }
 
-    let mut grid_col = column![].spacing(10).width(Length::Fill);
-    for tile_row in rows_of_tiles {
-        let mut r = row![].spacing(10).width(Length::Fill);
-        let mut used = 0u8;
+    let mut grid_entries: Vec<QsTileSlot<'a>> = Vec::new();
+    let num_rows = rows_of_tiles.len();
+    for (row_idx, tile_row) in rows_of_tiles.into_iter().enumerate() {
+        let mut col_idx = 0u8;
         for (id, span) in tile_row {
-            used += span;
             let el = render_qs_tile(ctx, id, span);
-            r = r.push(container(el).width(Length::FillPortion(span as u16)));
+            grid_entries.push(QsTileSlot {
+                row: row_idx,
+                col: col_idx,
+                span,
+                child: el,
+            });
+            col_idx += span;
         }
-        if used < 4 {
-            r = r.push(Space::new().width(Length::FillPortion((4 - used) as u16)));
-        }
-        grid_col = grid_col.push(r);
     }
+
+    let grid_col: Element<'a, QsMessage> = Element::new(QsTileGrid {
+        slots: grid_entries,
+        rows: num_rows,
+        reveal: ctx.state.tile_reveal.value().clamp(0.0, 1.0),
+    });
 
     // 4. Footer: Compositor + Battery + PSS
     let left_footer = if ctx.battery.has_battery {

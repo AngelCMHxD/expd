@@ -278,6 +278,11 @@ impl TopShadeState {
                 self.qs.navigate(page);
             } else {
                 self.qs.reset_page(page);
+                if was_mapped {
+                    self.qs.start_tile_reveal();
+                } else {
+                    self.qs.prepare_tile_reveal();
+                }
             }
             self.qs.wifi_pw_target = None;
             self.qs.hotspot_form_open = false;
@@ -346,6 +351,9 @@ impl TopShadeState {
             self.open_spring.snap(0.0);
             self.open_spring.set_target(1.0);
             self.opacity = 0.0;
+            if self.active == Some(ShadeKind::QuickSettings) {
+                self.qs.start_tile_reveal();
+            }
         }
     }
 
@@ -421,7 +429,7 @@ impl TopShadeState {
                             .tick(now, dt, chrono::Local::now().date_naive(), scale);
                     }
                     if self.rendered == Some(ShadeKind::QuickSettings) {
-                        self.qs.tick(now, scale);
+                        self.qs.tick(now, dt, scale);
                     }
                     if self.rendered == Some(ShadeKind::Notifications) {
                         self.notifications.tick(dt, notifications, scale);
